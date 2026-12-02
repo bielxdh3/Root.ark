@@ -70,7 +70,7 @@ const { createCloudStorage } = require("./services/cloudStorage");
 const { createFileLifecycleLock } = require("./services/fileLifecycleLock");
 const { cleanupOrphanPrivateShareSnapshots, cleanupReadHandle, openReadHandle,
   getPrivateShareSnapshotCleanupState, getPrivateShareSnapshotDirectory, readBoundedRegularFile,
-  retryPendingPrivateShareSnapshotCleanup, snapshotReadHandle } = require("./services/fileReadHandle");
+  retryPendingPrivateShareSnapshotCleanup, safeSnapshotErrorCode, snapshotReadHandle } = require("./services/fileReadHandle");
 const { createPrivateShareSnapshotBudget } = require("./services/privateShareSnapshotBudget");
 const { createCloudTempMutationQueue } = require("./services/cloudTempMutationQueue");
 const { resolveRuntimePath } = require("./src/runtime-paths");
@@ -4354,12 +4354,7 @@ async function sendOptimizedFile(req, res, filePath, downloadName, dispositionTy
       if (snapshotAbortController.signal.aborted || req.aborted || res.destroyed) return;
       const unavailable = new Set(["ENOENT", "ENOTDIR", "ELOOP", "FILE_NOT_REGULAR", "FILE_HANDLE_CHANGED"]);
       if (unavailable.has(error.code)) return res.status(404).send("Arquivo nao encontrado");
-      const SAFE_SNAPSHOT_ERROR_CODES = new Set([
-        "EACCES", "EPERM", "ENAMETOOLONG", "ENOSPC", "EMFILE", "ENFILE", "EIO",
-        "EROFS", "EBUSY", "EEXIST", "PRIVATE_SNAPSHOT_DIRECTORY_INVALID",
-        "PRIVATE_SNAPSHOT_BUDGET_EXCEEDED", "FILE_HANDLE_ABORTED",
-      ]);
-      const safeCode = SAFE_SNAPSHOT_ERROR_CODES.has(error?.code) ? error.code : "UNKNOWN_SNAPSHOT_ERROR";
+      const safeCode = safeSnapshotErrorCode(error);
       console.error("Erro ao preparar snapshot para transmissao:", safeCode);
       return res.status(500).send("Nao foi possivel preparar o arquivo");
     }
