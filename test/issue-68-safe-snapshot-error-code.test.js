@@ -11,3 +11,22 @@ test("snapshot error logging exposes only allowlisted codes", () => {
     "UNKNOWN_SNAPSHOT_ERROR",
   );
 });
+
+test("snapshot error codes are read once and accessor failures fail closed", () => {
+  let reads = 0;
+  const changingCode = {
+    get code() {
+      reads += 1;
+      return reads === 1 ? "EACCES" : "UNTRUSTED_SNAPSHOT_CODE";
+    },
+  };
+
+  assert.equal(safeSnapshotErrorCode(changingCode), "EACCES");
+  assert.equal(reads, 1);
+  const unreadableCode = {
+    get code() {
+      throw new Error("code unavailable");
+    },
+  };
+  assert.equal(safeSnapshotErrorCode(unreadableCode), "UNKNOWN_SNAPSHOT_ERROR");
+});
