@@ -518,7 +518,7 @@ test("journal temp replacement after publication is preserved as foreign evidenc
   fs.linkSync = (from, to) => {
     originalLink(from, to);
     if (to === f.journal) {
-      fs.unlinkSync(from);
+      fs.rmSync(from, { force: true });
       fs.writeFileSync(from, "synthetic foreign temp");
       replacedTemp = from;
     }
