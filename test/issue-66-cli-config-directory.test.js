@@ -19,6 +19,11 @@ function createReadConfig(privateConfig) {
     path,
     Buffer,
     crypto,
+    // Primordials captured at module load by the real CLI (Root/main hardening).
+    nativeBufferFrom: Buffer.from.bind(Buffer),
+    nativeObjectAssign: Object.assign,
+    nativeObjectCreate: Object.create,
+    nativeCryptoCreatePrivateKey: crypto.createPrivateKey.bind(crypto),
     process: { env: {
       ROOTARK_SYNC_FILE_KEY: crypto.randomBytes(32).toString("base64url"),
       ROOTARK_SYNC_DEVICE_PRIVATE_KEY: keyPair.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64url"),

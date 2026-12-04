@@ -2,7 +2,7 @@ const {
   assert, bcrypt, crypto, Database, fs, http, net, os, path, spawn, spawnSync, test,
   createFileLifecycleLock, classifyProcessOwner, createChunkUploadQuotaService, getCurrentProcessIdentity, ensureWindowsChunkUploadRoot,
   ROOT, SERVER, PUBLIC, TIMEOUT_MS, SERVER_BOOT_TIMEOUT_MS, FOLDER_ID, CHUNK_SESSION_TTL_MS, createChunkUploadQuota,
-  chunkBoundaryRequestTimeout, isCanonicalNpmTestInvocation,
+  chunkBoundaryRequestTimeout, isCanonicalNpmTestInvocation, releaseGateFixtureToHost, releaseGateVmRequire,
   getUnusedPort, request, waitForServer, login, multipartParts, multipart, isContained, testDeadQuotaOwnerEnv,
   createHarness, startGatedClamAv, upload, uploadPayload, uploadChunk, postJson, waitForExit, waitForFile,
   legacyChunkMetadata, auditLogs, auditLogFileSignature, waitForAuditLogs,
@@ -50,9 +50,11 @@ test("release gate reports categorical failed-child telemetry and skips redundan
     __dirname: path.dirname(gatePath),
     process: simulatedProcess,
     console: { log: (value) => printed.push(String(value)) },
-    require: (name) => name === "node:child_process" ? { spawnSync: simulatedSpawnSync } : gateRequire(name),
+    require: releaseGateVmRequire(gateRequire, simulatedSpawnSync),
   }, { filename: gatePath });
   const output = printed.join("\n");
+  assert.match(output, /PASS: ciphertext-only release evidence/,
+    "the synthetic upload failure, not a cross-realm crypto fixture, must block the gate");
   assert.match(output, /FAIL: Upload security boundary — exit 1/);
   assert.match(output, /CHILD_DIAG_V1 exit=1 signal=none spawn=none footer=missing progress=none reporter=none/,
     "only allowlisted child status metadata is visible in CI");
@@ -87,9 +89,10 @@ test("release gate emits bounded categorical TAP failure metadata from canonical
     __dirname: path.dirname(gatePath),
     process: simulatedProcess,
     console: { log: (line) => printed.push(String(line)) },
-    require: (name) => name === "node:child_process" ? { spawnSync: simulatedSpawnSync } : gateRequire(name),
+    require: releaseGateVmRequire(gateRequire, simulatedSpawnSync),
   }, { filename: gatePath });
   const output = printed.join("\n");
+  assert.match(output, /PASS: ciphertext-only release evidence/);
   assert.ok(commands.some((line) => /(?:^|\s)(?:npm(?:\.cmd)?\s+)?test -- --test-reporter=tap(?:\s|$)/.test(line)), "canonical npm still runs every test with a deterministic TAP reporter");
   assert.match(output, /FAIL diagnostics \(final-head canonical npm test\):/);
   assert.match(output, /CHILD_DIAG_V1 exit=1 signal=none spawn=none footer=missing progress=327:327 reporter=tap/);
@@ -116,12 +119,13 @@ test("release gate preserves early TAP failure ordinals, not names, after long d
     __dirname: path.dirname(gatePath),
     process: simulatedProcess,
     console: { log: (line) => printed.push(String(line)) },
-    require: (name) => name === "node:child_process" ? { spawnSync: (executable, args) =>
+    require: releaseGateVmRequire(gateRequire, (executable, args) =>
       isCanonicalNpmTestInvocation(executable, args)
         ? { status: 1, stdout: `TAP version 13\n${names.join("\n")}\n${trailing.join("\n")}\n# fail 7\n`, stderr: "" }
-        : { status: 0, stdout: "", stderr: "" } } : gateRequire(name),
+        : { status: 0, stdout: "", stderr: "" }),
   }, { filename: gatePath });
   const output = printed.join("\n");
+  assert.match(output, /PASS: ciphertext-only release evidence/);
   assert.match(output, /FAIL: final-head canonical npm test — exit 1/);
   assert.match(output, /CHILD_DIAG_V1 exit=1 signal=none spawn=none footer=missing progress=1:7 reporter=tap/,
     "bounded first/last TAP ordinals remain visible without test names");
@@ -143,11 +147,12 @@ test("release gate prints metadata-only failure diagnostics for unknown npm outp
     __dirname: path.dirname(gatePath),
     process: { execPath: process.execPath, exitCode: 0 },
     console: { log: (line) => printed.push(String(line)) },
-    require: (name) => name === "node:child_process" ? { spawnSync: (executable, args) => isCanonicalNpmTestInvocation(executable, args)
+    require: releaseGateVmRequire(gateRequire, (executable, args) => isCanonicalNpmTestInvocation(executable, args)
       ? { status: 1, stdout: `unknown-format ${secret}\n`, stderr: "", error: { code: "ENOBUFS" } }
-      : { status: 0, stdout: "", stderr: "" } } : gateRequire(name),
+      : { status: 0, stdout: "", stderr: "" }),
   }, { filename: gatePath });
   const output = printed.join("\n");
+  assert.match(output, /PASS: ciphertext-only release evidence/);
   assert.match(output, /FAIL diagnostics \(final-head canonical npm test\):/);
   assert.match(output, /ENOBUFS/);
   assert.match(output, /stdoutBytes=/);

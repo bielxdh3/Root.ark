@@ -19,6 +19,7 @@ const PUBLIC = path.join(ROOT, "public");
 const TIMEOUT_MS = 10_000;
 const SERVER_BOOT_TIMEOUT_MS = 40_000;
 const FOLDER_ID = "upload-safety";
+const CHUNK_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const createChunkUploadQuota = (options) => createChunkUploadQuotaService({ perAccountEntries: 5000, systemEntries: 10000, ...options });
 
 function chunkBoundaryRequestTimeout(chunkIndex, totalChunks) {
@@ -35,7 +36,37 @@ function isCanonicalNpmTestInvocation(executable, args) {
     || /(?:^|\s)npm(?:\.cmd)?\s+test(?:\s|$)/i.test(command);
 }
 
-const CHUNK_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// vm.runInNewContext creates fixture maps in a foreign realm. The actual
+// sync protocol (required from this test's realm) correctly rejects them.
+// Rebuild ONLY the owned synthetic fixture data before calling the real
+// createOperation; never mock its signature/ciphertext security checks.
+function releaseGateFixtureToHost(value) {
+  if (Buffer.isBuffer(value)) return Buffer.from(value);
+  if (Array.isArray(value)) return Array.from(value, releaseGateFixtureToHost);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+      [key, releaseGateFixtureToHost(item)]));
+  }
+  return value;
+}
+
+function releaseGateVmRequire(gateRequire, spawnSyncMock) {
+  const protocolPath = path.join(ROOT, "sync-client", "rootark-sync-protocol");
+  const resiliencePath = path.join(ROOT, "src", "services", "deploymentResilience");
+  return (name) => {
+    if (name === "node:child_process") return { spawnSync: spawnSyncMock };
+    const module = gateRequire(name);
+    if (name === protocolPath) return { ...module, createOperation: (fixture) =>
+      module.createOperation(releaseGateFixtureToHost(fixture)) };
+    // The release-gate VM also creates the input array and its deliberately
+    // leaked-field object in the foreign realm. Keep the actual attestor, but
+    // reconstruct those test fixtures before its strict host-realm checks.
+    if (name === resiliencePath) return { ...module, attestCiphertextOnlyRecords: (records) =>
+      module.attestCiphertextOnlyRecords(releaseGateFixtureToHost(records)) };
+    return module;
+  };
+}
+
 function getUnusedPort() {
   return new Promise((resolve, reject) => {
     const probe = net.createServer();
@@ -426,7 +457,6 @@ async function waitForAuditLogs(dir, predicate, timeout = 3000, onTransientSynta
 
   throw new Error("timed out waiting for expected audit logs");
 }
-
 function filesUnder(dir) {
   let descriptor;
   try {
@@ -485,7 +515,7 @@ module.exports = {
   assert, bcrypt, crypto, Database, fs, http, net, os, path, spawn, spawnSync, test,
   createFileLifecycleLock, classifyProcessOwner, createChunkUploadQuotaService, getCurrentProcessIdentity, ensureWindowsChunkUploadRoot,
   ROOT, SERVER, PUBLIC, TIMEOUT_MS, SERVER_BOOT_TIMEOUT_MS, FOLDER_ID, CHUNK_SESSION_TTL_MS, createChunkUploadQuota,
-  chunkBoundaryRequestTimeout, isCanonicalNpmTestInvocation,
+  chunkBoundaryRequestTimeout, isCanonicalNpmTestInvocation, releaseGateFixtureToHost, releaseGateVmRequire,
   getUnusedPort, request, waitForServer, login, multipartParts, multipart, isContained, testDeadQuotaOwnerEnv,
   createHarness, startGatedClamAv, upload, uploadPayload, uploadChunk, postJson, waitForExit, waitForFile,
   legacyChunkMetadata, auditLogs, auditLogFileSignature, waitForAuditLogs,

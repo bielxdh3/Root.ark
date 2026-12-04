@@ -27,10 +27,11 @@ async function fixture(t) {
   await first.enrollDevice({ username: "alice", deviceId: "device-a", publicKey, expectedEpoch: 0 });
   const second = await new SyncObjectStore(storagePath, { atomicDeviceRegistry: true }).open();
   const authorize = async (operation, username = "alice") => {
-    operation.authorization = await createAuthorizationProof(operation, {
+    // createOperation freezes its result; return a new signed object.
+    const authorization = await createAuthorizationProof(operation, {
       username, publicKey, privateKey: signer.privateKey, expiresAt: Date.now() + 60_000,
     });
-    return operation;
+    return { ...operation, authorization };
   };
   const sign = async (kind, objectId, relative, counter = 1, extra = {}, username = "alice") => {
     const operation = createOperation({

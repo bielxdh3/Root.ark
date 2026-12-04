@@ -729,8 +729,10 @@ test("issue 66: Proxy preflight interception cannot bypass FOD remote pull denia
     },
   });
 
+  // Root/main's journal-capture hardening may reject the Proxy engine even
+  // earlier; either way it must fail closed before any staging or mutation.
   await assert.rejects(proxied.pullRemote({ conflicts: [] }),
-    { code: "root_session_native_unavailable" });
+    { code: /^(root_session_native_unavailable|restore_remote_admission_unproven)$/ });
   assert.equal(hijacked, 0, "Proxy method interception must not direct path staging");
   assert.deepEqual(await fsp.readFile(cachePath), originalBytes);
   assert.deepEqual(await fsp.readFile(snapshotPath), originalSnapshot);
