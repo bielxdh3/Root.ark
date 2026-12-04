@@ -7,14 +7,14 @@ const { createTapProgressRecorder } = require("../scripts/run-windows-canonical-
 test("canonical summary retains aggregate process exits beyond the detail budget", () => {
   const output = [];
   const tracker = createTapProgressRecorder((line) => output.push(line));
-  for (let i = 1; i <= 14; i++) {
+  for (let i = 1; i <= 66; i++) {
     for (const line of [
       "not ok " + i + " - ordinary assertion",
       "  ---", "  failureType: 'testCodeFailure'",
       "  code: 'ERR_ASSERTION'", "  ..."
     ]) tracker.accept(line);
   }
-  for (const [i, exit] of [[15, 1], [16, 1], [17, 2]]) {
+  for (const [i, exit] of [[67, 1], [68, 1], [69, 2]]) {
     for (const line of [
       "not ok " + i + " - ordinary module",
       "  ---", "  failureType: 'testCodeFailure'",
@@ -23,8 +23,8 @@ test("canonical summary retains aggregate process exits beyond the detail budget
     ]) tracker.accept(line);
   }
   tracker.finish();
-  assert.equal(tracker.state.failures, 17);
-  assert.equal(output.filter((line) => line.startsWith("FAIL detail")).length, 12);
+  assert.equal(tracker.state.failures, 69);
+  assert.equal(output.filter((line) => line.startsWith("FAIL detail")).length, 64);
   assert.match(tracker.safeSummary(), /moduleExitGroups=2 moduleExitTotal=3 moduleExitTop=1:2,2:1/);
 });
 
