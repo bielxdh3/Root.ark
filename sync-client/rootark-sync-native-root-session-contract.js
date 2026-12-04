@@ -62,7 +62,7 @@ const POSIX_OPS = Object.freeze({
   enumerateDirectory: "fdopendir/readdir on the held dirfd, stream ALL entries, preserve exact names",
   openContainedFile: "openat2 on held parent; no symlink, hardlink alias or mount escape",
   readOpenedFile: "read from the opened fd; concurrent writer must be excluded or snapshot protected",
-  createExclusiveFile: "openat with O_EXCL/O_NOFOLLOW under held directory fd",
+  createExclusiveFile: "unnamed O_TMPFILE under held directory fd, linked no-replace only after write and fsync",
   renameNoReplace: "renameat2 RENAME_NOREPLACE between held parent dirfds",
   removeEntry: "unlinkat only after independently proven same-UID hostile writer isolation for the pinned parent and its ancestors; an fstat/lstat followed by unlinkat is not atomic identity-conditional deletion",
   syncOpenedFile: "fsync/fdatasync exact opened file descriptor",

@@ -9,6 +9,7 @@ const ROOT = path.resolve(__dirname, "..");
 const SOURCE = path.join(ROOT, "native", "rootark_root_session.cc");
 const OUT_DIR = path.join(ROOT, "native", "build");
 const OUTPUT = path.join(OUT_DIR, `rootark_root_session_${process.platform}_${process.arch}.node`);
+const NODE_GYP_VERSION = "11.5.0";
 
 function findWindowsNodeCache() {
   const cacheRoot = path.join(process.env.LOCALAPPDATA || "", "node-gyp", "Cache");
@@ -32,7 +33,10 @@ function buildWindows() {
   if (!vcvars) throw new Error("vcvars64.bat not found");
   let nodeCache = findWindowsNodeCache();
   if (!nodeCache) {
-    spawnSync("npx.cmd", ["--yes", "node-gyp", "install"], { encoding: "utf8", windowsHide: true });
+    // Pin the header/lib helper: never resolve an unpinned compiler helper at build time.
+    const install = spawnSync("npx.cmd", ["--yes", `node-gyp@${NODE_GYP_VERSION}`, "install"],
+      { encoding: "utf8", windowsHide: true });
+    if (install.status !== 0) throw new Error(`node-gyp@${NODE_GYP_VERSION} install failed`);
     nodeCache = findWindowsNodeCache();
   }
   if (!nodeCache) throw new Error("node-gyp cache with node_api.h and node.lib not found");
