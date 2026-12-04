@@ -17,6 +17,9 @@ on:
       - 'test/issue-66-cfapi-live-fetch-native.test.js'
       - 'test/issue-66-cfapi-build-receipt.test.js'
       - 'test/support/issue-66-cfapi-built-artifact.js'
+  # Re-run the native Windows proof on an exact head whose last commit did
+  # not touch the paths above (stacked merges, review fixes).
+  workflow_dispatch:
 
 permissions:
   contents: read
