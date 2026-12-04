@@ -6,6 +6,7 @@ import dev.rootark.core.sync.ProtectedSyncException
 import dev.rootark.core.sync.RootArkApiException
 import dev.rootark.core.sync.OfflineSession
 import dev.rootark.core.sync.SessionOfflineInventory
+import dev.rootark.core.sync.PagedInventoryPolicy
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -15,6 +16,7 @@ import java.security.cert.Certificate
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HttpsURLConnection
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -233,20 +235,6 @@ class PagedProtectedInventoryTest {
         assertTrue(cache.pages(binding).isEmpty())
     }
 
-    @Test fun metadataInventoryRejectsFullRecordFieldsBeforeProjection() {
-        val raw = fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body").toString()
-        for (field in listOf("ciphertext", "nonce", "tag", "aad", "authorization")) {
-            val body = JSONObject(raw).apply {
-                getJSONArray("objects").getJSONObject(0).put(field, "opaque-fixture")
-            }.toString().toByteArray(Charsets.UTF_8)
-            val response = SecureResponse(origin.syncInventoryUrl(), payload = body)
-            assertThrows("Unexpected inventory field $field", SyncListingValidationException::class.java) {
-                AuthHttpTransport { response }.listInventoryPage(origin, "fixture-token")
-            }
-            assertTrue(response.disconnected)
-        }
-    }
-
     @Test fun metadataInventoryRejectsUnknownEnvelopeMetadataAndRevisionProperties() {
         val raw = fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body").toString()
         val cases = listOf(
@@ -289,6 +277,55 @@ class PagedProtectedInventoryTest {
         assertNull(page.rows.first().size)
     }
 
+    @Test fun metadataInventoryRejectsMalformedBaseRevisionValues() {
+        val raw = fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body").toString()
+        val malformedBaseRevisions = listOf(
+            "string" to "not-a-revision",
+            "number" to 1,
+            "array" to JSONArray(),
+            "missing counter" to JSONObject().put("deviceId", "fixture-device"),
+            "string counter" to JSONObject().put("counter", "0").put("deviceId", "fixture-device"),
+            "negative counter" to JSONObject().put("counter", -1).put("deviceId", "fixture-device"),
+            "missing device id" to JSONObject().put("counter", 0),
+            "non-string device id" to JSONObject().put("counter", 0).put("deviceId", 1),
+            "oversized device id" to JSONObject().put("counter", 0).put("deviceId", "x".repeat(257)),
+        )
+
+        for ((description, baseRevision) in malformedBaseRevisions) {
+            val body = JSONObject(raw)
+            body.getJSONArray("objects").getJSONObject(0).put("baseRevision", baseRevision)
+            assertThrows("Malformed baseRevision: $description", SyncListingValidationException::class.java) {
+                AuthHttpTransport().projectInventoryPage(body)
+            }
+        }
+    }
+
+    @Test fun metadataInventoryAcceptsCanonicalBaseRevisionObject() {
+        val body = JSONObject(fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body").toString())
+        body.getJSONArray("objects").getJSONObject(0).put(
+            "baseRevision",
+            JSONObject().put("counter", 1).put("deviceId", "fixture-device"),
+        )
+
+        val page = AuthHttpTransport().projectInventoryPage(body)
+
+        assertFalse(page.rows.isEmpty())
+    }
+
+    @Test fun metadataInventoryRejectsFullRecordFieldsBeforeProjection() {
+        val raw = fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body").toString()
+        for (field in listOf("ciphertext", "nonce", "tag", "aad", "authorization")) {
+            val body = JSONObject(raw).apply {
+                getJSONArray("objects").getJSONObject(0).put(field, "opaque-fixture")
+            }.toString().toByteArray(Charsets.UTF_8)
+            val response = SecureResponse(origin.syncInventoryUrl(), payload = body)
+            assertThrows("Unexpected inventory field $field", SyncListingValidationException::class.java) {
+                AuthHttpTransport { response }.listInventoryPage(origin, "fixture-token")
+            }
+            assertTrue(response.disconnected)
+        }
+    }
+
     @Test fun rejectUntrustedMetadataAndRfc8259AmbiguitiesBeforeProjection() {
         val first = fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body")
         val raw = first.toString()
@@ -321,5 +358,137 @@ class PagedProtectedInventoryTest {
         assertThrows(IllegalArgumentException::class.java) {
             adapter.listInventoryPage(origin, "fixture-token", cursor = "already_used", usedCursors = setOf("already_used"))
         }
+    }
+
+    @Test fun listingByteAndEntryBudgetsUseTheSpecificLimitException() {
+        val baseBody = fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body")
+            .toString().toByteArray(Charsets.UTF_8)
+        val exactBoundaryPayload = baseBody + ByteArray(PagedInventoryPolicy.MAX_RESPONSE_BYTES - baseBody.size) {
+            ' '.code.toByte()
+        }
+        val exactBoundary = SecureResponse(
+            origin.syncInventoryUrl(), payload = exactBoundaryPayload,
+            declaredSize = PagedInventoryPolicy.MAX_RESPONSE_BYTES.toLong(),
+        )
+        assertEquals(64, AuthHttpTransport { exactBoundary }.listInventoryPage(origin, "fixture-token").rows.size)
+        assertTrue(exactBoundary.disconnected)
+
+        val declaredTooLarge = SecureResponse(
+            origin.syncInventoryUrl(), declaredSize = PagedInventoryPolicy.MAX_RESPONSE_BYTES.toLong() + 1L,
+        )
+        assertThrows(SyncListingLimitException::class.java) {
+            AuthHttpTransport { declaredTooLarge }.listInventoryPage(origin, "fixture-token")
+        }
+        assertTrue(declaredTooLarge.disconnected)
+
+        val streamedTooLarge = SecureResponse(
+            origin.syncInventoryUrl(), payload = ByteArray(PagedInventoryPolicy.MAX_RESPONSE_BYTES + 1),
+        )
+        assertThrows(SyncListingLimitException::class.java) {
+            AuthHttpTransport { streamedTooLarge }.listInventoryPage(origin, "fixture-token")
+        }
+        assertTrue(streamedTooLarge.disconnected)
+
+        val oversizedPage = JSONObject(
+            fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body").toString()
+        ).apply {
+            val objects = getJSONArray("objects")
+            objects.put(objects.getJSONObject(0))
+        }
+        val tooManyEntries = SecureResponse(
+            origin.syncInventoryUrl(), payload = oversizedPage.toString().toByteArray(Charsets.UTF_8),
+        )
+        assertThrows(SyncListingLimitException::class.java) {
+            AuthHttpTransport { tooManyEntries }.listInventoryPage(origin, "fixture-token")
+        }
+        assertTrue(tooManyEntries.disconnected)
+
+        val structurallyTooLarge = SecureResponse(
+            origin.syncInventoryUrl(),
+            payload = ("{\"protocolVersion\":2,\"view\":\"metadata\",\"objects\":[" +
+                List(257) { "null" }.joinToString(",") + "],\"nextCursor\":null}")
+                .toByteArray(Charsets.UTF_8),
+        )
+        assertThrows(SyncListingLimitException::class.java) {
+            AuthHttpTransport { structurallyTooLarge }.listInventoryPage(origin, "fixture-token")
+        }
+        assertTrue(structurallyTooLarge.disconnected)
+    }
+
+    @Test fun malformedUtf8JsonAndInventoryEnvelopeUseTheSpecificValidationException() {
+        val malformedUtf8 = SecureResponse(
+            origin.syncInventoryUrl(), payload = byteArrayOf(0xC3.toByte(), 0x28),
+        )
+        assertThrows(SyncListingValidationException::class.java) {
+            AuthHttpTransport { malformedUtf8 }.listInventoryPage(origin, "fixture-token")
+        }
+        assertTrue(malformedUtf8.disconnected)
+
+        val malformedJson = SecureResponse(
+            origin.syncInventoryUrl(), payload = "not-json".toByteArray(Charsets.UTF_8),
+        )
+        assertThrows(SyncListingValidationException::class.java) {
+            AuthHttpTransport { malformedJson }.listInventoryPage(origin, "fixture-token")
+        }
+        assertTrue(malformedJson.disconnected)
+
+        val invalidEnvelope = JSONObject(
+            fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body").toString()
+        ).put("view", "full")
+        val invalidView = SecureResponse(
+            origin.syncInventoryUrl(), payload = invalidEnvelope.toString().toByteArray(Charsets.UTF_8),
+        )
+        assertThrows(SyncListingValidationException::class.java) {
+            AuthHttpTransport { invalidView }.listInventoryPage(origin, "fixture-token")
+        }
+        assertTrue(invalidView.disconnected)
+
+        val invalidRecord = JSONObject(
+            fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body").toString()
+        ).apply {
+            getJSONArray("objects").getJSONObject(0).put("objectId", "")
+        }
+        val invalidObjectId = SecureResponse(
+            origin.syncInventoryUrl(), payload = invalidRecord.toString().toByteArray(Charsets.UTF_8),
+        )
+        assertThrows(SyncListingValidationException::class.java) {
+            AuthHttpTransport { invalidObjectId }.listInventoryPage(origin, "fixture-token")
+        }
+        assertTrue(invalidObjectId.disconnected)
+
+        val invalidOperation = JSONObject(
+            fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body").toString()
+        ).apply {
+            getJSONArray("objects").getJSONObject(0).put("operation", "")
+        }
+        val invalidOperationResponse = SecureResponse(
+            origin.syncInventoryUrl(), payload = invalidOperation.toString().toByteArray(Charsets.UTF_8),
+        )
+        assertThrows(SyncListingValidationException::class.java) {
+            AuthHttpTransport { invalidOperationResponse }.listInventoryPage(origin, "fixture-token")
+        }
+        assertTrue(invalidOperationResponse.disconnected)
+
+        val invalidMime = SecureResponse(
+            origin.syncInventoryUrl(),
+            payload = fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body")
+                .toString().toByteArray(Charsets.UTF_8),
+            mime = "text/html",
+        )
+        assertThrows(SyncListingValidationException::class.java) {
+            AuthHttpTransport { invalidMime }.listInventoryPage(origin, "fixture-token")
+        }
+        assertTrue(invalidMime.disconnected)
+
+        val invalidEncoding = SecureResponse(
+            origin.syncInventoryUrl(),
+            payload = fixture.getJSONArray("pages").getJSONObject(0).getJSONObject("body")
+                .toString().toByteArray(Charsets.UTF_8),
+            encoding = "gzip",
+        )
+        assertThrows(SyncListingValidationException::class.java) {
+            AuthHttpTransport { invalidEncoding }.listInventoryPage(origin, "fixture-token")
+        }
+        assertTrue(invalidEncoding.disconnected)
     }
 }
