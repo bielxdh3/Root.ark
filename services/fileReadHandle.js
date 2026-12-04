@@ -18,6 +18,11 @@ const PRIVATE_SHARE_SNAPSHOT_DIRECTORY = path.resolve(PRIVATE_SHARE_SNAPSHOT_OVE
     ? path.join(process.env.LOCALAPPDATA, "Rootark", "share-snapshots")
     : path.join(os.homedir(), ".rootark", "share-snapshots")));
 const PRIVATE_SHARE_SNAPSHOT_PROCESS_INSTANCE = crypto.randomUUID();
+const SAFE_SNAPSHOT_ERROR_CODES = new Set([
+  "EACCES", "EPERM", "ENAMETOOLONG", "ENOSPC", "EMFILE", "ENFILE", "EIO",
+  "EROFS", "EBUSY", "EEXIST", "PRIVATE_SNAPSHOT_DIRECTORY_INVALID",
+  "PRIVATE_SNAPSHOT_BUDGET_EXCEEDED", "FILE_HANDLE_ABORTED",
+]);
 const WINDOWS_SYSTEM_SID = "S-1-5-18";
 const WINDOWS_ADMINISTRATORS_SID = "S-1-5-32-544";
 const WINDOWS_CREATOR_OWNER_SID = "S-1-3-0";
@@ -29,6 +34,10 @@ const WINDOWS_DIRECTORY_WRITE_RIGHTS = 0x0002 | 0x0004 | 0x0010 | 0x0040
 // GENERIC_WRITE/GENERIC_ALL are alternative masks, not additional mandatory
 // rights; requiring every mask above rejects even an explicit FullControl ACE.
 const WINDOWS_PARENT_REQUIRED_RIGHTS = 0x0002 | 0x0004 | 0x0040;
+
+function safeSnapshotErrorCode(error) {
+  return SAFE_SNAPSHOT_ERROR_CODES.has(error?.code) ? error.code : "UNKNOWN_SNAPSHOT_ERROR";
+}
 
 function isPathWithin(parentPath, childPath) {
   const relative = path.relative(path.resolve(parentPath), path.resolve(childPath));
@@ -925,6 +934,7 @@ module.exports = {
   openReadHandle,
   readBoundedRegularFile,
   retryPendingPrivateShareSnapshotCleanup,
+  safeSnapshotErrorCode,
   snapshotReadHandle,
   validateWindowsDirectoryAclObject,
 };
