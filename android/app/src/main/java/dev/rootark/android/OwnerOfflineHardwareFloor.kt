@@ -192,6 +192,7 @@ internal object OwnerOfflineHardwareFloor {
                 openDescriptorBoundLock = ::openPinnedLockDescriptor,
                 onSealedFloor = { sealedFloorCommitted.set(true) },
                 onAdvanceAttempted = { advanceAttempted.set(true) },
+                anchor = noBackupRoot,
             )
             return OwnerOfflineFloorHandle(
                 store, revision, alias, next.seenAtMillis, next.sequence, floorRoot, indexLock!!,

@@ -705,6 +705,40 @@ class OwnerPinnedOfflineAdmissionTest {
         }
     }
 
+    @Test fun storePathPolicyRejectsDotDotAndDotElementsInRawTarget() {
+        val anchor = Files.createDirectory(root.resolve("anchor"))
+        Files.createDirectory(anchor.resolve("b"))
+        val a = Files.createDirectory(anchor.resolve("a"))
+        assertThrows(IllegalStateException::class.java) {
+            OwnerStorePathPolicy.requireNoSymlinksBelow(anchor.toFile(),
+                java.io.File(anchor.toFile(), "a/../b"))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            OwnerStorePathPolicy.requireNoSymlinksBelow(anchor.toFile(),
+                java.io.File(anchor.toFile(), "./b"))
+        }
+        Files.delete(a)
+        Files.createSymbolicLink(a, root.resolve("anchor").resolve("b"))
+        assertThrows(IllegalStateException::class.java) {
+            OwnerStorePathPolicy.requireNoSymlinksBelow(anchor.toFile(),
+                java.io.File(anchor.toFile(), "a/../b"))
+        }
+    }
+
+    @Test fun floorStoreWithExplicitAnchorRejectsIntermediateDirectorySwappedForSymlink() {
+        val anchor = Files.createDirectory(root.resolve("anchor"))
+        val mid = anchor.resolve("mid")
+        val floorRoot = mid.resolve("floor").toFile()
+        OwnerPinnedOfflineAdmission.observeHead(head(), pin(),
+            OwnerOfflineFloorStore(floorRoot, key(), allowFirstWrite = true, anchor = anchor.toFile()), at)
+        val moved = Files.move(mid, root.resolve("moved-mid"))
+        Files.createSymbolicLink(mid, moved)
+        assertThrows(ProtectedSyncException::class.java) {
+            OwnerPinnedOfflineAdmission.observeHead(head(), pin(),
+                OwnerOfflineFloorStore(floorRoot, key(), anchor = anchor.toFile()), at + 1000)
+        }
+    }
+
     @Test fun floorStoreStillRejectsSymlinkedRootOrSymlinkCreatedInsideRoot() {
         val real = Files.createDirectory(root.resolve("real-root"))
         val linkedRoot = Files.createSymbolicLink(root.resolve("linked-root"), real)

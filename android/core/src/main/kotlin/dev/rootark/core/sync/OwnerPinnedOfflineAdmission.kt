@@ -283,6 +283,8 @@ object OwnerStorePathPolicy {
 
     fun requireNoSymlinksBelow(anchor: File, target: File) {
         check(anchor.isAbsolute)
+        // Lexical normalization would hide "a/../b" behind a symlinked "a".
+        check(target.toPath().none { it.toString() == ".." || it.toString() == "." })
         val lexicalAnchor = anchor.toPath().normalize()
         val lexicalTarget = target.toPath().toAbsolutePath().normalize()
         check(lexicalTarget.startsWith(lexicalAnchor))
@@ -312,6 +314,10 @@ class OwnerOfflineFloorStore(
     // Fault-injection seam: a crash/failure between atomic rename and directory
     // fsync must never be mistaken for evidence that no new floor was written.
     private val afterFloorRename: (() -> Unit)? = null,
+    // Trusted, platform-provided directory ABOVE root. Every component strictly
+    // below it down to root is symlink-checked on each advanceAndUse. Default:
+    // the deepest existing ancestor of root (that ancestor is then trusted).
+    anchor: File? = null,
 ) {
     private val destination get() = File(root, "owner-floor-v1.bin")
     private val lockFile get() = File(root, "owner-floor-v1.lock")
@@ -324,7 +330,7 @@ class OwnerOfflineFloorStore(
     // The platform-provided location above this store's own directory (for
     // example /data/user/0 -> /data/data on Android) is resolved once with
     // toRealPath(); only the components at and below it are symlink-checked.
-    private val trustedAnchor: File by lazy { OwnerStorePathPolicy.deepestExistingAncestor(root) }
+    private val trustedAnchor: File by lazy { anchor ?: OwnerStorePathPolicy.deepestExistingAncestor(root) }
 
     private fun validateRootPath() {
         OwnerStorePathPolicy.requireNoSymlinksBelow(trustedAnchor, root)
