@@ -7546,11 +7546,18 @@ class SyncEngine {
       } finally { await handle.close(); }
     } catch { /* Reject unexpected staging identity and preserve the old bytes. */ }
     if (!unchanged) {
-      // Return the changed bytes to their vacant path (no-replace link) so
-      // the next sync cannot read a vacated path as a local DELETE and
-      // tombstone the user's file remotely. An occupied path keeps the
-      // staged copy in trash for manual recovery.
-      await this.replaceStagedIfVacant(staged, target);
+      // Return a concurrently *edited* original inode to its vacant path
+      // (no-replace link) so the next sync cannot read the vacated path as a
+      // local DELETE and tombstone the user's file remotely. A staged name
+      // that now names a different (substituted) inode is never linked back
+      // or unlinked; it stays in trash for manual recovery.
+      let ours = false;
+      try {
+        const stagedNow = await fsp.lstat(staged, { bigint: true });
+        ours = stagedNow.isFile() && !stagedNow.isSymbolicLink() && stagedNow.nlink === 1n
+          && sameFileIdentity(before, stagedNow);
+      } catch { ours = false; }
+      if (ours) await this.replaceStagedIfVacant(staged, target);
       fail("Historical restore target changed during replacement", "restore_local_conflict");
     }
     return staged;
