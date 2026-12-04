@@ -7546,12 +7546,23 @@ class SyncEngine {
       } finally { await handle.close(); }
     } catch { /* Reject unexpected staging identity and preserve the old bytes. */ }
     if (!unchanged) {
-      // No portable Node operation can condition link()/unlink() on a held
-      // FileId/inode. Retain all staged names for manual recovery, even when
-      // restoring the original path would improve availability.
+      // Return the changed bytes to their vacant path (no-replace link) so
+      // the next sync cannot read a vacated path as a local DELETE and
+      // tombstone the user's file remotely. An occupied path keeps the
+      // staged copy in trash for manual recovery.
+      await this.replaceStagedIfVacant(staged, target);
       fail("Historical restore target changed during replacement", "restore_local_conflict");
     }
     return staged;
+  }
+
+  async replaceStagedIfVacant(staged, target) {
+    try {
+      // A hard link claims an absent path atomically; unlike rename, it never
+      // replaces another writer's file. The staged bytes remain if it fails.
+      await fsp.link(staged, target);
+      await fsp.unlink(staged);
+    } catch { /* Retain the staged data for manual recovery when path is occupied. */ }
   }
 
   async stageCleanTrackedFile(relativePath, tracked, customTrashTarget = null) {
@@ -8075,8 +8086,7 @@ class SyncEngine {
               }
               await syncDirectoryChain(this.rootDir, path.dirname(target));
             } catch (error) {
-              // Never publish a possibly substituted staged pathname as a
-              // rollback. Preserve its current inode for manual recovery.
+              if (staged) await this.replaceStagedIfVacant(staged, target);
           if (ownDataValue(error, "code") === "EEXIST") fail("Historical restore path was recreated", "restore_local_conflict");
               throw error;
             }
