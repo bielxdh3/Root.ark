@@ -140,3 +140,31 @@ test("issue 66 native addon: rejects displaced root namespace on POSIX and valid
   }
   session.close();
 });
+
+test("issue 66 native addon: POSIX custody is revoked when the admitted root stops being private", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const scratch = createPrivateAuthorityFixture("rootark-native-private-root-");
+  const rootDir = path.join(scratch, "vault");
+  await fsp.mkdir(rootDir, { recursive: true, mode: 0o700 });
+  await fsp.chmod(rootDir, 0o700);
+  t.after(() => fsp.rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  const session = openCompiledNativeRootSession(rootDir);
+  t.after(() => { try { session.close(); } catch { /* already closed */ } });
+  assert.equal(session.createExclusiveFile("a.tmp", Buffer.from("x")), true);
+  assert.equal((await fsp.stat(path.join(rootDir, "a.tmp"))).mode & 0o777, 0o600);
+
+  assert.equal(session.openChildDirectory("empty"), true);
+  assert.equal(session.removeEntry("empty"), true);
+  assert.equal(session.createExclusiveFile("gone.tmp", Buffer.from("z")), true);
+  assert.equal(session.removeEntry("gone.tmp"), true);
+  assert.deepEqual(await fsp.readdir(rootDir), ["a.tmp"], "remove leaves no quarantine entry");
+
+  await fsp.chmod(rootDir, 0o777);
+  assert.throws(() => session.createExclusiveFile("b.tmp", Buffer.from("y")),
+    { code: /^(root_session_root_identity_changed|root_session_unsafe_traversal)$/ });
+  assert.throws(() => session.syncDirectory(""), { code: "root_session_root_identity_changed" });
+  await fsp.chmod(rootDir, 0o700);
+  assert.deepEqual(await fsp.readdir(rootDir), ["a.tmp"]);
+});

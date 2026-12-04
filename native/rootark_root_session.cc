@@ -3,6 +3,7 @@
 
 #include <node_api.h>
 #include <cctype>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -26,6 +27,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/openat2.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -167,11 +169,17 @@ bool verify_root_owner_dacl(HANDLE h) {
       LPVOID ace = nullptr;
       if (!GetAce(dacl, i, &ace)) { ok = false; break; }
       auto* hdr = static_cast<PACE_HEADER>(ace);
-      if (hdr->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+      // Inherit-only ACEs (e.g. CREATOR OWNER) do not apply to the root itself.
+      if (hdr->AceFlags & INHERIT_ONLY_ACE) continue;
+      if (hdr->AceType == ACCESS_DENIED_ACE_TYPE) continue;
+      // Callback, object and any other unfamiliar ACE type cannot be
+      // evaluated here: fail closed instead of silently accepting it.
+      if (hdr->AceType != ACCESS_ALLOWED_ACE_TYPE) { ok = false; break; }
+      {
         auto* aa = static_cast<PACCESS_ALLOWED_ACE>(ace);
         PSID s = &aa->SidStart;
         bool write_mask = (aa->Mask & (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES
-          | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL)) != 0;
+          | FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL)) != 0;
         if (write_mask && !EqualSid(s, cur_sid) && !IsWellKnownSid(s, WinLocalSystemSid)
             && !IsWellKnownSid(s, WinBuiltinAdministratorsSid)) {
           ok = false;
@@ -367,10 +375,14 @@ struct NativeSession {
     struct stat st{};
     if (fstat(root_fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_nlink == 0) return false;
     if (st.st_dev != root_dev || st.st_ino != root_ino) return false;
+    // Admission required a private root owned by this UID; a later chmod or
+    // chown must revoke custody, not only an inode swap.
+    if (st.st_uid != geteuid() || (st.st_mode & 0022) != 0) return false;
     for (const auto& a : ancestors) {
       struct stat ast{};
       if (fstat(a->fd, &ast) != 0 || !S_ISDIR(ast.st_mode) || ast.st_nlink == 0) return false;
       if (ast.st_dev != a->dev || ast.st_ino != a->ino) return false;
+      if ((ast.st_mode & 0022) != 0 && !(ast.st_mode & S_ISVTX)) return false;
     }
     int cur_fd = sys_openat2(AT_FDCWD, root_path.c_str(), O_RDONLY | O_DIRECTORY, 0, RESOLVE_NO_SYMLINKS);
     if (cur_fd < 0) return false;
@@ -678,8 +690,22 @@ napi_value fn_create_exclusive(napi_env env, napi_callback_info info) {
   std::string leaf;
   int pfd = s->open_parent_dir(parts, true, leaf);
   if (pfd < 0) return throw_err(env, "root_session_unsafe_traversal", "Untrusted parent");
-  int ffd = sys_openat2(pfd, leaf.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600,
-    RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV);
+  // Write into an unnamed O_TMPFILE inode so no other process can open the
+  // payload by name while it is being written; it gets a name only after the
+  // bytes are durable, via an atomic no-replace linkat.
+  // Filesystems without O_TMPFILE, or a runtime without /proc, keep the
+  // previous named O_EXCL stage instead of losing createExclusiveFile.
+  bool named_stage = faccessat(AT_FDCWD, "/proc/self/fd", X_OK, 0) != 0;
+  int ffd = -1;
+  if (!named_stage) {
+    ffd = sys_openat2(pfd, ".", O_WRONLY | O_TMPFILE, 0600,
+      RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV);
+    if (ffd < 0 && (errno == EOPNOTSUPP || errno == EISDIR || errno == EINVAL)) named_stage = true;
+  }
+  if (named_stage) {
+    ffd = sys_openat2(pfd, leaf.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600,
+      RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV);
+  }
   if (ffd < 0) {
     int e = errno; close(pfd);
     return throw_err(env, e == EEXIST ? "root_session_no_replace_conflict" : "root_session_native_unavailable", "Exclusive create failed");
@@ -692,9 +718,16 @@ napi_value fn_create_exclusive(napi_env env, napi_callback_info info) {
     off += static_cast<size_t>(w);
   }
   if (ok && fsync(ffd) != 0) ok = false;
-  if (ok && fsync(pfd) != 0) ok = false;
+  if (!ok) { close(ffd); close(pfd); return throw_err(env, "root_session_durability_indeterminate", "Write/fsync failed"); }
+  char proc_fd[64];
+  std::snprintf(proc_fd, sizeof(proc_fd), "/proc/self/fd/%d", ffd);
+  if (!named_stage && linkat(AT_FDCWD, proc_fd, pfd, leaf.c_str(), AT_SYMLINK_FOLLOW) != 0) {
+    int e = errno; close(ffd); close(pfd);
+    return throw_err(env, e == EEXIST ? "root_session_no_replace_conflict" : "root_session_native_unavailable", "Exclusive create failed");
+  }
+  if (fsync(pfd) != 0) ok = false;
   close(ffd); close(pfd);
-  if (!ok) return throw_err(env, "root_session_durability_indeterminate", "Write/fsync failed");
+  if (!ok) return throw_err(env, "root_session_durability_indeterminate", "Parent fsync failed");
 #endif
   napi_value out; napi_get_boolean(env, true, &out); return out;
 }
@@ -765,12 +798,28 @@ napi_value fn_rename_no_replace(napi_env env, napi_callback_info info) {
   }
   long rc = syscall(SYS_renameat2, sp, sl.c_str(), dp, dl.c_str(), RENAME_NOREPLACE);
   int e = errno;
-  if (rc == 0) { (void)fsync(sp); (void)fsync(dp); }
-  close(sp); close(dp);
   if (rc != 0) {
+    close(sp); close(dp);
     return throw_err(env, (e == EEXIST || e == ENOTEMPTY)
       ? "root_session_no_replace_conflict" : "root_session_native_unavailable", "renameat2 RENAME_NOREPLACE failed");
   }
+  // renameat2 is pathname-based: a same-UID writer could swap the source
+  // leaf between fstatat() and the rename. Accept only the inode we checked;
+  // otherwise move the foreign entry back without replacing anything.
+  struct stat moved{};
+  if (fstatat(dp, dl.c_str(), &moved, AT_SYMLINK_NOFOLLOW) != 0
+      || moved.st_dev != sst.st_dev || moved.st_ino != sst.st_ino
+      || (moved.st_mode & S_IFMT) != (sst.st_mode & S_IFMT)) {
+    bool restored = syscall(SYS_renameat2, dp, dl.c_str(), sp, sl.c_str(), RENAME_NOREPLACE) == 0;
+    (void)fsync(dp); (void)fsync(sp);
+    close(sp); close(dp);
+    if (!restored) return throw_err(env, "root_session_durability_indeterminate", "Foreign rename source could not be restored");
+    return throw_err(env, "root_session_unsafe_traversal", "Rename source changed during rename");
+  }
+  bool synced = fsync(sp) == 0;
+  if (fsync(dp) != 0) synced = false;
+  close(sp); close(dp);
+  if (!synced) return throw_err(env, "root_session_durability_indeterminate", "Rename parent fsync failed");
 #endif
   napi_value out; napi_get_boolean(env, true, &out); return out;
 }
@@ -813,10 +862,50 @@ napi_value fn_remove_entry(napi_env env, napi_callback_info info) {
       || (S_ISREG(st.st_mode) && st.st_nlink != 1)) {
     close(pfd); return throw_err(env, "root_session_unsafe_traversal", "Refusing unsafe remove");
   }
-  int rc = unlinkat(pfd, leaf.c_str(), S_ISDIR(st.st_mode) ? AT_REMOVEDIR : 0);
-  if (rc == 0) (void)fsync(pfd);
+  // unlinkat() is pathname-based. First move the leaf to an unpredictable
+  // private name with RENAME_NOREPLACE, confirm it is still the inode checked
+  // above, and only then unlink it; a swapped-in foreign entry is moved back.
+  if (S_ISDIR(st.st_mode)) {
+    // rmdir only removes an empty directory; no foreign bytes can be lost.
+    int drc = unlinkat(pfd, leaf.c_str(), AT_REMOVEDIR);
+    bool dsynced = drc == 0 && fsync(pfd) == 0;
+    close(pfd);
+    if (drc != 0) return throw_err(env, "root_session_native_unavailable", "unlinkat failed");
+    if (!dsynced) return throw_err(env, "root_session_durability_indeterminate", "Remove parent fsync failed");
+    napi_value dout; napi_get_boolean(env, true, &dout); return dout;
+  }
+  unsigned char rnd[16];
+  ssize_t got = -1;
+  do { got = getrandom(rnd, sizeof(rnd), 0); } while (got < 0 && errno == EINTR);
+  if (got != static_cast<ssize_t>(sizeof(rnd))) {
+    close(pfd); return throw_err(env, "root_session_native_unavailable", "Remove quarantine name unavailable");
+  }
+  std::string qname = ".rootark-rm-";
+  static const char kHex[] = "0123456789abcdef";
+  for (unsigned char b : rnd) { qname += kHex[b >> 4]; qname += kHex[b & 15]; }
+  if (syscall(SYS_renameat2, pfd, leaf.c_str(), pfd, qname.c_str(), RENAME_NOREPLACE) != 0) {
+    close(pfd); return throw_err(env, "root_session_native_unavailable", "Remove quarantine rename failed");
+  }
+  struct stat qst{};
+  if (fstatat(pfd, qname.c_str(), &qst, AT_SYMLINK_NOFOLLOW) != 0
+      || qst.st_dev != st.st_dev || qst.st_ino != st.st_ino
+      || (qst.st_mode & S_IFMT) != (st.st_mode & S_IFMT)
+      || (S_ISREG(qst.st_mode) && qst.st_nlink != 1)) {
+    bool restored = syscall(SYS_renameat2, pfd, qname.c_str(), pfd, leaf.c_str(), RENAME_NOREPLACE) == 0;
+    (void)fsync(pfd);
+    close(pfd);
+    if (!restored) return throw_err(env, "root_session_durability_indeterminate", "Foreign remove target could not be restored");
+    return throw_err(env, "root_session_unsafe_traversal", "Remove target changed before unlink");
+  }
+  int rc = unlinkat(pfd, qname.c_str(), 0);
+  if (rc != 0) {
+    bool restored = syscall(SYS_renameat2, pfd, qname.c_str(), pfd, leaf.c_str(), RENAME_NOREPLACE) == 0;
+    close(pfd);
+    return throw_err(env, restored ? "root_session_native_unavailable" : "root_session_durability_indeterminate", "unlinkat failed");
+  }
+  bool synced = fsync(pfd) == 0;
   close(pfd);
-  if (rc != 0) return throw_err(env, "root_session_native_unavailable", "unlinkat failed");
+  if (!synced) return throw_err(env, "root_session_durability_indeterminate", "Remove parent fsync failed");
 #endif
   napi_value out; napi_get_boolean(env, true, &out); return out;
 }
