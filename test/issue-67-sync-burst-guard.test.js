@@ -363,16 +363,25 @@ test("issue 67 route: pause survives restart and resume lifts it without touchin
   const key = crypto.randomBytes(32);
   const auditEvents = [];
   const created = [1, 2, 3].map((index) => createFor(index, key));
+  let preservedState;
   {
     const { port } = await startServer(t, { storagePath, burstGuard: createSyncBurstGuard({ maxDestructive: 1, windowMs: 600000, env: {} }), auditEvents });
     for (const operation of created) assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", operation)).status, 201);
+    const objectBeforePause = await request(port, "/sync/v1/objects/object-2", { method: "GET" });
+    assert.equal(objectBeforePause.status, 200);
     assert.equal((await jsonRequest(port, "/sync/v1/objects/object-1", "DELETE", deleteFor(1, created[0], key))).status, 200);
     assert.equal((await jsonRequest(port, "/sync/v1/objects/object-2", "DELETE", deleteFor(2, created[1], key))).status, 423);
+    const historyBeforeRestart = await request(port, "/sync/v1/objects/object-1/history", { method: "GET" });
+    assert.equal(historyBeforeRestart.status, 200);
+    preservedState = { object: objectBeforePause.body, versions: historyBeforeRestart.body.versions };
   }
   // Restart with a fresh in-memory guard: the persisted pause must still block.
   const restarted = await startServer(t, { storagePath, burstGuard: createSyncBurstGuard({ maxDestructive: 100, windowMs: 600000, env: {} }), auditEvents });
   assert.equal((await jsonRequest(restarted.port, "/sync/v1/objects/object-3", "DELETE", deleteFor(3, created[2], key))).status, 423);
-  assert.equal((await request(restarted.port, "/sync/v1/objects/object-2", { method: "GET" })).status, 200);
+  assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-2", { method: "GET" })).body, preservedState.object,
+    "the pause and restart leave the refused object unchanged");
+  assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-1/history", { method: "GET" })).body.versions, preservedState.versions,
+    "the recoverable history remains unchanged across the pause and restart");
 
   // Resume needs re-authentication and leaves current data untouched.
   const resumed = await resumeRequest(restarted.port);
@@ -380,7 +389,10 @@ test("issue 67 route: pause survives restart and resume lifts it without touchin
   assert.equal(resumed.body.paused, false);
   assert.equal(resumed.body.wasPaused, true);
   assert.equal(auditEvents.some((event) => event.eventType === "sync.device.resumed"), true);
-  assert.equal((await request(restarted.port, "/sync/v1/objects/object-2", { method: "GET" })).status, 200);
+  assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-2", { method: "GET" })).body, preservedState.object,
+    "resume changes pause state without changing the refused object's data");
+  assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-1/history", { method: "GET" })).body.versions, preservedState.versions,
+    "resume leaves the recoverable history unchanged");
   // Resume is idempotent.
   assert.equal((await resumeRequest(restarted.port)).body.wasPaused, false);
   // After resume the device can perform destructive operations again.
