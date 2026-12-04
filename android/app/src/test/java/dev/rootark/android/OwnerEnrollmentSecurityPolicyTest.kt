@@ -141,6 +141,44 @@ class OwnerEnrollmentSecurityPolicyTest {
         } finally { root.deleteRecursively() }
     }
 
+    private fun enrollmentPin(): IndependentOfflineOwnerPin {
+        val ownerSpki = ByteArray(44) { (it + 1).toByte() }
+        return IndependentOfflineOwnerPin(
+            "https://files.example.org", "alice", "p256:reader",
+            ownerSpki, MessageDigest.getInstance("SHA-256").digest(ownerSpki), 1L,
+            Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { 1 }),
+        )
+    }
+
+    @Test
+    fun enrollmentStoreAcceptsPlatformRootBehindSymlinkedAncestor() {
+        val base = Files.createTempDirectory("owner-enrollment-platform-link")
+        try {
+            val real = Files.createDirectories(base.resolve("real").resolve("pkg"))
+            val link = Files.createSymbolicLink(base.resolve("link"), base.resolve("real"))
+            val store = OwnerEnrollmentStore(link.resolve("pkg").toFile())
+            store.save(enrollmentPin(), "{\"signed\":\"old\"}".toByteArray(), ecdhCapabilityVerified = true)
+            assertTrue(Files.isRegularFile(real.resolve("owner-enrollment-v2").resolve("enrollment-v2.json")))
+            assertTrue(OwnerEnrollmentStore(link.resolve("pkg").toFile()).load() != null)
+        } finally { base.toFile().deleteRecursively() }
+    }
+
+    @Test
+    fun enrollmentStoreStillRejectsSymlinkInsideAppRoot() {
+        val base = Files.createTempDirectory("owner-enrollment-inner-link")
+        try {
+            val appRoot = Files.createDirectory(base.resolve("pkg"))
+            val elsewhere = Files.createDirectory(base.resolve("elsewhere"))
+            Files.createSymbolicLink(appRoot.resolve("owner-enrollment-v2"), elsewhere)
+            val store = OwnerEnrollmentStore(appRoot.toFile())
+            assertThrows(Exception::class.java) { store.load() }
+            assertThrows(Exception::class.java) {
+                store.save(enrollmentPin(), "{\"signed\":\"x\"}".toByteArray(), ecdhCapabilityVerified = true)
+            }
+            assertTrue(elsewhere.toFile().list()!!.isEmpty())
+        } finally { base.toFile().deleteRecursively() }
+    }
+
     @Test
     fun interruptedImportKeepsPriorEnrollmentAndDurableRecoveryMarkerUntilConfirmedSave() {
         val root = Files.createTempDirectory("owner-enrollment-recovery").toFile()

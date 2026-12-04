@@ -1,6 +1,7 @@
 package dev.rootark.android
 
 import dev.rootark.core.sync.IndependentOfflineOwnerPin
+import dev.rootark.core.sync.OwnerStorePathPolicy
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -20,7 +21,7 @@ internal data class StoredOwnerEnrollment(
 )
 
 /** Stores only a public owner pin and an owner-signed, CEK-wrapped package in no-backup storage. */
-internal class OwnerEnrollmentStore(noBackupRoot: File) {
+internal class OwnerEnrollmentStore(private val noBackupRoot: File) {
     private val root = File(noBackupRoot, "owner-enrollment-v2")
     private val destination = File(root, "enrollment-v2.json")
     private val pending = File(root, "pending-enrollment-v2.json")
@@ -164,11 +165,9 @@ internal class OwnerEnrollmentStore(noBackupRoot: File) {
     }
 
     private fun validateRoot(create: Boolean) {
-        var at: java.nio.file.Path? = root.toPath().toAbsolutePath().normalize()
-        while (at != null) {
-            check(!Files.isSymbolicLink(at))
-            at = at.parent
-        }
+        // noBackupRoot is OS-provided (possibly behind platform symlinks) and
+        // is resolved once; the app-created components below it must not be links.
+        OwnerStorePathPolicy.requireNoSymlinksBelow(noBackupRoot, root)
         if (!Files.exists(root.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             if (!create) return
             check(root.mkdirs())

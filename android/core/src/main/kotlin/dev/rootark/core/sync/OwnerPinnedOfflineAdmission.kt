@@ -267,6 +267,36 @@ class OwnerFloorOpenedLock(
     }
 }
 
+/**
+ * Path rule for the owner stores: the OS-provided anchor directory is resolved
+ * ONCE to its canonical real path (the platform's own symlinks are followed),
+ * and every existing path component strictly BELOW that anchor, down to the
+ * target, must not be a symlink. Targets outside the anchor, traversal, and a
+ * relative or non-directory anchor are rejected.
+ */
+object OwnerStorePathPolicy {
+    fun deepestExistingAncestor(target: File): File {
+        var at: java.nio.file.Path? = target.toPath().toAbsolutePath().normalize().parent
+        while (at != null && !Files.exists(at)) at = at.parent
+        return checkNotNull(at).toFile()
+    }
+
+    fun requireNoSymlinksBelow(anchor: File, target: File) {
+        check(anchor.isAbsolute)
+        val lexicalAnchor = anchor.toPath().normalize()
+        val lexicalTarget = target.toPath().toAbsolutePath().normalize()
+        check(lexicalTarget.startsWith(lexicalAnchor))
+        var at = lexicalAnchor.toRealPath()
+        check(Files.isDirectory(at))
+        if (lexicalTarget == lexicalAnchor) return
+        for (name in lexicalAnchor.relativize(lexicalTarget)) {
+            at = at.resolve(name.toString())
+            if (!Files.exists(at, LinkOption.NOFOLLOW_LINKS)) return
+            check(!Files.isSymbolicLink(at))
+        }
+    }
+}
+
 class OwnerOfflineFloorStore(
     private val root: File,
     private val key: SecretKey?,
@@ -291,12 +321,13 @@ class OwnerOfflineFloorStore(
     // the pre-open fail-closed bootstrap check across same-store JVM threads.
     @Volatile private var bootstrapPending = allowFirstWrite
 
+    // The platform-provided location above this store's own directory (for
+    // example /data/user/0 -> /data/data on Android) is resolved once with
+    // toRealPath(); only the components at and below it are symlink-checked.
+    private val trustedAnchor: File by lazy { OwnerStorePathPolicy.deepestExistingAncestor(root) }
+
     private fun validateRootPath() {
-        var at: java.nio.file.Path? = root.toPath().toAbsolutePath().normalize()
-        while (at != null) {
-            check(!Files.isSymbolicLink(at))
-            at = at.parent
-        }
+        OwnerStorePathPolicy.requireNoSymlinksBelow(trustedAnchor, root)
     }
 
     // Android/Linux returns a stable dev/inode fileKey. It is sealed *inside*

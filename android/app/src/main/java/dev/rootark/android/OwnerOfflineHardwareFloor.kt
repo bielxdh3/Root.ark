@@ -11,6 +11,7 @@ import dev.rootark.core.sync.IndependentOfflineOwnerPin
 import dev.rootark.core.sync.OwnerFloorOpenedLock
 import dev.rootark.core.sync.OwnerFloorRevisionIndex
 import dev.rootark.core.sync.OwnerOfflineFloorStore
+import dev.rootark.core.sync.OwnerStorePathPolicy
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.channels.FileChannel
@@ -88,7 +89,7 @@ internal object OwnerOfflineHardwareFloor {
         try {
             val stateRoot = File(noBackupRoot, "owner-pinned-v2")
             check(stateRoot.isDirectory || stateRoot.mkdirs())
-            validateNoSymlinkAncestors(stateRoot)
+            validateNoSymlinkBelowAnchor(noBackupRoot, stateRoot)
             val lockPath = File(stateRoot, "owner-floor-index-v2.lock").toPath()
             channel = FileChannel.open(
                 lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS,
@@ -177,7 +178,7 @@ internal object OwnerOfflineHardwareFloor {
 
             val floorRoot = File(File(noBackupRoot, "owner-pinned-v2"),
                 "r$revision-$digestHex-t${next.seenAtMillis}-s${next.sequence}")
-            validateNoSymlinkAncestors(floorRoot)
+            validateNoSymlinkBelowAnchor(noBackupRoot, floorRoot)
             val floorPath = File(floorRoot, "owner-floor-v1.bin").toPath()
             val lockPath = File(floorRoot, "owner-floor-v1.lock").toPath()
             val hasFloor = Files.exists(floorPath, LinkOption.NOFOLLOW_LINKS)
@@ -316,11 +317,10 @@ internal object OwnerOfflineHardwareFloor {
             info.encryptionPaddings.contains(KeyProperties.ENCRYPTION_PADDING_NONE))
     }
 
-    private fun validateNoSymlinkAncestors(path: File) {
-        var at: java.nio.file.Path? = path.toPath().toAbsolutePath().normalize()
-        while (at != null) {
-            check(!Files.isSymbolicLink(at))
-            at = at.parent
-        }
+    // noBackupRoot is OS-provided and may be reached through platform symlinks
+    // (/data/user/0 -> /data/data). It is resolved once; only components below
+    // it, which this app creates, are rejected when symlinked.
+    private fun validateNoSymlinkBelowAnchor(noBackupRoot: File, path: File) {
+        OwnerStorePathPolicy.requireNoSymlinksBelow(noBackupRoot, path)
     }
 }

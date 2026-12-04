@@ -652,6 +652,77 @@ class OwnerPinnedOfflineAdmissionTest {
         }
     }
 
+    @Test fun floorStoreAcceptsRootBehindPlatformSymlinkedAncestor() {
+        // Android commonly reaches app storage through /data/user/0 -> /data/data.
+        val real = Files.createDirectory(root.resolve("real"))
+        val link = Files.createSymbolicLink(root.resolve("link"), real)
+        val floorRoot = link.resolve("app").resolve("floor").toFile()
+        OwnerPinnedOfflineAdmission.observeHead(head(), pin(),
+            OwnerOfflineFloorStore(floorRoot, key(), allowFirstWrite = true), at)
+        assertTrue(real.resolve("app").resolve("floor").resolve("owner-floor-v1.bin").toFile().isFile)
+        OwnerPinnedOfflineAdmission.observeHead(head(), pin(),
+            OwnerOfflineFloorStore(floorRoot, key()), at + 1000)
+    }
+
+    @Test fun storePathPolicyFollowsAnchorAncestorsButRejectsSymlinksBelowAnchor() {
+        val real = Files.createDirectories(root.resolve("real").resolve("app"))
+        val link = Files.createSymbolicLink(root.resolve("link"), root.resolve("real"))
+        val anchor = link.resolve("app").toFile()
+        OwnerStorePathPolicy.requireNoSymlinksBelow(anchor, anchor)
+        OwnerStorePathPolicy.requireNoSymlinksBelow(anchor, java.io.File(anchor, "a/b/not-yet"))
+        Files.createDirectory(real.resolve("a"))
+        Files.createSymbolicLink(real.resolve("a").resolve("b"), root.resolve("real"))
+        assertThrows(IllegalStateException::class.java) {
+            OwnerStorePathPolicy.requireNoSymlinksBelow(anchor, java.io.File(anchor, "a/b/not-yet"))
+        }
+        Files.createSymbolicLink(real.resolve("dangling"), root.resolve("missing"))
+        assertThrows(IllegalStateException::class.java) {
+            OwnerStorePathPolicy.requireNoSymlinksBelow(anchor, java.io.File(anchor, "dangling"))
+        }
+    }
+
+    @Test fun storePathPolicyRejectsEscapeRelativeAndMissingAnchors() {
+        val anchor = Files.createDirectory(root.resolve("anchor"))
+        Files.createDirectory(root.resolve("sibling"))
+        assertThrows(IllegalStateException::class.java) {
+            OwnerStorePathPolicy.requireNoSymlinksBelow(anchor.toFile(),
+                java.io.File(anchor.toFile(), "../sibling"))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            OwnerStorePathPolicy.requireNoSymlinksBelow(anchor.toFile(), root.resolve("sibling").toFile())
+        }
+        assertThrows(IllegalStateException::class.java) {
+            OwnerStorePathPolicy.requireNoSymlinksBelow(java.io.File("relative-anchor"),
+                java.io.File("relative-anchor/x"))
+        }
+        assertThrows(java.io.IOException::class.java) {
+            OwnerStorePathPolicy.requireNoSymlinksBelow(root.resolve("absent").toFile(),
+                root.resolve("absent").resolve("x").toFile())
+        }
+        val file = Files.write(root.resolve("plain-file"), byteArrayOf(1))
+        assertThrows(IllegalStateException::class.java) {
+            OwnerStorePathPolicy.requireNoSymlinksBelow(file.toFile(), java.io.File(file.toFile(), "x"))
+        }
+    }
+
+    @Test fun floorStoreStillRejectsSymlinkedRootOrSymlinkCreatedInsideRoot() {
+        val real = Files.createDirectory(root.resolve("real-root"))
+        val linkedRoot = Files.createSymbolicLink(root.resolve("linked-root"), real)
+        assertThrows(ProtectedSyncException::class.java) {
+            OwnerPinnedOfflineAdmission.observeHead(head(), pin(),
+                OwnerOfflineFloorStore(linkedRoot.toFile(), key(), allowFirstWrite = true), at)
+        }
+        assertTrue(!Files.exists(real.resolve("owner-floor-v1.bin"), LinkOption.NOFOLLOW_LINKS))
+        val own = Files.createDirectory(root.resolve("own"))
+        val elsewhere = Files.createDirectory(root.resolve("elsewhere"))
+        Files.createSymbolicLink(own.resolve("owner-floor-v1.bin"), elsewhere.resolve("target"))
+        assertThrows(ProtectedSyncException::class.java) {
+            OwnerPinnedOfflineAdmission.observeHead(head(), pin(),
+                OwnerOfflineFloorStore(own.toFile(), key(), allowFirstWrite = true), at)
+        }
+        assertTrue(!Files.exists(elsewhere.resolve("target"), LinkOption.NOFOLLOW_LINKS))
+    }
+
     @Test fun firstEnrollmentRefusesPreexistingOrphanLockOrDanglingSymlink() {
         val lock = root.resolve("owner-floor-v1.lock")
         Files.write(lock, byteArrayOf(0x11), StandardOpenOption.CREATE_NEW)
