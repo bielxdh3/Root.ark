@@ -187,6 +187,45 @@ test("issue 66: excluded paths are validated and match whole path segments only"
   assert.equal(await fsp.readFile(path.join(rootDir, "private", "secret.txt"), "utf8"), "secret");
 });
 
+test("issue 66: selected paths stay device-scoped after restart", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue66-device-scope-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const key = crypto.randomBytes(32);
+  const store = await new SyncObjectStore(path.join(dir, "objects.json")).open();
+  const adapter = await adapterFor(store, "alice", { offline: false });
+  await seed(dir, adapter, key, { "private/secret.txt": "secret", "shared/open.txt": "open" });
+
+  const privateRoot = path.join(dir, "private-device");
+  const sharedRoot = path.join(dir, "shared-device");
+  await (await engine(privateRoot, adapter, key, {
+    deviceId: "device-private", selectedPaths: ["private"],
+  })).syncOnce();
+  await (await engine(sharedRoot, adapter, key, {
+    deviceId: "device-shared", selectedPaths: ["shared"],
+  })).syncOnce();
+
+  assert.equal(await fsp.readFile(path.join(privateRoot, "private", "secret.txt"), "utf8"), "secret");
+  assert.equal(await exists(path.join(privateRoot, "shared", "open.txt")), false);
+  assert.equal(await fsp.readFile(path.join(sharedRoot, "shared", "open.txt"), "utf8"), "open");
+  assert.equal(await exists(path.join(sharedRoot, "private", "secret.txt")), false);
+
+  const privateRestart = await engine(privateRoot, adapter, key, {
+    deviceId: "device-private", selectedPaths: ["private"],
+  });
+  const sharedRestart = await engine(sharedRoot, adapter, key, {
+    deviceId: "device-shared", selectedPaths: ["shared"],
+  });
+  await privateRestart.syncOnce();
+  await sharedRestart.syncOnce();
+
+  assert.equal(await fsp.readFile(path.join(privateRoot, "private", "secret.txt"), "utf8"), "secret");
+  assert.equal(await exists(path.join(privateRoot, "shared", "open.txt")), false);
+  assert.equal(await fsp.readFile(path.join(sharedRoot, "shared", "open.txt"), "utf8"), "open");
+  assert.equal(await exists(path.join(sharedRoot, "private", "secret.txt")), false);
+  assert.equal(recordFor(store, "private/secret.txt").tombstone, false);
+  assert.equal(recordFor(store, "shared/open.txt").tombstone, false);
+});
+
 async function exclusionFixture(t, name) {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), `rootark-issue66-${name}-`));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
