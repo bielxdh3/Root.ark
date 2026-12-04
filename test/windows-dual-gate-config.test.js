@@ -35,8 +35,8 @@ function assertDualGate(yaml) {
   }
   assert.match(release, /timeout-minutes:\s*90/,
     "the full mandatory release gate requires a bounded 90-minute budget");
-  assert.match(canonical, /timeout-minutes:\s*60/,
-    "the separate complete canonical suite retains its original 60-minute bound");
+  assert.match(canonical, /timeout-minutes:\s*90/,
+    "the complete canonical suite needs a 90-minute job bound (suite measured 40-57 min and grew past the old 55/60 limits)");
   assert.match(release, /node scripts\/validate-edge-e2e\.js --probe/);
   assert.match(release, /node scripts\/validate-edge-e2e\.js --run/);
   assert.match(release, /run:\s*npm run validate:release-gate/);
