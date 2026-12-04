@@ -14,13 +14,16 @@ test("Windows canonical reports only a verified source line for a failed legacy 
     "  location: 'D:\\fixture\\test\\legacy-sync-private-state.test.js:181:1'",
     "  failureType: 'testCodeFailure'",
     "  code: 'ERR_ASSERTION'",
-    `    at TestContext.<anonymous> (D:\\${secret}\\test\\legacy-sync-private-state.test.js:193:10)`,
-    `    at TestContext.<anonymous> (D:\\${secret}\\test\\unrelated.test.js:900:4)`,
+    "  stack: |-",
+    // A same-basename frame from a foreign source tree must not be trusted.
+    `    TestContext.<anonymous> (D:\\${secret}\\test\\legacy-sync-private-state.test.js:170:2)`,
+    "    TestContext.<anonymous> (D:\\fixture\\test\\legacy-sync-private-state.test.js:193:10)",
+    `    TestContext.<anonymous> (D:\\${secret}\\test\\unrelated.test.js:900:4)`,
     "  ...",
   ]) recorder.accept(line);
   recorder.finish();
   const report = messages.join("\n");
   assert.match(report, /assertionLine=193/);
-  assert.doesNotMatch(report, /SECRET_PRIVATE|D:\\|unrelated\.test\.js|900/);
+  assert.doesNotMatch(report, /SECRET_PRIVATE|D:\\|unrelated\.test\.js|900|assertionLine=170/);
   assert.equal(recorder.state.failures, 1);
 });
