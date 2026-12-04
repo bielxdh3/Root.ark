@@ -14,7 +14,7 @@ const { parseEdgeFailureDiagnostic } = require("./edge-test-failure-diagnostic")
 // observed state even when the final TAP summary cannot be emitted.
 const HEARTBEAT_MS = 15_000;
 const IDLE_LIMIT_MS = 15 * 60_000;
-const TOTAL_LIMIT_MS = 85 * 60_000;
+const TOTAL_LIMIT_MS = 55 * 60_000;
 const SAFE_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY",
   "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "EADDRINUSE", "ETIMEDOUT",
   "ECONNRESET", "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND"]);
@@ -298,11 +298,19 @@ function createCanonicalTapLineAcceptor(tracker, fromStderr) {
   };
 }
 
+function canonicalTestArgs(argv) {
+  const args = ["test", "--", "--test-reporter=tap", "--test-concurrency=2"];
+  if (argv.length === 0) return args;
+  if (argv.length !== 1 || !["--shard=1/2", "--shard=2/2"].includes(argv[0])) {
+    throw new Error("Invalid canonical test shard");
+  }
+  return [...args, `--test-shard=${argv[0].slice("--shard=".length)}`];
+}
+
 function run() {
-  // The split branch does not export #228's canonicalTestArgs helper.
-  // Preserve its exact Windows invocation without changing the release gate:
-  // full npm test, TAP reporter, bounded file concurrency, NO test filters.
-  const invocation = getNpmInvocation(["test", "--", "--test-reporter=tap", "--test-concurrency=2"]);
+  // Without a shard, run the full suite exactly as before. The separate CI
+  // matrix requires both disjoint Node shards on the same immutable SHA.
+  const invocation = getNpmInvocation(canonicalTestArgs(process.argv.slice(2)));
   const started = Date.now();
   let lastOutput = started;
   let timedOut = false;
@@ -385,7 +393,7 @@ function run() {
     const idle = Math.floor((Date.now() - lastOutput) / 1000);
     writeProgressDiagnostic(`Windows canonical heartbeat: elapsedSeconds=${elapsed} idleSeconds=${idle} TAPresults=${tracker.state.results} failures=${tracker.state.failures} ${tracker.safeSummary()} ${childProgress.safeSummary()}`);
     if (idle * 1000 >= IDLE_LIMIT_MS) terminate("idle timeout (15 minutes without child output)");
-    else if (elapsed * 1000 >= TOTAL_LIMIT_MS) terminate("total timeout (85 minutes)");
+    else if (elapsed * 1000 >= TOTAL_LIMIT_MS) terminate("total timeout (55 minutes)");
   }, HEARTBEAT_MS);
 
   child.on("error", (error) => {
@@ -418,4 +426,4 @@ function run() {
 if (require.main === module) run();
 
 module.exports = { createTapProgressRecorder, createCanonicalTapLineAcceptor,
-  createChildProcessProgress, canonicalWindowsTestEnvironment };
+  createChildProcessProgress, canonicalWindowsTestEnvironment, canonicalTestArgs };
