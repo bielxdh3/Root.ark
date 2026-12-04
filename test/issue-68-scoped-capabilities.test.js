@@ -180,8 +180,12 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  const startupOutput = childOutput
+    .replaceAll(sandbox, "[fixture sandbox]")
+    .replaceAll(ROOT, "[repository]")
+    .slice(-4000);
   assert.equal(ready?.status, 200,
-    `disposable server must serve its public login page (last status: ${ready?.status ?? "none"}; last transport code: ${lastProbeErrorCode ?? "none"}; child exit: ${child.exitCode ?? "running"})`);
+    `disposable server must serve its public login page (last status: ${ready?.status ?? "none"}; last transport code: ${lastProbeErrorCode ?? "none"}; child exit: ${child.exitCode ?? "running"}; child output: ${startupOutput})`);
 
   // SQLite mode stores users in the database, so it uses the non-production bootstrap admin (NODE_ENV=test).
   const credentials = mode === "sqlite" ? { username: "admin", password: "admin123" } : { username: "tester", password };
