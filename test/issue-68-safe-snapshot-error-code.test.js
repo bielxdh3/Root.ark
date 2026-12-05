@@ -11,3 +11,21 @@ test("snapshot error logging exposes only allowlisted codes", () => {
     "UNKNOWN_SNAPSHOT_ERROR",
   );
 });
+
+test("snapshot error logging reads hostile error codes once and fails closed", () => {
+  let reads = 0;
+  const changingCode = Object.defineProperty({}, "code", {
+    get() {
+      reads += 1;
+      return reads === 1 ? "EACCES" : "EIO";
+    },
+  });
+
+  assert.equal(safeSnapshotErrorCode(changingCode), "EACCES");
+  assert.equal(reads, 1);
+
+  const throwingCode = Object.defineProperty({}, "code", {
+    get() { throw new Error("hostile accessor"); },
+  });
+  assert.equal(safeSnapshotErrorCode(throwingCode), "UNKNOWN_SNAPSHOT_ERROR");
+});

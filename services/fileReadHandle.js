@@ -36,7 +36,10 @@ const WINDOWS_DIRECTORY_WRITE_RIGHTS = 0x0002 | 0x0004 | 0x0010 | 0x0040
 const WINDOWS_PARENT_REQUIRED_RIGHTS = 0x0002 | 0x0004 | 0x0040;
 
 function safeSnapshotErrorCode(error) {
-  return SAFE_SNAPSHOT_ERROR_CODES.has(error?.code) ? error.code : "UNKNOWN_SNAPSHOT_ERROR";
+  let code;
+  try { code = error?.code; }
+  catch { return "UNKNOWN_SNAPSHOT_ERROR"; }
+  return SAFE_SNAPSHOT_ERROR_CODES.has(code) ? code : "UNKNOWN_SNAPSHOT_ERROR";
 }
 
 function isPathWithin(parentPath, childPath) {
