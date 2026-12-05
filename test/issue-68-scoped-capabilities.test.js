@@ -3,7 +3,6 @@ const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
-const net = require("node:net");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
@@ -19,15 +18,10 @@ const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4
 const DENIED = "Operacao nao permitida por este link.";
 const ALL_OPERATIONS = ["view", "preview", "download"];
 
-function getUnusedPort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address();
-      probe.close((error) => error ? reject(error) : resolve(port));
-    });
-  });
+function getReportedPort(output) {
+  const match = output.match(/Servidor rodando em http:\/\/(?:\[[^\]]+\]|[^/\s:]+):(\d+)/);
+  const port = Number(match?.[1]);
+  return Number.isInteger(port) && port > 0 && port <= 65_535 ? port : null;
 }
 
 function request(port, requestPath, { method = "GET", headers = {}, body = "", signal } = {}) {
@@ -117,7 +111,6 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
   for (const key of Object.keys(env)) if (/^(AWS_|GOOGLE_DRIVE_)/.test(key)) delete env[key];
   delete env.TRUSTED_PROXIES;
   if (typeof options.trustedProxies === "string") env.TRUSTED_PROXIES = options.trustedProxies;
-  const port = await getUnusedPort();
   const swapAfterOpen = extraEnv.ROOTARK_TEST_SHARE_SWAP_AFTER_OPEN === "1";
   const mutateAfterBeforeSend = extraEnv.ROOTARK_TEST_SHARE_MUTATE_AFTER_BEFORE_SEND === "1";
   const swapFile = path.join(sandbox, "uploads", FILE_NAME);
@@ -133,7 +126,8 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
     cwd: sandbox,
     env: {
       ...env,
-      PORT: String(port),
+      // Let the OS reserve this child's port atomically, then use its startup log.
+      PORT: "0",
       ...(swapAfterOpen ? {
         ROOTARK_TEST_SHARE_SWAP_FILE: swapFile,
         ROOTARK_TEST_SHARE_SWAP_SAVED_FILE: `${swapFile}.granted`,
@@ -145,12 +139,19 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
         ROOTARK_TEST_SHARE_MUTATE_MARKER: path.join(sandbox, "mutated-after-before-send.marker"),
       } : {}),
     },
-    stdio: options.captureOutput ? ["ignore", "pipe", "pipe"] : "ignore",
+    stdio: options.captureOutput ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "ignore"],
     windowsHide: true,
   });
   let childOutput = "";
+  let startupLog = "";
+  let port = null;
+  child.stdout.on("data", (chunk) => {
+    const output = startupLog + chunk.toString();
+    port ??= getReportedPort(output);
+    startupLog = output.slice(-4_000);
+    if (options.captureOutput) childOutput += output;
+  });
   if (options.captureOutput) {
-    child.stdout.on("data", (chunk) => { childOutput += chunk.toString(); });
     child.stderr.on("data", (chunk) => { childOutput += chunk.toString(); });
   }
 
@@ -171,9 +172,9 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
     try {
       // Bound each localhost probe too: an accepted but stalled HTTP socket
       // must not hold readiness past its finite startup budget.
-      ready = await request(port, "/login.html", { signal: AbortSignal.timeout(2_500) });
+      if (port !== null) ready = await request(port, "/login.html", { signal: AbortSignal.timeout(2_500) });
       lastProbeErrorCode = null;
-      if (ready.status === 200) break;
+      if (ready?.status === 200) break;
     } catch (error) {
       // Report only a short transport code, never credentials or env values.
       lastProbeErrorCode = typeof error?.code === "string" ? error.code : "unknown";
@@ -185,7 +186,7 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
     .replaceAll(ROOT, "[repository]")
     .slice(-4000);
   assert.equal(ready?.status, 200,
-    `disposable server must serve its public login page (last status: ${ready?.status ?? "none"}; last transport code: ${lastProbeErrorCode ?? "none"}; child exit: ${child.exitCode ?? "running"}; child output: ${startupOutput})`);
+    `disposable server must serve its public login page (bound port: ${port ?? "not reported"}; last status: ${ready?.status ?? "none"}; last transport code: ${lastProbeErrorCode ?? "none"}; child exit: ${child.exitCode ?? "running"}; child output: ${startupOutput})`);
 
   // SQLite mode stores users in the database, so it uses the non-production bootstrap admin (NODE_ENV=test).
   const credentials = mode === "sqlite" ? { username: "admin", password: "admin123" } : { username: "tester", password };
