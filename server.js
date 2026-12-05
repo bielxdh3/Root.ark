@@ -11154,7 +11154,7 @@ async function handleWebDavPut(req, res, segments) {
         size: written,
         mimeType: getMimeType(target.fileName),
       });
-    }, res);
+    }, res, () => fs.rmSync(incomingPath, { force: true }));
     if (res.headersSent) {
       fs.rmSync(incomingPath, { force: true });
       return;
