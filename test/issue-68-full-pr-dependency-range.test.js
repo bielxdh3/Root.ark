@@ -7,7 +7,7 @@ const test = require("node:test");
 const { resolveRange } = require("../scripts/issue-68-full-pr-dependency-range");
 
 const HEAD_BRANCH = "cdx/issue68-owner-recipient-use-w60-20261106";
-const BASE_BRANCH = "cdx/issue68-recipient-enrollment-worker43-20261106";
+const BASE_BRANCH = "Root/main";
 const HEAD = "f0a16d1915359ffc6fd3d025b15817fd491ab2ba";
 const BASE = "46b7b0706bb24602d9cb24eaf81e85d4e288b23e";
 const LIVE_BASE = "3b2bee11c96a1d14315c801d667cc3a28b5a0218";
@@ -45,7 +45,7 @@ test("#68 fails closed on a stale run when another commit moved the official PR 
 
 test("#68 fails closed if its official PR was retargeted to another base", () => {
   const value = input();
-  value.pr.base.ref = "Root/main";
+  value.pr.base.ref = "cdx/issue68-recipient-enrollment-worker43-20261106";
   assert.throws(() => resolveRange(value), /base ref/i);
 });
 
