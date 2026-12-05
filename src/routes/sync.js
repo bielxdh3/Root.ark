@@ -1052,6 +1052,24 @@ class SyncObjectStore {
     const versions = ownRecord(user, "versions") || {};
     return (ownRecord(versions, objectId) || []).map(publicRecord);
   }
+
+  historyWithRetention(username, objectId) {
+    const user = ownRecord(this.readSnapshot().users, username) || { versions: {} };
+    const versions = ownRecord(user, "versions") || {};
+    const history = ownRecord(versions, objectId) || [];
+    const times = ownRecord(ownRecord(user, "versionTimes"), objectId) || [];
+    const pausedDevices = ownRecord(user, "pausedDevices") || {};
+    // Keep advisory retention outside the strictly attested version records.
+    const versionRetention = history.map((record, index) => {
+      const storedAt = times[index];
+      const nominalExpiresAt = Number.isSafeInteger(storedAt) && storedAt > 0
+        && Number.isSafeInteger(this.retentionMs) && this.retentionMs > 0
+        && Number.isSafeInteger(storedAt + this.retentionMs)
+        ? storedAt + this.retentionMs : null;
+      return { nominalExpiresAt, retainedByPausedDevice: Object.hasOwn(pausedDevices, pausedKey(record.deviceId)) };
+    });
+    return { versions: history.map(publicRecord), versionRetention };
+  }
 }
 
 const MAX_DEVICE_ID_LENGTH = 256;
@@ -1336,12 +1354,12 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   app.get("/sync/v1/objects/:objectId/history", authenticate, requirePermission("listFiles"), fenceLegacySync("read", async (req, res, lease) => {
     await ready;
     if (store.commitIndeterminate) return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
-    let versions;
-    try { versions = store.history(req.user.username, req.params.objectId); }
+    let history;
+    try { history = store.historyWithRetention(req.user.username, req.params.objectId); }
     catch { return errorResponse(res, 503, "Sync history unavailable"); }
-    if (!versions.length) return errorResponse(res, 404, "Sync object not found");
+    if (!history.versions.length) return errorResponse(res, 404, "Sync object not found");
     lease?.assertActive();
-    res.json({ protocolVersion: PROTOCOL_VERSION, versions });
+    res.json({ protocolVersion: PROTOCOL_VERSION, ...history });
   }));
   app.post("/sync/v1/objects", sizeGuard, authenticate, requirePermission("upload"),
     fenceLegacySync("write", (req, res, lease) => write(req, res, undefined, lease)));
