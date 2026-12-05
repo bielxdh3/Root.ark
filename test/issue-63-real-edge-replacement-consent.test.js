@@ -296,7 +296,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
       window.__issue63CancelUiStartGetCalls=cancelStartGetCalls;
       window.__issue63CancelUiStartVerifiedGets=cancelStartVerifiedGets;
       pauseGetAt=cancelStartGetCalls+9;
-      // Hold the page continuation until CDP observes the paused GET and checks UI state.
+      // Hold the page continuation until CDP observes the paused GET and confirms the UI boundary.
       const validateNinthGet=new Promise(resolve=>{
         window.__issue63AllowNinthGetValidation=resolve;
       });

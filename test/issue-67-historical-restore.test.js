@@ -2682,6 +2682,115 @@ test("#67: hardlink permission failure preserves local bytes and blocks remote r
   assert.equal(f.pushes(), 0);
 });
 
+test("#67 P1: failed restore verification never unlinks an unrelated replacement at the target path", async (t) => {
+  const f = await fixture(t);
+  const target = path.join(f.local, "document.txt");
+  const clean = Buffer.from("clean synchronized bytes before restore");
+  const unrelated = Buffer.from("unrelated file created by another local writer");
+  await fsp.writeFile(target, clean);
+  f.engine.snapshot.files["document.txt"] = {
+    objectId: "file-1", fileId: "file-1", versionId: "newer",
+    revision: f.original.revision, deleted: false, directory: false,
+    hash: crypto.createHash("sha256").update(clean).digest("hex"),
+  };
+  await f.engine.persistSnapshot();
+
+  const originalLink = fsp.link;
+  const originalLstat = fsp.lstat;
+  let published = false;
+  let replaced = false;
+  fsp.link = async (source, destination) => {
+    const result = await originalLink(source, destination);
+    if (path.resolve(destination) === path.resolve(target)
+      && isHistoricalRestoreStageTempPath(source)) published = true;
+    return result;
+  };
+  fsp.lstat = async (requested, ...args) => {
+    if (published && !replaced
+      && path.resolve(String(requested)) === path.resolve(target)) {
+      replaced = true;
+      await fsp.unlink(target);
+      await fsp.writeFile(target, unrelated, { flag: "wx", mode: 0o600 });
+    }
+    return originalLstat(requested, ...args);
+  };
+  try {
+    await assert.rejects(f.engine.restoreHistoricalVersion("file-1", "first"),
+      (error) => error.code === "restore_local_materialization_missing");
+  } finally {
+    fsp.lstat = originalLstat;
+    fsp.link = originalLink;
+  }
+  assert.equal(published, true, "the signed restore reached no-replace publication");
+  assert.equal(replaced, true, "the target was replaced before publication verification");
+  assert.deepEqual(await fsp.readFile(target), unrelated,
+    "failed verification must not unlink a different inode at the target path");
+  const trash = await fsp.readdir(path.join(f.local, ".rootark-trash"));
+  assert.equal(trash.length, 1);
+  assert.deepEqual(await fsp.readFile(path.join(f.local, ".rootark-trash", trash[0])), clean);
+});
+
+test("#67 P1: replacement after restore lstat remains at the target when verification fails", async (t) => {
+  const f = await fixture(t);
+  const target = path.join(f.local, "document.txt");
+  const clean = Buffer.from("clean synchronized bytes before restore");
+  const unrelated = Buffer.from("replacement racing failed verification cleanup");
+  await fsp.writeFile(target, clean);
+  f.engine.snapshot.files["document.txt"] = {
+    objectId: "file-1", fileId: "file-1", versionId: "newer",
+    revision: f.original.revision, deleted: false, directory: false,
+    hash: crypto.createHash("sha256").update(clean).digest("hex"),
+  };
+  await f.engine.persistSnapshot();
+
+  const originalLink = fsp.link;
+  const originalLstat = fsp.lstat;
+  const originalOpen = fsp.open;
+  let restoreHandle = null;
+  let published = false;
+  let replaced = false;
+  fsp.open = async (requested, flags, ...args) => {
+    const handle = await originalOpen(requested, flags, ...args);
+    if (isHistoricalRestoreStageTempPath(requested)) restoreHandle = handle;
+    return handle;
+  };
+  fsp.link = async (source, destination) => {
+    const result = await originalLink(source, destination);
+    if (path.resolve(destination) === path.resolve(target)
+      && isHistoricalRestoreStageTempPath(source)) published = true;
+    return result;
+  };
+  fsp.lstat = async (requested, ...args) => {
+    const result = await originalLstat(requested, ...args);
+    if (published && !replaced
+      && path.resolve(String(requested)) === path.resolve(target)) {
+      replaced = true;
+      await fsp.unlink(target);
+      await fsp.writeFile(target, unrelated, { flag: "wx", mode: 0o600 });
+      await restoreHandle.truncate(1);
+    }
+    return result;
+  };
+  try {
+    await assert.rejects(f.engine.restoreHistoricalVersion("file-1", "first"),
+      (error) => error.code === "restore_local_materialization_missing");
+  } finally {
+    fsp.lstat = originalLstat;
+    fsp.link = originalLink;
+    fsp.open = originalOpen;
+  }
+  assert.equal(published, true);
+  assert.equal(replaced, true, "replacement occurs after target lstat and before verification completes");
+  assert.equal(fs.existsSync(target), true, "the concurrent writer's replacement remains at its original path");
+  assert.deepEqual(await fsp.readFile(target), unrelated);
+  const trash = await fsp.readdir(path.join(f.local, ".rootark-trash"));
+  const preserved = await Promise.all(trash.map((entry) =>
+    fsp.readFile(path.join(f.local, ".rootark-trash", entry))));
+  assert.ok(preserved.some((bytes) => bytes.equals(clean)), "the original tracked bytes remain recoverable");
+  assert.ok(!preserved.some((bytes) => bytes.equals(unrelated)),
+    "the concurrent writer's replacement is not moved into trash or otherwise touched");
+});
+
 test("#67: failed restore temp cleanup cannot dispatch or become an ordinary CREATE", async (t) => {
   const f = await fixture(t);
   const target = path.join(f.local, "document.txt");

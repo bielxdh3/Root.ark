@@ -226,6 +226,14 @@ O cliente pode usar `adapter.listInventory({ limit, cursor })` ou
 `engine.browseRemoteInventory({ limit, cursor })` para navegar sem baixar
 conteudo cifrado. `selectedOnDevice` e apenas a politica local dessa
 instancia do engine; o inventario e **informativo, sem verificacao de assinatura**.
+O `browseRemoteInventory` tambem exige o formato metadata-only no limite do
+motor, inclusive para adapters customizados: recusa envelopes completos, campos
+extras, pagina/cursor invalido, objetos com getters ou Proxy e respostas que
+ultrapassem o limite. Essa validacao evita emitir campos nao aprovados ao
+picker/CLI: aceita apenas primitivas JSON, arrays densos e objetos planos,
+com teto agregado de 128 KiB e limites para nos/chaves; nao executa metodos
+de conversao enviados por adapters. Ela **nao** concede autoridade de
+materializacao ou RootSession.
 Antes de materializar, reconciliar ou admitir operacoes protegidas, o cliente
 continua usando a leitura completa por `objectId` com validacao independente
 de assinatura, dispositivo e revogacao. O fluxo normal `syncOnce` preserva
@@ -431,7 +439,60 @@ Comportamento de `excludedPaths`:
 - A lista aplicada fica persistida no indice do sync (`excludedPaths`) e a reconciliacao so roda quando a lista muda.
 - Falha transitoria de despejo (`EBUSY`, `EPERM`, `EAGAIN`, por exemplo arquivo aberto no Windows) e registrada em `pendingEvictions` no indice e tentada de novo nos syncs seguintes, no maximo 3 vezes. Depois disso o item aparece em `summary.excluded.failed` sem novas tentativas. Arquivos com alteracao local nunca entram nessa fila; nenhuma tentativa envia delete remoto.
 
-Limitacoes: nao ha comando CLI dedicado (a configuracao e o ponto de controle); nao ha placeholder nativo nem Files On-Demand; pastas vazias excluidas nao sao removidas localmente; metadados remotos ainda sao listados completos antes do filtro local.
+Limitacoes: exclusoes sao controladas pela configuracao; nao ha placeholder nativo do sistema operacional; pastas vazias excluidas nao sao removidas localmente.
+
+## Files On-Demand no sync v2 (issue #66)
+
+Ative `"filesOnDemand": true` na configuracao privada do sync v2. Em `start`, o cliente consulta apenas paginas de metadados (`GET /sync/v1/objects?view=metadata`, ate 64 itens/pagina) e informa `available`, sem baixar ciphertext de todos os arquivos. O inventario remoto e **apenas informativo** e nao autoriza gravar um arquivo ou persistir pins locais. `selectedPaths` e `excludedPaths` continuam valendo.
+
+Para listar e baixar um arquivo especifico, use:
+
+```powershell
+node sync-client/rootark-sync-v2.js browse --config E:\sync-private\.rootark-sync.json --limit 64
+node sync-client/rootark-sync-v2.js browse --config E:\sync-private\.rootark-sync.json --limit 64 --cursor '<nextCursor>'
+node sync-client/rootark-sync-v2.js hydrate --config E:\sync-private\.rootark-sync.json --path docs/relatorio.txt
+node sync-client/rootark-sync-v2.js evict --config E:\sync-private\.rootark-sync.json --path docs/relatorio.txt
+node sync-client/rootark-sync-v2.js pin --config E:\sync-private\.rootark-sync.json --path docs/relatorio.txt
+node sync-client/rootark-sync-v2.js status --config E:\sync-private\.rootark-sync.json --path docs/relatorio.txt
+node sync-client/rootark-sync-v2.js status --config E:\sync-private\.rootark-sync.json
+node sync-client/rootark-sync-v2.js unpin --config E:\sync-private\.rootark-sync.json --path docs/relatorio.txt
+```
+
+Para listar a pagina seguinte, substitua `<nextCursor>` pelo valor `nextCursor` da resposta anterior. Quando nao houver proximo cursor, a listagem terminou. Se o inventario mudar durante a navegacao (HTTP 409), reinicie a listagem sem `--cursor`.
+
+**Restricao S0 atual:** sem RootSession nativa com custodia independente e
+publicacao atomica sem substituir arquivos estrangeiros, **toda operacao
+remota selecionada que percorra `SyncEngine._apply()` no modo
+`filesOnDemand: true` ou `requireNativeRootRecovery: true`** fica bloqueada
+com `root_session_native_unavailable`, inclusive CREATE/UPDATE/MOVE de arquivos
+ou diretorios e DELETE/tombstone (estes ultimos ja negados antes da verificacao
+de entrada). O bloqueio de CREATE/UPDATE/MOVE ocorre apos a pre-validacao
+criptografica, mas **antes** de `journal.observeAdmission`, criar conteudo
+inbound, diretorios da carga, temporarios de publicacao, `stageExisting` ou
+`rename` JS da carga. O lock cooperativo da raiz e sua admissao podem ter
+feito I/O de controle anteriormente; S0 **nao** promete ausencia total de I/O
+nem protege esse lock contra escritores hostis. Inventario consultivo e
+`browse` continuam disponiveis. `hydrate`, `pin` que exija hidratacao e
+aplicacao de mutacoes remotas selecionadas ficam indisponiveis; a manutencao
+de metadados remotos fora da selecao nao e uma publicacao local de carga.
+Nao existe fallback inseguro nem ativacao automatica de RootSession. O sync
+legado sem exigencia nativa mantem o comportamento anterior.
+
+`hydrate` identifica o objeto pelo inventario e baixa **somente** seu envelope completo; o motor valida identidade, revisao, autorizacao assinada e integridade AEAD antes de materializar os bytes. Se houver modificacao local nao sincronizada, arquivo nao rastreado, ambiguidades ou mudanca entre a consulta de metadados e o download, a hidratacao e recusada sem sobrescrever o arquivo. `evict` preserva a copia remota e exige que o arquivo local esteja limpo e que seus bytes sejam iguais ao objeto remoto verificado. Arquivos evictados continuam remotos, nao viram tombstones; offline, os arquivos ja materializados permanecem acessiveis e novas hidratacoes aguardam conexao.
+
+`pin` hidrata primeiro o envelope completo verificado de um arquivo selecionado e salva uma **preferencia de retencao por dispositivo**, vinculada a identidade `objectId/fileId`, no snapshot local duravel. `evict` e a eviccao automatica por `excludedPaths` nao podem remover arquivos fixados. Mesmo se um arquivo fixado desaparecer localmente, o sync falha com `pinned_file_missing` em vez de emitir um DELETE remoto. `unpin` retira apenas essa preferencia, **sem apagar bytes locais** e sem acessar o servidor; a eviccao existente continua disponivel e, para uma pasta ja excluida, e retomada no proximo sync. Um MOVE remoto autenticado conserva a fixacao pela identidade do objeto. `status` e inteiramente local e funciona offline; sem `--path`, lista as fixacoes. `localPresent` indica somente presenca no disco, nao uma nova verificacao criptografica do conteudo.
+
+Para manter a portabilidade, duas fixacoes com caminhos iguais apos conversao para minusculas (por exemplo `docs/a.txt` e `Docs/A.txt`) sao proibidas **mesmo no Linux**. Os dois arquivos POSIX distintos continuam acessiveis, mas somente um deles pode ficar fixado; uma tentativa de fixar o segundo falha sem modificar o snapshot. `status` e `unpin` nao confundem os dois caminhos distintos no POSIX. CREATE, UPDATE e MOVE remotos assinados de outro objeto nao podem substituir um caminho fixado, mesmo via `SyncEngine.apply` direto e com Files On-Demand desabilitado; MOVE autenticado do mesmo `objectId/fileId` continua permitido.
+
+Se `unpin` falhar durante a barreira de durabilidade **apos** a troca atomica de arquivo, o cliente tenta restaurar e verificar em disco a politica de fixacao anterior antes de retornar o erro. Se a compensacao nao puder ser confirmada, retorna `pinned_policy_indeterminate` e **mantem o marcador de lock da pasta de sync**; a proxima inicializacao tambem e bloqueada ate recuperacao explicita do operador. Nao apagar esse marcador automaticamente: inspecione os snapshots e arquivos locais primeiro, pois o estado de fixacao pode ser indeterminado.
+
+O snapshot de fixacoes e **politica local mutavel, nao prova de assinatura, admissao remota, nem pin de autoridade criptografica**. O arquivo so e hidratado por verificacao independente de assinatura e AEAD; PIN nao aceita metadados apenas informativos como prova nem dispensa revogacao/autorizacao. `pin` e explicitamente manual: nao atualiza automaticamente para cada nova revisao remota e nao baixa ao abrir arquivos no Explorer. Nao ha integracao Windows Cloud Files API nem placeholders nativos.
+
+Um `CREATE` local no modo Files On-Demand consulta todas as paginas do inventario **antes de cada tentativa de push**, inclusive apos reinicio e reconexao. Se qualquer objeto remoto ja ocupa o caminho, o envio falha com `remote_path_collision`, mantendo o arquivo local e a operacao no journal. Paginacao inconsistente ou cursor expirado (`409`) falha com `inventory_changed` sem consumir a operacao pendente; falhas de rede nao permitem o envio. Como o inventario e apenas um preflight consultivo, o `SyncObjectStore.put` tambem rejeita atomicamente dois `CREATE` protegidos de objetos distintos no mesmo caminho do tenant: a verificacao ocorre sobre o estado atualizado **dentro do lock de gravacao**. O segundo cliente recebe `409 remote_path_collision`, sem consumir o outbox; exclusao e movimento liberam o caminho anterior. Essa garantia vale para novas operacoes protegidas na store com registro de dispositivos atomico e nao corrige duplicatas criadas por protocolos legados anteriores.
+
+Nao existe placeholder nativo de Windows/Explorer, nem download automatico ao abrir um caminho: a hidratacao e solicitada explicitamente por `hydrate` ou `SyncEngine.materializeRemote(caminho)`. Inventarios com mais de 65.536 objetos nao sao percorridos por uma unica operacao do cliente neste modo; o limite evita loops de paginacao ilimitados.
+
+No Windows PowerShell 5.1, um seletor visual opcional usa `Out-GridView` para escolher arquivos do inventario remoto e os revela no Explorer somente apos `hydrate` validar a operacao assinada e o conteudo. Execute `powershell.exe -NoProfile -File sync-client/rootark-sync-windows-picker.ps1 -Config E:\sync-private\.rootark-sync.json` a partir da raiz do projeto. O seletor le metadados consultivos, respeita `selectedPaths` e `excludedPaths`, nao altera pins e nao abre o conteudo automaticamente. Ele **nao** registra uma raiz Cloud Files API nem cria placeholders: o usuario seleciona o arquivo manualmente, e o download exige conexao e autorizacao valida.
 
 ## Phase 12: protocolo bidirecional protegido
 
