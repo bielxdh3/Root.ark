@@ -49,6 +49,7 @@ struct OpenedFile {
   NativeSession* session = nullptr;
   napi_ref session_ref = nullptr;
   uint64_t size = 0;
+  bool can_sync = true;
   bool closed = false;
 #ifdef _WIN32
   HANDLE handle = INVALID_HANDLE_VALUE;
@@ -667,6 +668,13 @@ napi_value fn_open_contained_file(napi_env env, napi_callback_info info) {
   if (ph == INVALID_HANDLE_VALUE) return throw_err(env, "root_session_unsafe_traversal", "Untrusted parent");
   HANDLE h = open_step_relative(ph, utf8_to_wide(parts.back()), GENERIC_WRITE | FILE_READ_ATTRIBUTES | FILE_READ_DATA | SYNCHRONIZE,
     FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE);
+  bool can_sync = true;
+  if (h == INVALID_HANDLE_VALUE) {
+    // Preserve read access to read-only files; their durability sync still fails closed.
+    h = open_step_relative(ph, utf8_to_wide(parts.back()), FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+      FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE);
+    can_sync = false;
+  }
   CloseHandle(ph);
   if (h == INVALID_HANDLE_VALUE) return throw_err(env, "root_session_native_unavailable", "Open failed");
   BY_HANDLE_FILE_INFORMATION info_b{};
@@ -680,6 +688,7 @@ napi_value fn_open_contained_file(napi_env env, napi_callback_info info) {
   auto* opened = new OpenedFile();
   opened->handle = h;
   opened->size = (static_cast<uint64_t>(info_b.nFileSizeHigh) << 32) | info_b.nFileSizeLow;
+  opened->can_sync = can_sync;
   napi_value sz; napi_create_int64(env, static_cast<int64_t>(opened->size), &sz);
   napi_set_named_property(env, obj, "size", sz);
   napi_value file = create_opened_file_value(env, self, s, opened);
@@ -1052,6 +1061,7 @@ napi_value fn_sync_opened_file(napi_env env, napi_callback_info info) {
   if (!file) return nullptr;
   if (!s->verify_custody()) return throw_err(env, "root_session_durability_indeterminate", "Custody lost");
 #ifdef _WIN32
+  if (!file->can_sync) return throw_err(env, "root_session_durability_indeterminate", "File was opened read-only");
   if (!FlushFileBuffers(file->handle)) return throw_err(env, "root_session_durability_indeterminate", "FlushFileBuffers failed");
 #else
   if (fsync(file->fd) != 0) return throw_err(env, "root_session_durability_indeterminate", "fsync failed");
