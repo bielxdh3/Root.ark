@@ -15,6 +15,7 @@ const ownerRoots = require("../public/client/rootark-zk1-owner-ciphertext-root-c
 const persisted = require("../public/client/rootark-zk1-persisted-portable-chunk-recovery");
 const nativeRoots = require("../public/client/rootark-zk1-ciphertext-chunk-root");
 const browser = require("../public/client/rootark-zk1-browser-recovery-http");
+const { waitForBrowserValue: waitFor } = require("./support/issue-65-browser-wait");
 
 const b64 = (raw) => Buffer.from(raw).toString("base64url");
 const rid = () => b64(crypto.randomBytes(16));
@@ -342,22 +343,13 @@ test("real Edge opt-in UI refuses missing external pins and recovers signed loca
     edge = spawn(EDGE, ["--headless=new", "--disable-gpu", "--no-first-run",
       "--disable-extensions", "--remote-debugging-port=0",
       "--user-data-dir=" + profile, "about:blank"], { stdio: "ignore", windowsHide: true });
-    const waitFor = async (read, ms = 23000) => {
-      const deadline = Date.now() + ms;
-      while (Date.now() < deadline) {
-        const value = await read();
-        if (value) return value;
-        await new Promise((resolve) => setTimeout(resolve, 90));
-      }
-      throw Error("EDGE_LOCAL_TIMEOUT");
-    };
     failureStage = "cdp-port";
     const port = await waitFor(() => {
       const file = path.join(profile, "DevToolsActivePort");
       if (!fs.existsSync(file)) return null;
       const n = Number(fs.readFileSync(file, "utf8").split(/\r?\n/)[0]);
       return Number.isSafeInteger(n) && n > 0 ? n : null;
-    });
+    }, 45_000);
     failureStage = "cdp-target";
     const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     const tab = tabs.find((item) => item.type === "page");

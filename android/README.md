@@ -38,7 +38,7 @@ Then:
 
 ```
 ./gradlew :core:test          # pure JVM path-validator and contract tests
-./gradlew :app:testDebugUnitTest # HTTPS transport, pagination and trust-gated fetch JVM tests
+./gradlew :app:testDebugUnitTest # HTTPS transport, pagination, trust-gated fetch, and screen-inset JVM tests
 ./gradlew :app:assembleDebug  # Android launcher build (requires the Android SDK)
 ```
 
@@ -80,7 +80,7 @@ node --test --test-reporter=tap test/issue-64-android-contract.test.js test/issu
 
 ## Security and platform boundaries
 
-- The Kotlin/JVM tests exercise the portable core, HTTPS transport, and ephemeral cryptographic fixtures; `assembleDebug` compiles the native launcher. These checks do not establish emulator or physical-device compatibility, nor a live TLS handshake.
+- The Kotlin/JVM tests exercise the portable core, HTTPS transport, and ephemeral cryptographic fixtures, including screen-inset calculations; `assembleDebug` compiles the native launcher. These checks do not establish emulator or physical-device compatibility, nor a live TLS handshake.
 - The internal `ProtectedSyncContent.verifyAndDecrypt(record, fileKey, pinnedContext)` API is available to Kotlin callers only after a separate trusted provisioning path exists. The core requires a 32-byte caller-owned CEK; exact object/file/version/compartment/epoch scope; an independently provisioned device-to-Ed25519-SPKI binding; current revocation information; an independently obtained trust snapshot valid for no more than five minutes; a nonexpired signing proof; canonical AAD and signed SHA-256 byte digests; and AES-GCM authentication. It rejects MOVE/DELETE payloads, expired historical proofs, unsupported protocol versions, malformed paths and all untrusted identities. It holds keys and plaintext only in memory and does not log them. The tests verify actual Node CREATE/UPDATE route signatures and CBOR encoding, then exercise decryption and adversarial mutations with disposable in-memory test keys.
 - **Integration gate:** native login/list grants no signing trust or CEK. The server cannot provision its own signing key pin, current epoch or revocation state to make data trusted. Missing authenticated device enrollment, owner-approved key transfer, current trusted registry/epoch snapshots, and protected-metadata contract block actual UI access and usable protected content. There is no plaintext download/export flow.
 - **Bounded ciphertext fetch (internal only):** `ProtectedSyncFetch.fetchCiphertext(origin, authenticatedSession, objectId)` sends one bearer-authenticated HTTPS GET to `/sync/v1/objects/:objectId`, checks local `listFiles` before the server rechecks it, rejects redirects/HTTP errors, JSON responses larger than 12 MiB, encoded/compressed responses, invalid UTF-8, unrecognized fields and malformed records. It returns an **untrusted** `SyncRecord`, never plaintext. `withVerifiedContent(..., TrustedContentGrantProvider, callback)` refuses to fetch without a short-lived independently provisioned device pin/revocation/epoch context plus a caller-owned 32-byte CEK; it invokes `ProtectedSyncContent.verifyAndDecrypt`, passes authenticated plaintext only to an internal callback, and wipes plaintext and the one-shot CEK on exit. The grant provider has deliberately **no implementation in the app**, so ordinary login cannot enable decryption. No UI, Keystore or persistent decrypted cache is added.
