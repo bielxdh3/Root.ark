@@ -146,10 +146,11 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
   let startupLog = "";
   let port = null;
   child.stdout.on("data", (chunk) => {
-    const output = startupLog + chunk.toString();
+    const chunkText = chunk.toString();
+    const output = startupLog + chunkText;
     port ??= getReportedPort(output);
     startupLog = output.slice(-4_000);
-    if (options.captureOutput) childOutput += output;
+    if (options.captureOutput) childOutput += chunkText;
   });
   if (options.captureOutput) {
     child.stderr.on("data", (chunk) => { childOutput += chunk.toString(); });
