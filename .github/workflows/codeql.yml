@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - Root/main
+      # PR #300 is stacked on an issue66 base whose existing PR-trigger
+      # allowlist excludes that base. Scan THIS exact Draft head on push,
+      # without mutating its upstream stack, main or other PR workflows.
+      - 'cdx/issue66-cfapi-native-w8-20261107'
       - 'cdx/issue68-owner-recipient-use-w60-20261106'
   pull_request:
     branches:
@@ -68,6 +72,9 @@ jobs:
         with:
           languages: javascript-typescript
           queries: security-extended
+          # Scope out intentionally vulnerable RED-only lab scripts, not the
+          # production source or the security regression test tree.
+          config-file: ./.github/codeql/issue67-lab-scope.yml
 
       - name: Analyze
         uses: github/codeql-action/analyze@v4

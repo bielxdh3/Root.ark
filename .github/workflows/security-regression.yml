@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - Root/main
+      - 'cdx/issue66-cfapi-native-w8-20261107'
       - 'cdx/issue68-owner-recipient-use-w60-20261106'
   pull_request:
     branches:
@@ -126,6 +127,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build native RootSession addon
+        run: npm run build:native
+
       - name: Set deterministic locale and timezone
         run: echo "TZ=UTC" >> $GITHUB_ENV && echo "LC_ALL=C" >> $GITHUB_ENV
 
@@ -166,6 +170,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Build native RootSession addon
+        run: npm run build:native
 
       - name: Set deterministic locale and timezone
         shell: pwsh
@@ -209,6 +216,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Build native RootSession addon
+        run: npm run build:native
 
       - name: Set deterministic locale and timezone
         shell: pwsh
