@@ -6,6 +6,7 @@ const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const securityWorkflow = fs.readFileSync(path.join(root, ".github/workflows/security-regression.yml"), "utf8");
 const dependencyWorkflow = fs.readFileSync(path.join(root, ".github/workflows/dependency-review.yml"), "utf8");
+const releaseGate = fs.readFileSync(path.join(root, "scripts/validate-release-gate.js"), "utf8");
 
 test("Security Regression runs on canonical branch pushes and pull requests", () => {
   assert.match(securityWorkflow, /on:\s*push:\s*branches:\s*- Root\/main/);
@@ -19,8 +20,14 @@ test("issue 66 CFAPI head pushes trigger the real Windows canonical suite", () =
     "      - 'cdx/issue66-cfapi-native-w8-20261107'"),
     "a CFAPI head push must not be left with CodeQL as its only hosted check");
   assert.match(securityWorkflow,
-    /windows-canonical-suite:[\s\S]*?runs-on: windows-2022[\s\S]*?run: node scripts\/run-windows-canonical-tests\.js/,
-    "the covered branch must execute the real Windows canonical suite");
+    /windows-release-gate:[\s\S]*?runs-on: windows-2022[\s\S]*?run: npm run validate:release-gate/,
+    "the covered branch must execute the Windows release gate");
+  assert.match(releaseGate,
+    /command\("final-head canonical npm test", npmTest\.executable, npmTest\.args/,
+    "the Windows release gate must run the unfiltered canonical npm test");
+  assert.match(securityWorkflow,
+    /windows-canonical-shards:[\s\S]*?runs-on: windows-2022[\s\S]*?run: node scripts\/run-windows-canonical-tests\.js --shard=\$\{\{ matrix\.shard \}\}/,
+    "the covered branch must execute both Windows canonical test shards");
   const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   assert.equal(packageJson.scripts.test, "node --test",
     "canonical npm test must discover the CFAPI native test");
