@@ -5,10 +5,12 @@ on:
     branches:
       - Root/main
       - 'cdx/issue66-cfapi-native-w8-20261107'
+      - 'cdx/issue68-owner-recipient-use-w60-20261106'
   pull_request:
     branches:
       - Root/main
       - 'cdx/zk65-split-pr*'
+      - 'cdx/issue68-*'
       - 'cdx/issue242-p2p-grant-w47-20261106'
       - 'cdx/issue63-auth-browser-select-w21-20261106'
       - 'cdx/issue63-local-encrypted-index-w21-20261106'

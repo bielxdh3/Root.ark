@@ -3,48 +3,68 @@
 // DEV-OFF recipient-side bridge. Requires separately provisioned owner/V2
 // custody and a real owner-approved, recipient-specific HPKE file CEK.
 const crypto = require("node:crypto");
-const { types: { isProxy, isSharedArrayBuffer, isUint8Array } } = require("node:util");
+const { isProxy: nativeIsProxy, isSharedArrayBuffer: nativeIsSharedArrayBuffer,
+  isUint8Array: nativeIsUint8Array } = require("node:util").types;
+const nativeNumberIsFinite = Number.isFinite;
+const nativeNumberIsSafeInteger = Number.isSafeInteger;
+const nativeMathFloor = Math.floor;
+const nativeMathAbs = Math.abs;
+const nativeMathCeil = Math.ceil;
+const nativeMathMax = Math.max;
+const nativeReleaseNow = Date.now;
 const z = require("./rootark-zk-1");
+// The independent-authority callback is caller-controlled and may run after
+// several awaits. Capture the reflection, Buffer and crypto intrinsics used
+// by the post-callback validation before that callback can poison globals.
+const nativeApply = Reflect.apply;
+const nativeObjectPrototype = Object.prototype;
+const nativeGetPrototypeOf = Object.getPrototypeOf;
+const nativeGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const nativeGetOwnPropertyDescriptors = Object.getOwnPropertyDescriptors;
+const nativeHasOwn = Object.hasOwn;
+const nativeCreate = Object.create;
+const nativeFreeze = Object.freeze;
+const nativeAssign = Object.assign;
+const nativeOwnKeys = Reflect.ownKeys;
+const nativeArrayIsArray = Array.isArray;
+const NativeUint8Array = Uint8Array;
+const nativeTypedArrayPrototype = nativeGetPrototypeOf(Uint8Array.prototype);
+const nativeTypedLength = nativeGetOwnPropertyDescriptor(nativeTypedArrayPrototype, "length").get;
+const nativeTypedByteLength = nativeGetOwnPropertyDescriptor(nativeTypedArrayPrototype, "byteLength").get;
+const nativeTypedByteOffset = nativeGetOwnPropertyDescriptor(nativeTypedArrayPrototype, "byteOffset").get;
+const nativeTypedBuffer = nativeGetOwnPropertyDescriptor(nativeTypedArrayPrototype, "buffer").get;
+const nativeTypedSet = Uint8Array.prototype.set;
+const nativeBufferFrom = Buffer.from.bind(Buffer);
+const nativeTypedFill = Uint8Array.prototype.fill;
+const nativeBufferConcat = Buffer.concat.bind(Buffer);
+const nativeBufferToString = Buffer.prototype.toString;
+const nativeTimingSafeEqual = crypto.timingSafeEqual.bind(crypto);
+const nativeCreateHash = crypto.createHash.bind(crypto);
+const nativeCreatePublicKey = crypto.createPublicKey.bind(crypto);
+const nativeVerify = crypto.verify.bind(crypto);
+const nativeDecodeDeterministic = z.decodeDeterministic;
+const nativeEncodeDeterministic = z.encodeDeterministic;
+const nativeHashPrototype = nativeGetPrototypeOf(nativeCreateHash("sha256"));
+const nativeHashUpdate = nativeHashPrototype.update;
+const nativeHashDigest = nativeHashPrototype.digest;
+function nativeSha256(value) {
+  const hash = nativeCreateHash("sha256");
+  nativeApply(nativeHashUpdate, hash, [value]);
+  return nativeApply(nativeHashDigest, hash, []);
+}
+function nativeBase64Url(value) {
+  return nativeApply(nativeBufferToString, nativeBufferFrom(value), ["base64url"]);
+}
 const { redeemProtectedCiphertextShare } =
   require("../../public/client/rootark-zk1-recipient-share");
-const { openOwnerAuthorizedFileCek, sealOwnerAuthorizedFileCek } =
+const { openOwnerAuthorizedFileCek, sealOwnerAuthorizedFileCek,
+  reserveOwnerHpkeWorker, discardOwnerHpkeWorker } =
   require("./rootark-zk1-owner-authorized-file-cek-transfer");
 const fileContent = require("../../public/client/rootark-zk1-file-content");
 const roots = require("../../public/client/rootark-zk1-ciphertext-chunk-root");
-// Snapshot the native wall-clock entry point before any caller-supplied
-// authority callback runs. A callback may overwrite global Date.now, but it
-// must not be able to roll back the final post-AEAD release deadline.
-const nativeReleaseNow = Date.now;
-// The last authority callback is untrusted JavaScript. Even a captured native
-// Array#filter invokes the caller's constructor[Symbol.species], allowing a
-// forged result that replaces genuinely revoked issuer/recipient records.
-// Read only own DATA descriptors, without filters, iterators, or getters.
-const nativeIsArray = Array.isArray.bind(Array);
-const nativeGetPrototype = Object.getPrototypeOf.bind(Object);
-const nativeOwnDescriptor = Object.getOwnPropertyDescriptor.bind(Object);
-const nativeHasOwn = Object.hasOwn.bind(Object);
-const nativeOwnKeys = Reflect.ownKeys.bind(Reflect);
-const nativeApply = Reflect.apply.bind(Reflect);
-const NativeUint8Array = Uint8Array;
-const nativePlainObjectPrototype = Object.prototype;
-const nativeIsSafeInteger = Number.isSafeInteger.bind(Number);
-const typedArrayPrototype = nativeGetPrototype(Uint8Array.prototype);
-const typedArrayLength = nativeOwnDescriptor(typedArrayPrototype, "length").get;
-const typedArrayByteLength = nativeOwnDescriptor(typedArrayPrototype, "byteLength").get;
-const typedArrayByteOffset = nativeOwnDescriptor(typedArrayPrototype, "byteOffset").get;
-const typedArrayBuffer = nativeOwnDescriptor(typedArrayPrototype, "buffer").get;
-const nativeUint8Set = Uint8Array.prototype.set;
-const nativeBufferFrom = Buffer.from.bind(Buffer);
-const nativeBufferToString = Buffer.prototype.toString;
-const nativeBufferConcat = Buffer.concat.bind(Buffer);
-const nativeTimingSafeEqual = crypto.timingSafeEqual.bind(crypto);
-const nativeCreatePublicKey = crypto.createPublicKey.bind(crypto);
-const nativeVerify = crypto.verify.bind(crypto);
-const nativeFreeze = Object.freeze.bind(Object);
-const nativeUint8Fill = Uint8Array.prototype.fill;
 
-const SHARE_DOMAIN = Buffer.from("Root.ark/zk-1/protected-ciphertext-share/v1\0");
-const ED25519_SPKI = Buffer.from("302a300506032b6570032100", "hex");
+const SHARE_DOMAIN = nativeBufferFrom("Root.ark/zk-1/protected-ciphertext-share/v1\0");
+const ED25519_SPKI = nativeBufferFrom("302a300506032b6570032100", "hex");
 const SCOPE = ["account_id", "compartment_id", "keyring_id"];
 const METADATA = [...SCOPE, "object_id", "version_id", "parent_version_id", "epoch", "kind"];
 const ENVELOPE = ["schema", "core", "enc", "ciphertext", "owner_signature",
@@ -61,33 +81,40 @@ const OFFER = ["schema", "grant", "recipientUsername", "recipientDeviceId",
   "metadata", "envelope", "authorizesProductionIo", "externalCustodyProven"];
 function deny() { throw Error("ZK_SHARE_FILE_OPEN_DENIED"); }
 function denyOffer() { throw Error("ZK_SHARE_OFFER_DENIED"); }
-function copyNativeBytes(value, minLength, maxLength) {
-  // A real Uint8Array/Buffer can own hostile `length`, `valueOf` or iterator.
-  // Native typed-array accessors read the internal view slots without
-  // dispatching those properties; native Set copies actual indexed bytes.
-  if (isProxy(value) || !isUint8Array(value)) deny();
-  const length = nativeApply(typedArrayLength, value, []);
-  const byteLength = nativeApply(typedArrayByteLength, value, []);
-  const offset = nativeApply(typedArrayByteOffset, value, []);
-  const backing = nativeApply(typedArrayBuffer, value, []);
-  if (!nativeIsSafeInteger(length) || length < minLength || length > maxLength
-    || byteLength !== length || !nativeIsSafeInteger(offset)
-    || offset < 0 || isSharedArrayBuffer(backing)) deny();
+function isProxy(value) { return value !== null && (typeof value === "object" || typeof value === "function")
+  && nativeIsProxy(value); }
+function copyNativeBytes(value, minLength, maxLength, reject = deny) {
+  if (isProxy(value) || !nativeIsUint8Array(value)) reject();
+  const length = nativeApply(nativeTypedLength, value, []);
+  const byteLength = nativeApply(nativeTypedByteLength, value, []);
+  const offset = nativeApply(nativeTypedByteOffset, value, []);
+  const backing = nativeApply(nativeTypedBuffer, value, []);
+  if (!nativeNumberIsSafeInteger(length) || length < minLength || length > maxLength
+    || byteLength !== length || !nativeNumberIsSafeInteger(offset)
+    || offset < 0 || nativeIsSharedArrayBuffer(backing)) reject();
   const privateCopy = new NativeUint8Array(length);
-  nativeApply(nativeUint8Set, privateCopy, [value]);
-  // Buffer.from(ArrayBuffer, offset, length) shares only this new private
-  // allocation, never the caller's possibly poisoned original typed array.
-  return nativeBufferFrom(nativeApply(typedArrayBuffer, privateCopy, []), 0, length);
+  nativeApply(nativeTypedSet, privateCopy, [value]);
+  return nativeBufferFrom(nativeApply(nativeTypedBuffer, privateCopy, []), 0, length);
 }
-const copyNativeBytes32 = (value) => copyNativeBytes(value, 32, 32);
-// Signed CBOR scope/id bytes may be 16, 32 or bounded compartment bytes.
-// Buffer#toString itself can consult a callback-poisoned Buffer.prototype
-// length or encoding method AFTER the final authority read. Encode bounded
-// freshly copied native bytes directly, without any JS prototype dispatch.
+const copyNativeBytes32 = (value, reject = deny) => copyNativeBytes(value, 32, 32, reject);
+function wipeOwnedBytes(value) {
+  if (value && !isProxy(value) && nativeIsUint8Array(value)) {
+    nativeApply(nativeTypedFill, value, [0]);
+  }
+}
+function currentSeconds(wallClock, reject = deny) {
+  // A caller callback may run arbitrary code across awaits. Fail closed if
+  // the global clock changes during the operation.
+  if (Date.now !== wallClock) reject();
+  // Keep the release clock pinned independently of per-call global changes.
+  const milliseconds = nativeReleaseNow();
+  if (!nativeNumberIsFinite(milliseconds) || milliseconds < 0) reject();
+  return nativeMathFloor(milliseconds / 1000);
+}
 const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 function b64(value) {
   const bytes = copyNativeBytes(value, 1, 128);
-  const size = nativeApply(typedArrayLength, bytes, []);
+  const size = nativeApply(nativeTypedLength, bytes, []);
   let encoded = "";
   for (let index = 0; index < size; index += 3) {
     const a = bytes[index];
@@ -102,7 +129,7 @@ function b64(value) {
 }
 function from64(value, length) {
   if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value)
-    || value.length > Math.ceil(length * 4 / 3) + 4) denyOffer();
+    || value.length > nativeMathCeil(length * 4 / 3) + 4) denyOffer();
   const bytes = nativeBufferFrom(value, "base64url");
   if (bytes.length !== length
     || nativeApply(nativeBufferToString, bytes, ["base64url"]) !== value) denyOffer();
@@ -111,67 +138,131 @@ function from64(value, length) {
 function same(a, b) {
   return a.length === b.length && nativeTimingSafeEqual(a, b);
 }
-function wipeNativeBytes(value) {
-  // Even a genuine Uint8Array or Buffer may have an own fill() or a rebound
-  // Buffer.prototype.fill after the final independent authority callback.
-  if (value != null && !isProxy(value) && isUint8Array(value)) {
-    nativeApply(nativeUint8Fill, value, [0]);
+function hasOwnDataFields(descriptors, names) {
+  for (let index = 0; index < names.length; index++) {
+    const descriptor = descriptors[names[index]];
+    if (!descriptor || !nativeHasOwn(descriptor, "value")) return false;
   }
+  return true;
 }
 function strict(value, names) {
-  if (!value || typeof value !== "object" || nativeIsArray(value) || isProxy(value)
-    || (nativeGetPrototype(value) !== nativePlainObjectPrototype
-      && nativeGetPrototype(value) !== null)
-    || nativeOwnKeys(value).length !== names.length) deny();
-  for (let i = 0; i < names.length; i += 1) {
-    const descriptor = nativeOwnDescriptor(value, names[i]);
-    if (!descriptor || !nativeHasOwn(descriptor, "value")) deny();
-  }
+  if (!value || isProxy(value) || typeof value !== "object" || nativeArrayIsArray(value)) deny();
+  const prototype = nativeGetPrototypeOf(value);
+  if (prototype !== nativeObjectPrototype && prototype !== null) deny();
+  const keys = nativeOwnKeys(value);
+  if (keys.length !== names.length) deny();
+  for (let index = 0; index < names.length; index++)
+    if (!nativeHasOwn(value, names[index])) deny();
 }
 function snapshot(value, names) {
   strict(value, names);
-  const descriptors = Object.getOwnPropertyDescriptors(value);
-  const copy = Object.create(null);
-  for (const name of names) {
+  const descriptors = nativeGetOwnPropertyDescriptors(value);
+  const copy = nativeCreate(null);
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index];
     const descriptor = descriptors[name];
-    if (!descriptor || !Object.hasOwn(descriptor, "value")) deny();
+    if (!descriptor || !nativeHasOwn(descriptor, "value")) deny();
     const part = descriptor.value;
-    if (part !== null && !["string", "number", "boolean"].includes(typeof part)) deny();
+    if (part !== null && typeof part !== "string" && typeof part !== "number"
+      && typeof part !== "boolean") deny();
     copy[name] = part;
   }
-  return Object.freeze(copy);
+  return nativeFreeze(copy);
+}
+function ownDataDescriptors(value, required, optional = []) {
+  if (!value || isProxy(value) || typeof value !== "object" || nativeArrayIsArray(value)) deny();
+  const prototype = nativeGetPrototypeOf(value);
+  if (prototype !== nativeObjectPrototype && prototype !== null) deny();
+  const descriptors = nativeGetOwnPropertyDescriptors(value);
+  const keys = nativeOwnKeys(descriptors);
+  if (keys.length < required.length || keys.length > required.length + optional.length) deny();
+  for (let index = 0; index < required.length; index++)
+    if (!nativeHasOwn(descriptors, required[index])) deny();
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index];
+    if (typeof key !== "string") deny();
+    let allowed = false;
+    for (let i = 0; i < required.length; i++) if (required[i] === key) allowed = true;
+    for (let i = 0; i < optional.length; i++) if (optional[i] === key) allowed = true;
+    if (!allowed || !nativeHasOwn(descriptors[key], "value")) deny();
+  }
+  return descriptors;
+}
+const REDEEM_INPUT_REQUIRED = ["origin", "grant", "recipientUsername",
+  "recipientDeviceId", "signerKey", "readIndependentAuthority"];
+const REDEEM_INPUT_OPTIONAL = ["fetchImpl", "nowSeconds"];
+function snapshotRedeemInput(value) {
+  const d = ownDataDescriptors(value, REDEEM_INPUT_REQUIRED, REDEEM_INPUT_OPTIONAL);
+  const grant = snapshot(d.grant.value, GRANT);
+  const origin = d.origin.value;
+  const recipientUsername = d.recipientUsername.value;
+  const recipientDeviceId = d.recipientDeviceId.value;
+  const signerKey = d.signerKey.value;
+  const readIndependentAuthority = d.readIndependentAuthority.value;
+  if (typeof origin !== "string" || typeof recipientUsername !== "string"
+    || typeof recipientDeviceId !== "string" || !signerKey
+    || typeof signerKey !== "object" || isProxy(signerKey)
+    || typeof readIndependentAuthority !== "function" || isProxy(readIndependentAuthority)) deny();
+  const copy = nativeCreate(null);
+  copy.origin = origin;
+  copy.grant = grant;
+  copy.recipientUsername = recipientUsername;
+  copy.recipientDeviceId = recipientDeviceId;
+  copy.signerKey = signerKey;
+  copy.readIndependentAuthority = readIndependentAuthority;
+  if (nativeHasOwn(d, "fetchImpl")) {
+    if (typeof d.fetchImpl.value !== "function" || isProxy(d.fetchImpl.value)) deny();
+    copy.fetchImpl = d.fetchImpl.value;
+  }
+  if (nativeHasOwn(d, "nowSeconds")) {
+    if (typeof d.nowSeconds.value !== "function" || isProxy(d.nowSeconds.value)) deny();
+    copy.nowSeconds = d.nowSeconds.value;
+  }
+  return nativeFreeze(copy);
 }
 // Recipient contact pins come from the owner's separately authenticated
 // contact/device enrollment. Neither the server response nor its grant may
 // populate them. Reject accessors before any crypto or network await.
 function snapshotAuthority(value) {
   strict(value, ["scope", "head", "devices"]);
-  const fields = Object.getOwnPropertyDescriptors(value);
-  if (["scope", "head", "devices"].some((key) =>
-    !Object.hasOwn(fields[key], "value"))) denyOffer();
+  const fields = nativeGetOwnPropertyDescriptors(value);
+  if (!hasOwnDataFields(fields, ["scope", "head", "devices"])) denyOffer();
   const scope = snapshot(fields.scope.value, SCOPE);
   const headValue = fields.head.value;
   strict(headValue, ["revision", "epoch", "digest"]);
-  const h = Object.getOwnPropertyDescriptors(headValue);
-  if (["revision", "epoch", "digest"].some((key) =>
-    !Object.hasOwn(h[key], "value"))
-    || !(h.digest.value instanceof Uint8Array)
-    || h.digest.value.length !== 32) denyOffer();
+  const h = nativeGetOwnPropertyDescriptors(headValue);
+  if (!hasOwnDataFields(h, ["revision", "epoch", "digest"])) denyOffer();
+  if (!nativeNumberIsSafeInteger(h.revision.value) || h.revision.value < 0
+    || !nativeNumberIsSafeInteger(h.epoch.value) || h.epoch.value < 0) denyOffer();
   const head = { revision: h.revision.value, epoch: h.epoch.value,
-    digest: Buffer.from(h.digest.value) };
+    digest: copyNativeBytes32(h.digest.value, denyOffer) };
   const sourceDevices = fields.devices.value;
-  if (!Array.isArray(sourceDevices) || sourceDevices.length > 128) denyOffer();
-  const devices = sourceDevices.map((device) => {
+  if (isProxy(sourceDevices) || !nativeArrayIsArray(sourceDevices) || sourceDevices.length > 128) denyOffer();
+  // Do not dispatch a caller-supplied array's map/filter methods. A hostile
+  // realm or a custom own method could conceal a revoked/duplicate signer.
+  const slots = nativeGetOwnPropertyDescriptors(sourceDevices);
+  const count = slots.length?.value;
+  if (!nativeNumberIsSafeInteger(count) || count < 0 || count > 128
+    || nativeOwnKeys(slots).length !== count + 1) denyOffer();
+  const devices = [];
+  for (let index = 0; index < count; index++) {
+    const entry = slots[index];
+    if (!entry || !nativeHasOwn(entry, "value")) denyOffer();
+    const device = entry.value;
     strict(device, ["deviceId", "authorizationPublicKey",
       "enrolledEpoch", "revokedAtEpoch"]);
-    const d = Object.getOwnPropertyDescriptors(device);
-    if (Object.values(d).some((entry) => !Object.hasOwn(entry, "value"))
-      || !(d.authorizationPublicKey.value instanceof Uint8Array)
-      || d.authorizationPublicKey.value.length !== 32) denyOffer();
-    return { deviceId: d.deviceId.value,
-      authorizationPublicKey: Buffer.from(d.authorizationPublicKey.value),
+    const d = nativeGetOwnPropertyDescriptors(device);
+    if (!hasOwnDataFields(d, ["deviceId", "authorizationPublicKey",
+      "enrolledEpoch", "revokedAtEpoch"])
+      || !nativeNumberIsSafeInteger(d.enrolledEpoch.value)
+      || d.enrolledEpoch.value < 0
+      || !(d.revokedAtEpoch.value === null
+        || (nativeNumberIsSafeInteger(d.revokedAtEpoch.value)
+          && d.revokedAtEpoch.value >= d.enrolledEpoch.value))) denyOffer();
+    devices[index] = { deviceId: d.deviceId.value,
+      authorizationPublicKey: copyNativeBytes32(d.authorizationPublicKey.value, denyOffer),
       enrolledEpoch: d.enrolledEpoch.value, revokedAtEpoch: d.revokedAtEpoch.value };
-  });
+  }
   return { scope, head, devices };
 }
 async function verifyOfferAuthority(authority, statement, bytes, signature, pin,
@@ -180,15 +271,23 @@ async function verifyOfferAuthority(authority, statement, bytes, signature, pin,
   currentAuthority(current, statement, signature, bytes);
   // Independent roster membership does NOT grant issuer/owner authority:
   // a recipient may have a legitimate active Ed25519 signing device.
-  const issuer = current.devices.filter((device) =>
-    device.deviceId === issuerPin.deviceId);
-  if (issuer.length !== 1
-    || !same(issuer[0].authorizationPublicKey,
+  let issuer = null, recipient = null;
+  for (let index = 0; index < current.devices.length; index++) {
+    const device = current.devices[index];
+    if (device.deviceId === issuerPin.deviceId) {
+      if (issuer) denyOffer();
+      issuer = device;
+    }
+    if (device.deviceId === pin.deviceId) {
+      if (recipient) denyOffer();
+      recipient = device;
+    }
+  }
+  if (!issuer
+    || !same(issuer.authorizationPublicKey,
       from64(issuerPin.authorizationPublicKey, 32))) denyOffer();
-  const recipient = current.devices.filter((device) =>
-    device.deviceId === pin.deviceId);
-  if (recipient.length !== 1
-    || !same(recipient[0].authorizationPublicKey,
+  if (!recipient
+    || !same(recipient.authorizationPublicKey,
       from64(pin.authorizationPublicKey, 32))) denyOffer();
   return current;
 }
@@ -197,18 +296,23 @@ async function verifyOfferAuthority(authority, statement, bytes, signature, pin,
 // independently verifiable issuance proof and MUST NOT be a source of trust.
 // The owner also pins recipient keys outside the untrusted grant/ACK.
 async function createProtectedRecipientShareOffer(input) {
-  let ownerCek, ciphertext;
+  const wallClock = Date.now;
+  let ownerCek, ciphertext, reservedWorker;
   try {
     strict(input, ["grant", "recipientPin", "issuerPin", "readIndependentAuthority",
       "ownerPrivateKey", "ownerHeldCek", "metadata", "objectRevision",
       "ciphertext", "ciphertextRoot", "authority", "nowSeconds"]);
-    const d = Object.getOwnPropertyDescriptors(input);
-    if (Object.values(d).some((entry) => !Object.hasOwn(entry, "value"))) denyOffer();
+    const d = nativeGetOwnPropertyDescriptors(input);
+    if (!hasOwnDataFields(d, ["grant", "recipientPin", "issuerPin",
+      "readIndependentAuthority", "ownerPrivateKey", "ownerHeldCek",
+      "metadata", "objectRevision", "ciphertext", "ciphertextRoot",
+      "authority", "nowSeconds"])) denyOffer();
     const grant = snapshot(d.grant.value, GRANT);
     const pin = snapshot(d.recipientPin.value, RECIPIENT_PIN);
     const issuerPin = snapshot(d.issuerPin.value, ISSUER_PIN);
     const metadata = snapshot(d.metadata.value, METADATA);
     if (typeof d.readIndependentAuthority.value !== "function"
+      || isProxy(d.readIndependentAuthority.value)
       || typeof pin.recipientUsername !== "string"
       || !/^[A-Za-z0-9_.@-]{1,128}$/.test(pin.recipientUsername)
       || typeof pin.deviceId !== "string" || !pin.deviceId
@@ -218,16 +322,16 @@ async function createProtectedRecipientShareOffer(input) {
       || !issuerPin.deviceId || issuerPin.deviceId.length > 64
       || /[\x00-\x1f\x7f]/.test(issuerPin.deviceId)
       || issuerPin.deviceId === pin.deviceId
-      || !Number.isSafeInteger(d.nowSeconds.value)
-      || Math.abs(Math.floor(Date.now() / 1000) - d.nowSeconds.value) > 30
-      || !Number.isSafeInteger(d.objectRevision.value)
+      || !nativeNumberIsSafeInteger(d.nowSeconds.value)
+      || nativeMathAbs(currentSeconds(wallClock, denyOffer) - d.nowSeconds.value) > 30
+      || !nativeNumberIsSafeInteger(d.objectRevision.value)
       || d.objectRevision.value < 1
-      || !(d.ownerHeldCek.value instanceof Uint8Array)
+      || isProxy(d.ownerHeldCek.value) || !(d.ownerHeldCek.value instanceof Uint8Array)
       || d.ownerHeldCek.value.length !== 32
-      || !(d.ciphertext.value instanceof Uint8Array)
+      || isProxy(d.ciphertext.value) || !(d.ciphertext.value instanceof Uint8Array)
       || d.ciphertext.value.length < 16
       || d.ciphertext.value.length > 4 * 1024 * 1024
-      || !(d.ciphertextRoot.value instanceof Uint8Array)
+      || isProxy(d.ciphertextRoot.value) || !(d.ciphertextRoot.value instanceof Uint8Array)
       || d.ciphertextRoot.value.length !== 32) denyOffer();
     from64(pin.authorizationPublicKey, 32);
     from64(pin.hpkePublicKey, 32);
@@ -236,23 +340,27 @@ async function createProtectedRecipientShareOffer(input) {
       from64(pin.authorizationPublicKey, 32))) denyOffer();
     from64(grant.grantId, 32);
     from64(metadata.object_id, 16);
-    ownerCek = Buffer.from(d.ownerHeldCek.value);
-    ciphertext = Buffer.from(d.ciphertext.value);
-    const ciphertextRoot = Buffer.from(d.ciphertextRoot.value);
+    ownerCek = nativeBufferFrom(d.ownerHeldCek.value);
+    ciphertext = nativeBufferFrom(d.ciphertext.value);
+    const ciphertextRoot = nativeBufferFrom(d.ciphertextRoot.value);
     if (typeof grant.shareStatementBase64 !== "string"
       || grant.shareStatementBase64.length > 5470) denyOffer();
     const statementBytes = from64(grant.shareStatementBase64,
-      Buffer.from(grant.shareStatementBase64, "base64url").length);
+      nativeBufferFrom(grant.shareStatementBase64, "base64url").length);
     if (statementBytes.length < 1 || statementBytes.length > 4096) denyOffer();
-    const statement = await z.decodeDeterministic(statementBytes);
+    // Prepare the trusted LOAD_SCRIPT bootstrap before the FIRST await.
+    // Even a CBOR promise continuation must not precede Worker construction.
+    reservedWorker = reserveOwnerHpkeWorker();
+    const statement = await nativeDecodeDeterministic(statementBytes);
     strict(statement, SHARE);
-    if (!same(Buffer.from(await z.encodeDeterministic(statement)), statementBytes)
+    if (!same(nativeBufferFrom(await nativeEncodeDeterministic(statement)), statementBytes)
       || statement.type !== "rootark-zk1-protected-ciphertext-share/v1"
-      || !same(Buffer.from(statement.grant_id || []), from64(grant.grantId, 32))
+      || !same(nativeBufferFrom(statement.grant_id || []), from64(grant.grantId, 32))
       || statement.expires_at !== grant.expiresAt
-      || !Number.isSafeInteger(statement.issued_at) || statement.issued_at < 1
-      || !Number.isSafeInteger(statement.expires_at)
-      || statement.expires_at <= Math.max(d.nowSeconds.value, statement.issued_at)
+      || !nativeNumberIsSafeInteger(statement.issued_at) || statement.issued_at < 1
+      || statement.issued_at > d.nowSeconds.value + 30
+      || !nativeNumberIsSafeInteger(statement.expires_at)
+      || statement.expires_at <= nativeMathMax(d.nowSeconds.value, statement.issued_at)
       || statement.expires_at - statement.issued_at > 86400
       || statement.recipient_username !== pin.recipientUsername
       || statement.recipient_device_id !== pin.deviceId
@@ -260,13 +368,13 @@ async function createProtectedRecipientShareOffer(input) {
       || statement.object_id !== metadata.object_id
       || statement.object_revision !== d.objectRevision.value
       || statement.epoch !== metadata.epoch
-      || !same(Buffer.from(statement.ciphertext_digest || []),
-        crypto.createHash("sha256").update(ciphertext).digest())) denyOffer();
-    for (const field of SCOPE) {
+      || !same(nativeBufferFrom(statement.ciphertext_digest || []), nativeSha256(ciphertext))) denyOffer();
+    for (let index = 0; index < SCOPE.length; index++) {
+      const field = SCOPE[index];
       if (metadata[field] !== b64(statement[field])) denyOffer();
     }
     const signature = from64(grant.shareSignatureBase64, 64);
-    await verifyOfferAuthority(d.readIndependentAuthority.value,
+    const preAuthority = await verifyOfferAuthority(d.readIndependentAuthority.value,
       statement, statementBytes, signature, pin, issuerPin);
     // Existing owner ceremony verifies an independent owner pin, an authentic
     // V2 approval + PoP, witness receipt, matching signed X25519 roster key,
@@ -275,7 +383,8 @@ async function createProtectedRecipientShareOffer(input) {
       ownerPrivateKey: d.ownerPrivateKey.value, ownerHeldCek: ownerCek,
       metadata, objectRevision: d.objectRevision.value, ciphertext,
       ciphertextRoot, authority: d.authority.value,
-    });
+    }, reservedWorker);
+    reservedWorker = null;
     if (envelope.core.device_id !== pin.deviceId
       || envelope.core.hpke_public_key !== pin.hpkePublicKey
       || envelope.core.object_id !== statement.object_id
@@ -285,76 +394,74 @@ async function createProtectedRecipientShareOffer(input) {
       || envelope.core.owner_digest !== b64(statement.manifest_digest)
       || envelope.core.owner_epoch !== statement.epoch
       || envelope.core.epoch !== statement.epoch) denyOffer();
-    await verifyOfferAuthority(d.readIndependentAuthority.value,
+    const postAuthority = await verifyOfferAuthority(d.readIndependentAuthority.value,
       statement, statementBytes, signature, pin, issuerPin);
+    if (postAuthority.head.revision < preAuthority.head.revision
+      || postAuthority.head.epoch < preAuthority.head.epoch) denyOffer();
     // The independently verified second authority read can outlast the
     // owner-approved HPKE envelope even while the share grant remains valid.
     // Neither lease may expire before releasing the portable CEK offer.
-    const releaseSeconds = Math.floor(Date.now() / 1000);
-    if (!Number.isSafeInteger(envelope.core.expires_at)
+    const releaseSeconds = currentSeconds(wallClock, denyOffer);
+    if (!nativeNumberIsSafeInteger(envelope.core.expires_at)
       || releaseSeconds >= envelope.core.expires_at
       || releaseSeconds >= statement.expires_at) denyOffer();
-    return Object.freeze({
+    return nativeFreeze({
       schema: "rootark-zk1-recipient-share-offer-dev/v1",
-      grant: Object.freeze({ ...grant }),
+      grant: nativeFreeze({ ...grant }),
       recipientUsername: pin.recipientUsername, recipientDeviceId: pin.deviceId,
-      metadata: Object.freeze({ ...metadata }), envelope,
+      metadata: nativeFreeze({ ...metadata }), envelope,
       authorizesProductionIo: false, externalCustodyProven: false,
     });
   } catch (_) { denyOffer(); }
-  finally { ownerCek?.fill(0); ciphertext?.fill(0); }
+  finally {
+    if (reservedWorker) await discardOwnerHpkeWorker(reservedWorker);
+    wipeOwnedBytes(ownerCek);
+    wipeOwnedBytes(ciphertext);
+  }
 }
 function safeEnvelope(value) {
   strict(value, ENVELOPE);
-  const d = Object.getOwnPropertyDescriptors(value);
-  if (ENVELOPE.some((name) => !Object.hasOwn(d[name], "value"))) deny();
-  const keys = Reflect.ownKeys(d.core.value);
-  if (keys.length > 40 || keys.some((key) => typeof key !== "string")) deny();
+  const d = nativeGetOwnPropertyDescriptors(value);
+  if (!hasOwnDataFields(d, ENVELOPE)) deny();
+  if (isProxy(d.core.value)) deny();
+  const keys = nativeOwnKeys(d.core.value);
+  if (keys.length > 40) deny();
+  for (let index = 0; index < keys.length; index++)
+    if (typeof keys[index] !== "string") deny();
   const core = snapshot(d.core.value, keys);
   const other = snapshot({ schema: d.schema.value, enc: d.enc.value,
     ciphertext: d.ciphertext.value, owner_signature: d.owner_signature.value,
     authorizesProductionRestore: d.authorizesProductionRestore.value,
     externalCustodyProven: d.externalCustodyProven.value },
-  ENVELOPE.filter((field) => field !== "core"));
-  return Object.freeze({ ...other, core });
+  ["schema", "enc", "ciphertext", "owner_signature",
+    "authorizesProductionRestore", "externalCustodyProven"]);
+  return nativeFreeze({ ...other, core });
 }
 function currentAuthority(snapshotValue, statement, shareSignature, statementBytes) {
-  strict(snapshotValue, ["scope", "head", "devices"]);
-  strict(snapshotValue.scope, SCOPE);
-  strict(snapshotValue.head, ["revision", "epoch", "digest"]);
-  if (snapshotValue.head.revision !== statement.manifest_revision
-    || snapshotValue.head.epoch !== statement.epoch
-    || !nativeTimingSafeEqual(copyNativeBytes32(snapshotValue.head.digest),
-      statement.manifest_digest)
-    || !nativeIsArray(snapshotValue.devices) || isProxy(snapshotValue.devices)
-    || snapshotValue.devices.length > 128) deny();
-  for (let index = 0; index < SCOPE.length; index += 1) {
+  // The final post-AEAD read must get the same descriptor-only custody check
+  // as the earlier read. Getter and array-method reentry cannot rewrite the
+  // authority we compare to the signed grant.
+  const current = snapshotAuthority(snapshotValue);
+  if (current.head.revision !== statement.manifest_revision
+    || current.head.epoch !== statement.epoch
+    || !same(current.head.digest, statement.manifest_digest)) deny();
+  for (let index = 0; index < SCOPE.length; index++) {
     const field = SCOPE[index];
-    if (snapshotValue.scope[field] !== b64(statement[field])) deny();
+    if (current.scope[field] !== b64(statement[field])) deny();
   }
   const active = (deviceId) => {
-    let found = null;
-    for (let i = 0; i < snapshotValue.devices.length; i += 1) {
-      const slot = nativeOwnDescriptor(snapshotValue.devices, `${i}`);
-      if (!slot || !nativeHasOwn(slot, "value")) deny();
-      const device = slot.value;
-      strict(device, ["deviceId", "authorizationPublicKey", "enrolledEpoch", "revokedAtEpoch"]);
-      const id = nativeOwnDescriptor(device, "deviceId");
-      if (!id || !nativeHasOwn(id, "value")) deny();
-      if (id.value !== deviceId) continue;
-      if (found) deny();
-      const revoked = nativeOwnDescriptor(device, "revokedAtEpoch");
-      const enrolled = nativeOwnDescriptor(device, "enrolledEpoch");
-      const publicKey = nativeOwnDescriptor(device, "authorizationPublicKey");
-      if (!revoked || !nativeHasOwn(revoked, "value") || revoked.value !== null
-        || !enrolled || !nativeHasOwn(enrolled, "value")
-        || !nativeIsSafeInteger(enrolled.value) || enrolled.value < 1
-        || enrolled.value > statement.epoch
-        || !publicKey || !nativeHasOwn(publicKey, "value")) deny();
-      found = copyNativeBytes32(publicKey.value);
+    let device = null;
+    for (let index = 0; index < current.devices.length; index++) {
+      const candidate = current.devices[index];
+      if (candidate.deviceId === deviceId) {
+        if (device) deny();
+        device = candidate;
+      }
     }
-    if (!found) deny();
-    return found;
+    if (!device) deny();
+    if (device.revokedAtEpoch !== null || !nativeNumberIsSafeInteger(device.enrolledEpoch)
+      || device.enrolledEpoch < 1 || device.enrolledEpoch > statement.epoch) deny();
+    return device.authorizationPublicKey;
   };
   active(statement.recipient_device_id);
   const issuer = active(statement.issuer_device_id);
@@ -363,36 +470,29 @@ function currentAuthority(snapshotValue, statement, shareSignature, statementByt
       format: "der", type: "spki" }), shareSignature)) deny();
 }
 async function openProtectedRecipientShareFile(input) {
+  const wallClock = Date.now;
   let opened;
   let plaintext;
   try {
-    strict(input, ["redeemInput", "envelope", "authority", "operatorMinimumSequence",
-      "metadata", "deviceHpkePrivateKey", "nowSeconds"]);
-    const metadata = snapshot(input.metadata, METADATA);
-    const envelope = safeEnvelope(input.envelope);
-    const { redeemInput, authority, operatorMinimumSequence,
-      deviceHpkePrivateKey, nowSeconds } = input;
-    // A valid independent reader must stay the SAME reader across the initial
-    // signed redemption, owner HPKE, file AEAD and final release fence.
-    // An awaited caller callback may otherwise replace this property with a
-    // stale always-active authority implementation before the final check.
-    const readerDescriptor = redeemInput && !isProxy(redeemInput)
-      ? nativeOwnDescriptor(redeemInput, "readIndependentAuthority") : null;
-    if (!readerDescriptor || !nativeHasOwn(readerDescriptor, "value")
-      || typeof readerDescriptor.value !== "function"
-      || !nativeIsSafeInteger(nowSeconds) || nowSeconds < 1) deny();
-    const readIndependentAuthority = () =>
-      nativeApply(readerDescriptor.value, redeemInput, []);
-    const receipt = await redeemProtectedCiphertextShare({
-      ...redeemInput, readIndependentAuthority,
-    });
+    const d = ownDataDescriptors(input, ["redeemInput", "envelope", "authority",
+      "operatorMinimumSequence", "metadata", "deviceHpkePrivateKey", "nowSeconds"]);
+    const redeemInput = snapshotRedeemInput(d.redeemInput.value);
+    const metadata = snapshot(d.metadata.value, METADATA);
+    const envelope = safeEnvelope(d.envelope.value);
+    const authority = d.authority.value;
+    const operatorMinimumSequence = d.operatorMinimumSequence.value;
+    const deviceHpkePrivateKey = d.deviceHpkePrivateKey.value;
+    const nowSeconds = d.nowSeconds.value;
+    if (typeof redeemInput.readIndependentAuthority !== "function"
+      || !nativeNumberIsSafeInteger(nowSeconds) || nowSeconds < 1) deny();
+    const receipt = await redeemProtectedCiphertextShare(redeemInput);
     if (receipt.ownerGrantSignatureVerified !== true
       || receipt.serverRevocationProofVerified !== false
       || receipt.authorizesPlaintextRelease !== false) deny();
-    const ciphertext = Buffer.from(receipt.ciphertextBase64, "base64url");
-    const statementBytes = Buffer.from(receipt.shareStatementBase64, "base64url");
-    const statement = await z.decodeDeterministic(statementBytes);
-    const shareSignature = Buffer.from(receipt.shareSignatureBase64, "base64url");
+    const ciphertext = nativeBufferFrom(receipt.ciphertextBase64, "base64url");
+    const statementBytes = nativeBufferFrom(receipt.shareStatementBase64, "base64url");
+    const statement = await nativeDecodeDeterministic(statementBytes);
+    const shareSignature = nativeBufferFrom(receipt.shareSignatureBase64, "base64url");
     const core = envelope.core;
     if (statement.recipient_device_id !== redeemInput.recipientDeviceId
       || statement.recipient_username !== redeemInput.recipientUsername
@@ -410,7 +510,8 @@ async function openProtectedRecipientShareFile(input) {
       || core.owner_revision !== statement.manifest_revision
       || core.owner_digest !== b64(statement.manifest_digest)
       || core.owner_epoch !== statement.epoch) deny();
-    for (const field of SCOPE) {
+    for (let index = 0; index < SCOPE.length; index++) {
+      const field = SCOPE[index];
       if (core[field] !== b64(statement[field])
         || metadata[field] !== core[field]) deny();
     }
@@ -428,21 +529,17 @@ async function openProtectedRecipientShareFile(input) {
     });
     // HPKE and file AEAD await. Check the independent head and both live devices
     // again immediately before releasing the decrypted file to this process.
-    currentAuthority(await readIndependentAuthority(),
+    currentAuthority(await redeemInput.readIndependentAuthority(),
       statement, shareSignature, statementBytes);
-    // Only the owner CEK opener can attest which owner approval and witness
-    // it ACTUALLY verified after the preceding asynchronous share redemption.
+    // The owner approval, witness receipt and HPKE envelope are independent
+    // authorization leases. Their verified minimum must still be live after
+    // the final authority await, as must the recipient-specific share grant.
     const verifiedReleaseExpiresAt = opened.verifiedReleaseExpiresAt;
-    if (!nativeIsSafeInteger(verifiedReleaseExpiresAt)
+    if (!nativeNumberIsSafeInteger(verifiedReleaseExpiresAt)
       || verifiedReleaseExpiresAt < 1) deny();
-    const releaseSeconds = nativeReleaseNow() / 1000;
-    // The independent authority callback just ran. Never dispatch a mutable
-    // Array.prototype.some for the final plaintext-release expiry decision.
-    if (releaseSeconds >= statement.expires_at
-      || releaseSeconds >= verifiedReleaseExpiresAt
-      || nowSeconds >= statement.expires_at
-      || nowSeconds >= verifiedReleaseExpiresAt) deny();
-    // Never delegate DEV-OFF proof flags to a callback-rebound Object.freeze.
+    const releaseSeconds = currentSeconds(wallClock);
+    if (releaseSeconds >= statement.expires_at || nowSeconds >= statement.expires_at
+      || releaseSeconds >= verifiedReleaseExpiresAt || nowSeconds >= verifiedReleaseExpiresAt) deny();
     const result = nativeFreeze({
       schema: "rootark-zk1-recipient-share-file-dev/v1",
       grantId: receipt.grantId, objectId: receipt.objectId,
@@ -455,36 +552,47 @@ async function openProtectedRecipientShareFile(input) {
     plaintext = null;
     return result;
   } catch (_) { deny(); }
-  finally { wipeNativeBytes(opened?.cek); wipeNativeBytes(plaintext?.data); }
+  finally { wipeOwnedBytes(opened?.cek); wipeOwnedBytes(plaintext?.data); }
 }
 
 async function openPortableProtectedRecipientShareFile(input) {
   try {
-    strict(input, ["offer", "redeemInput", "authority", "operatorMinimumSequence",
-      "deviceHpkePrivateKey", "nowSeconds"]);
-    const inputDescriptors = Object.getOwnPropertyDescriptors(input);
-    if (Object.values(inputDescriptors).some((entry) =>
-      !Object.hasOwn(entry, "value"))) deny();
+    const inputDescriptors = ownDataDescriptors(input, ["offer", "redeemInput",
+      "authority", "operatorMinimumSequence", "deviceHpkePrivateKey", "nowSeconds"]);
     const offer = inputDescriptors.offer.value;
-    strict(offer, OFFER);
-    const offerDescriptors = Object.getOwnPropertyDescriptors(offer);
-    if (Object.values(offerDescriptors).some((entry) =>
-      !Object.hasOwn(entry, "value"))) deny();
-    if (offer.schema !== "rootark-zk1-recipient-share-offer-dev/v1"
-      || offer.authorizesProductionIo !== false
-      || offer.externalCustodyProven !== false) deny();
-    const grant = snapshot(offer.grant, GRANT);
-    const expectedGrant = snapshot(input.redeemInput?.grant, GRANT);
-    if (GRANT.some((key) => grant[key] !== expectedGrant[key])
-      || offer.recipientUsername !== input.redeemInput.recipientUsername
-      || offer.recipientDeviceId !== input.redeemInput.recipientDeviceId) deny();
-    return await openProtectedRecipientShareFile({
-      redeemInput: input.redeemInput, envelope: offer.envelope,
-      authority: input.authority,
-      operatorMinimumSequence: input.operatorMinimumSequence,
-      metadata: offer.metadata, deviceHpkePrivateKey: input.deviceHpkePrivateKey,
-      nowSeconds: input.nowSeconds,
-    });
+    const offerDescriptors = ownDataDescriptors(offer, OFFER);
+    const offerSnapshot = nativeFreeze(nativeAssign(nativeCreate(null), {
+      schema: offerDescriptors.schema.value,
+      grant: snapshot(offerDescriptors.grant.value, GRANT),
+      recipientUsername: offerDescriptors.recipientUsername.value,
+      recipientDeviceId: offerDescriptors.recipientDeviceId.value,
+      metadata: snapshot(offerDescriptors.metadata.value, METADATA),
+      envelope: safeEnvelope(offerDescriptors.envelope.value),
+      authorizesProductionIo: offerDescriptors.authorizesProductionIo.value,
+      externalCustodyProven: offerDescriptors.externalCustodyProven.value,
+    }));
+    if (offerSnapshot.schema !== "rootark-zk1-recipient-share-offer-dev/v1"
+      || offerSnapshot.authorizesProductionIo !== false
+      || offerSnapshot.externalCustodyProven !== false
+      || typeof offerSnapshot.recipientUsername !== "string"
+      || typeof offerSnapshot.recipientDeviceId !== "string") deny();
+    const redeemInput = snapshotRedeemInput(inputDescriptors.redeemInput.value);
+    for (let index = 0; index < GRANT.length; index++) {
+      const key = GRANT[index];
+      if (offerSnapshot.grant[key] !== redeemInput.grant[key]) deny();
+    }
+    if (offerSnapshot.recipientUsername !== redeemInput.recipientUsername
+      || offerSnapshot.recipientDeviceId !== redeemInput.recipientDeviceId) deny();
+    const openInput = nativeFreeze(nativeAssign(nativeCreate(null), {
+      redeemInput,
+      envelope: offerSnapshot.envelope,
+      authority: inputDescriptors.authority.value,
+      operatorMinimumSequence: inputDescriptors.operatorMinimumSequence.value,
+      metadata: offerSnapshot.metadata,
+      deviceHpkePrivateKey: inputDescriptors.deviceHpkePrivateKey.value,
+      nowSeconds: inputDescriptors.nowSeconds.value,
+    }));
+    return await openProtectedRecipientShareFile(openInput);
   } catch (_) { deny(); }
 }
 module.exports = { openProtectedRecipientShareFile,

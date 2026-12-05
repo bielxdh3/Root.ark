@@ -78,7 +78,7 @@ test("hosted V2 archive stage diagnostic is strict, pinned to the exact test and
   const parent = { nameHash: sha(EXPECTED_EDGE_CASES[4]), pathHash: sha(EDGE_FILES[3]) };
   const diagnostic = "# ROOTARK_EDGE_V1 case=V2_ARCHIVE stage=ARCHIVE_IMPORT code=RUNTIME";
   assert.deepEqual(parseEdgeFailureDiagnostic(diagnostic, parent),
-    { stage: "ARCHIVE_IMPORT", code: "RUNTIME" });
+    { caseId: "V2_ARCHIVE", stage: "ARCHIVE_IMPORT", code: "RUNTIME" });
   for (const malicious of [
     diagnostic + " " + hostile,
     diagnostic.replace("ARCHIVE_IMPORT", hostile),

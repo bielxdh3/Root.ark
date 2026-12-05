@@ -7,7 +7,8 @@ const os = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
 const { spawn, execFileSync } = require("node:child_process");
-const { reportEdgeFailure } = require("../scripts/edge-test-failure-diagnostic");
+const { readEdgeDevToolsPort } = require("./support/issue-65-edge-devtools-port");
+const { reportEdgeFailure, reportReplacementFailure } = require("../scripts/edge-test-failure-diagnostic");
 
 test("real Edge: selected 128-revision UI batches consume replacement consent and cancel later-window search atomically", {
   timeout: 90_000,
@@ -295,7 +296,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
       window.__issue63CancelUiStartGetCalls=cancelStartGetCalls;
       window.__issue63CancelUiStartVerifiedGets=cancelStartVerifiedGets;
       pauseGetAt=cancelStartGetCalls+9;
-      // Hold the paused GET until the driver confirms the UI boundary.
+      // Hold the page continuation until CDP observes the paused GET and confirms the UI boundary.
       const validateNinthGet=new Promise(resolve=>{
         window.__issue63AllowNinthGetValidation=resolve;
       });
@@ -314,6 +315,8 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
       const verifiedGetsBeforeRelease=verifiedGets;
       if(window.__issue63CancelUiVerifiedBeforeRelease!==verifiedGetsBeforeRelease)
         throw Error("CANCEL_UI_VERIFIED_GET_PRE_RELEASE_MISMATCH");
+      // Publishing the pause marker alone does not mean this continuation
+      // has observed the uncancelled UI. Acknowledge only after validation.
       window.__issue63CancelUiValidated=true;
       for(let i=0;i<800&&window.__issue63CancelUiPhase!=="ninth-get-released";i++)
         await sleep(20);
@@ -388,10 +391,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
       throw Error("EDGE_REPLACE_ONCE_TIMEOUT");
     };
     const port = await waitFor(() => {
-      const file = path.join(profile, "DevToolsActivePort");
-      if (!fs.existsSync(file)) return null;
-      const value = Number(fs.readFileSync(file, "utf8").split(/\r?\n/)[0]);
-      return Number.isSafeInteger(value) && value > 0 ? value : null;
+      return readEdgeDevToolsPort(profile);
     }, 15_000);
     const tabs = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
     const tab = tabs.find((item) => item.type === "page");
@@ -483,13 +483,14 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
     diagnosticStage = "CANCEL_FLOW";
     const cancelUiPaused = await waitFor(async () => {
       const evalResult = await send("Runtime.evaluate", {
-        expression: "window.__issue63CancelUiPhase || document.getElementById('edge-result')?.textContent || null",
+        expression: "(()=>{const result=document.getElementById('edge-result')?.textContent;return /^EDGE_REPLACE_ONCE_(PASS|FAIL)/.test(result)?result:window.__issue63CancelUiPhase||null;})()",
         returnByValue: true,
       });
       const value = evalResult.result?.value;
       return value === "ninth-get-paused" || typeof value === "string"
         && /^EDGE_REPLACE_ONCE_(PASS|FAIL)/.test(value) ? value : null;
     });
+    reportReplacementFailure(t, cancelUiPaused);
     assert.equal(cancelUiPaused, "ninth-get-paused");
     await send("Runtime.evaluate", {
       expression: "window.__issue63AllowNinthGetValidation(); true",
@@ -502,6 +503,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
       });
       return evalResult.result?.value || null;
     });
+    reportReplacementFailure(t, cancelUiValidated);
     assert.equal(cancelUiValidated, true,
       "page must validate the paused GET before cancellation");
     const beforeExplicitCancel = await send("Runtime.evaluate", {
@@ -522,7 +524,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
     assert.equal(beforeCancel.verifiedGetsBeforeRelease-beforeCancel.startVerifiedGets, 8,
       "the first eight GET rows must be verified before GET #9 is released");
     const clickedCancel = await send("Runtime.evaluate", {
-      expression: "(()=>{const b=document.querySelector('[data-zk1-action=\\\"catalog-delta-text-cancel\\\"]');if(!b||b.disabled||!b.getClientRects().length)throw Error('CANCEL_BUTTON_NOT_VISIBLE');b.click();return {progress:document.querySelector('[data-zk1-field=\\\"catalog-batch-progress\\\"]').textContent,status:document.querySelector('[data-zk1-field=\\\"status\\\"]').textContent};})()",
+      expression: "(()=>{if(window.__issue63CancelUiValidated!==true)throw Error('CANCEL_BEFORE_PROBE_VALIDATION');const b=document.querySelector('[data-zk1-action=\\\"catalog-delta-text-cancel\\\"]');if(!b||b.disabled||!b.getClientRects().length)throw Error('CANCEL_BUTTON_NOT_VISIBLE');b.click();return {progress:document.querySelector('[data-zk1-field=\\\"catalog-batch-progress\\\"]').textContent,status:document.querySelector('[data-zk1-field=\\\"status\\\"]').textContent};})()",
       returnByValue: true,
     });
     assert.deepEqual(clickedCancel.result?.value, {
@@ -542,6 +544,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
       return typeof value === "string" && /^EDGE_REPLACE_ONCE_(PASS|FAIL)/.test(value)
         ? value : null;
     });
+    reportReplacementFailure(t, result);
     assert.equal(result, "EDGE_REPLACE_ONCE_PASS");
     const afterCancelCleanup = await send("Runtime.evaluate", {
       expression: "({phase:window.__issue63CancelUiPhase,verifiedGets:window.__issue63CancelUiVerifiedAfterRelease})",
