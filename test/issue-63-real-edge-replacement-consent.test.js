@@ -296,8 +296,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
       window.__issue63CancelUiStartGetCalls=cancelStartGetCalls;
       window.__issue63CancelUiStartVerifiedGets=cancelStartVerifiedGets;
       pauseGetAt=cancelStartGetCalls+9;
-      // Force the legal scheduling boundary where CDP observes the paused
-      // GET before the page's polling continuation validates the UI.
+      // Hold the page continuation until CDP observes the paused GET and checks UI state.
       const validateNinthGet=new Promise(resolve=>{
         window.__issue63AllowNinthGetValidation=resolve;
       });
@@ -492,7 +491,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
         && /^EDGE_REPLACE_ONCE_(PASS|FAIL)/.test(value) ? value : null;
     });
     reportReplacementFailure(t, cancelUiPaused);
-    assert.ok(cancelUiPaused === "ninth-get-paused", "GET #9 must pause");
+    assert.equal(cancelUiPaused, "ninth-get-paused");
     await send("Runtime.evaluate", {
       expression: "window.__issue63AllowNinthGetValidation(); true",
       returnByValue: true,
@@ -505,7 +504,8 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
       return evalResult.result?.value || null;
     });
     reportReplacementFailure(t, cancelUiValidated);
-    assert.equal(cancelUiValidated === true, true, "page must validate the paused GET before cancellation");
+    assert.equal(cancelUiValidated, true,
+      "page must validate the paused GET before cancellation");
     const beforeExplicitCancel = await send("Runtime.evaluate", {
       expression: "(()=>{const d=document.querySelector('dialog.zk1-workspace-dialog');const p=d?.querySelector('[data-zk1-field=\\\"catalog-batch-progress\\\"]');const b=d?.querySelector('[data-zk1-action=\\\"catalog-delta-text-cancel\\\"]');const r=d?.querySelector('[data-zk1-field=\\\"catalog-delta-text-results\\\"]');return {opened:d?.open,batchDisabled:d?.querySelector('[data-zk1-action=\\\"catalog-delta-text-search\\\"]')?.disabled,progress:p?.textContent,results:r?.textContent,cancelDisabled:b?.disabled,cancelVisible:!!b?.getClientRects().length,getDelta:window.__issue63CancelUiGetCount-window.__issue63CancelUiStartGetCalls,startVerifiedGets:window.__issue63CancelUiStartVerifiedGets,verifiedGetsBeforeRelease:window.__issue63CancelUiVerifiedBeforeRelease};})()",
       returnByValue: true,
