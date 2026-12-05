@@ -11349,7 +11349,7 @@ function recoverWebDavMoveJournals() {
   for (const name of fs.readdirSync(WEBDAV_MOVE_JOURNAL_DIR).filter((entry) => /^rootark-webdav-move-[a-f0-9-]{36}\.json$/i.test(entry))) {
     const journalPath = path.join(WEBDAV_MOVE_JOURNAL_DIR, name);
     let journal;
-    try { journal = readWebDavMoveJournal(journalPath); } catch { throw new Error("Journal WebDAV invalido"); }
+    try { journal = readWebDavMoveJournal(journalPath, { retryAtomicReplacement: true }); } catch { throw new Error("Journal WebDAV invalido"); }
     if (!isSafeWebDavMoveJournal(journal)) throw new Error("Journal WebDAV ambiguo");
     if (busyTakeovers.has(journal.transactionId)) continue;
     if (isDurablyCompletedWebDavMove(journal)) {
@@ -11391,9 +11391,20 @@ function webDavMoveClaimToken(contents) {
   try { return JSON.parse(contents).token || null; } catch { return String(contents || ""); }
 }
 
-function readWebDavMoveJournal(journalPath) {
-  const { contents } = readBoundedRegularFile(journalPath, WEBDAV_MOVE_MAX_JOURNAL_BYTES);
-  return JSON.parse(contents.toString("utf8"));
+function readWebDavMoveJournal(journalPath, { retryAtomicReplacement = false } = {}) {
+  // Startup can overlap another worker's atomic journal rename. Never accept
+  // the rejected descriptor or bypass the bounded regular-file checks. Only
+  // restart the complete read for a replaced regular path, at most twice.
+  for (let attempt = 0; ; attempt++) {
+    let snapshot;
+    try {
+      snapshot = readBoundedRegularFile(journalPath, WEBDAV_MOVE_MAX_JOURNAL_BYTES);
+    } catch (error) {
+      if (!retryAtomicReplacement || attempt >= 2 || error.code !== "INVALID_INTERNAL_FILE" || error.reason !== "PATH_REPLACED") throw error;
+      continue;
+    }
+    return JSON.parse(snapshot.contents.toString("utf8"));
+  }
 }
 
 function readWebDavMoveClaimFile(lockPath) {
@@ -13557,8 +13568,6 @@ app.post("/delete/:name", deleteRateLimit, authenticate, async (req, res) => {
     if (!physicalNameIsStable(currentFolder.uploadDir)) {
       return res.status(409).json({ error: "Arquivo mudou durante a exclusao" });
     }
-    const fileSize = isExistingFile(filePath) ? fs.statSync(filePath).size : 0;
-
     try {
     const trashItem = trashService.moveFileToTrash({
       folder: currentFolder,
@@ -13567,6 +13576,7 @@ app.post("/delete/:name", deleteRateLimit, authenticate, async (req, res) => {
       deletedBy: req.user.username,
       loaders: getTrashLoaders(),
     });
+    const fileSize = trashItem.sizeBytes;
     logAnalyticsEvent("deletion", {
       filename: name,
       deletedBy: req.user.username,
@@ -13585,6 +13595,9 @@ app.post("/delete/:name", deleteRateLimit, authenticate, async (req, res) => {
     broadcastDataChanged("trash", { folderId: folder.id, fileName: name, itemType: "file" });
     res.json({ message: "Movido para lixeira", trashItem: serializeTrashItemForUser(trashItem) });
     } catch (error) {
+      if (error.code === "TRASH_SOURCE_MISSING") {
+        return res.status(404).json({ error: "Arquivo nao encontrado" });
+      }
       auditLog("trash.delete.failed", getAuditActor(req), { type: "file", id: name }, "move_to_trash", "failure", {
         folderId: folder.id,
         error: error.message,
