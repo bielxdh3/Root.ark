@@ -36,8 +36,8 @@ function assertDualGate(yaml) {
   }
   assert.match(release, /timeout-minutes:\s*90/,
     "the full mandatory release gate requires a bounded 90-minute budget");
-  assert.match(shards, /timeout-minutes:\s*60/,
-    "the separate complete canonical suite retains its original 60-minute bound");
+  assert.match(shards, /timeout-minutes:\s*90/,
+    "canonical shards retain the extended job budget with child timeout headroom");
   assert.match(release, /node scripts\/validate-edge-e2e\.js --probe/);
   assert.match(release, /node scripts\/validate-edge-e2e\.js --run/);
   assert.match(release, /run:\s*npm run validate:release-gate/);
@@ -52,6 +52,10 @@ function assertDualGate(yaml) {
   assert.match(canonical, /SHARDS_RESULT:\s*\$\{\{ needs\.windows-canonical-shards\.result \}\}/);
   assert.match(canonical, /run:\s*node scripts\/check-windows-ci-results\.js --canonical-shards/);
   assert.doesNotMatch(canonical, /continue-on-error:/);
+  const canonicalRunner = fs.readFileSync(path.join(__dirname,
+    "../scripts/run-windows-canonical-tests.js"), "utf8");
+  assert.match(canonicalRunner, /const TOTAL_LIMIT_MS = 80 \* 60_000;/,
+    "the child deadline leaves setup and final reporting headroom inside the job budget");
   assert.match(aggregate, /needs:\s*\[windows-release-gate, windows-canonical-suite\]/);
   assert.match(aggregate, /if:\s*\$\{\{ always\(\) \}\}/);
   assert.match(aggregate, /uses:\s*actions\/checkout@v7/);

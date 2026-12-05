@@ -7,7 +7,7 @@ const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 
 const HEAD_BRANCH = "cdx/issue68-owner-recipient-use-w60-20261106";
-const BASE_BRANCH = "cdx/issue68-recipient-enrollment-worker43-20261106";
+const BASE_BRANCH = "Root/main";
 const REPOSITORY = "bielxdh3/Root.ark";
 const SHA = /^[a-f0-9]{40}$/;
 

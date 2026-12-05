@@ -995,7 +995,8 @@ test("REAL Edge: authenticated signed CBOR v2 archive export/import and failure 
       "document.cookie='rootark_csrf=edge-session; path=/'");
   }
   } catch (error) {
-    // Hosted logs receive only a fixed stage enum, never browser details.
+    // The hosted canonical runner never forwards raw browser errors, paths,
+    // URLs or secrets. Only this fixed stage enum is eligible for diagnostics.
     reportEdgeFailure(t, "V2_ARCHIVE", edgeStage, error);
     throw error;
   }

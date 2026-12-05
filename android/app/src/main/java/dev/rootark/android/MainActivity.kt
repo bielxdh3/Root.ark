@@ -14,9 +14,20 @@ import android.widget.ScrollView
 import android.widget.TextView
 import dev.rootark.core.auth.ServerOrigin
 import dev.rootark.core.sync.LoginOutcome
+import dev.rootark.core.sync.ReadOnlyFileListPolicy
+import dev.rootark.core.sync.ReadOnlyFileRow
 import dev.rootark.core.sync.RootArkApiException
 
-/** Online authentication only. Protected files and device keys remain gated. */
+/** Online auth and read-only metadata listing; protected files and device keys remain gated. */
+/** Listing-specific presentation; keep the two explicit response categories separate. */
+internal fun inventoryListFailureMessage(failure: Exception?): String = when (failure) {
+    is SyncListingLimitException ->
+        "Não foi possível carregar a lista. A resposta excede o limite do protótipo (1 MiB / 128 registros)."
+    is SyncListingValidationException ->
+        "Não foi possível carregar a lista. Os dados de sincronização retornados pelo servidor são inválidos."
+    else -> inventoryListRequestFailureMessage(failure)
+}
+
 class MainActivity : Activity() {
     private val transport = AuthHttpTransport()
     private var serverField: EditText? = null
@@ -26,6 +37,8 @@ class MainActivity : Activity() {
     private var activeOrigin: ServerOrigin? = null
     private var challengeId: String? = null
     private var sessionToken: String? = null
+    private var sessionUsername: String? = null
+    private var sessionCanListFiles = false
     private var generation = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -43,6 +56,8 @@ class MainActivity : Activity() {
 
     private fun clearSensitiveState() {
         sessionToken = null
+        sessionUsername = null
+        sessionCanListFiles = false
         challengeId = null
         activeOrigin = null
         passwordField?.text?.clear()
@@ -79,7 +94,7 @@ class MainActivity : Activity() {
                     return@runRequest
                 }
                 when (result) {
-                    is LoginOutcome.Authenticated -> showAuthenticated(result)
+                    is LoginOutcome.Authenticated -> showAuthenticated(result, origin)
                     is LoginOutcome.ChallengeRequired -> {
                         activeOrigin = origin
                         challengeId = result.challengeId
@@ -108,18 +123,64 @@ class MainActivity : Activity() {
             }
             codeField?.text?.clear()
             runRequest({ transport.completeTwoFactorLogin(origin, challenge, code) }) { result, failure ->
-                if (result != null) showAuthenticated(result)
+                if (result != null) showAuthenticated(result, origin)
                 else showTwoFactor(errorText(failure))
             }
         }
         button(layout, "Voltar ao login") { showLogin() }
     }
 
-    private fun showAuthenticated(result: LoginOutcome.Authenticated) {
+    private fun showAuthenticated(result: LoginOutcome.Authenticated, origin: ServerOrigin) {
         clearSensitiveState()
         sessionToken = result.token
-        val layout = screen("Acesso confirmado", "Sessão de ${result.username} autenticada em memória.")
-        text(layout, "Sincronização e recuperação exigem chaves e autorização de dispositivo.")
+        activeOrigin = origin
+        sessionUsername = result.username
+        sessionCanListFiles = ReadOnlyFileListPolicy.canList(result.permissions)
+        showSession()
+    }
+
+    private fun showSession(message: String? = null) {
+        val username = sessionUsername ?: return showLogin()
+        val layout = screen("Acesso confirmado", "Sessão de $username autenticada em memória.")
+        text(layout, "Somente metadados de sincronização. O conteúdo criptografado permanece inacessível.")
+        if (message != null) text(layout, message)
+        if (sessionCanListFiles) {
+            button(layout, "Listar arquivos (somente leitura)") { loadFileList() }
+        } else {
+            text(layout, "Esta conta não possui permissão listFiles.")
+        }
+        button(layout, "Encerrar acesso local") { showLogin() }
+    }
+
+    private fun loadFileList() {
+        if (!sessionCanListFiles) return
+        val origin = activeOrigin ?: return
+        val token = sessionToken ?: return
+        runRequest({ transport.listSyncObjects(origin, token) }) { rows, failure ->
+            if (rows != null) {
+                showFileList(rows)
+            } else when ((failure as? RootArkApiException)?.statusCode) {
+                401 -> showLogin("Sessão expirada ou revogada. Faça login novamente.")
+                403 -> showSession("Servidor negou acesso à lista (403).")
+                else -> showSession(inventoryListFailureMessage(failure))
+            }
+        }
+    }
+
+    private fun showFileList(rows: List<ReadOnlyFileRow>) {
+        val layout = screen("Arquivos · somente leitura", "${rows.size} registro(s) de sincronização. Nenhum conteúdo descriptografado.")
+        if (rows.isEmpty()) text(layout, "Nenhum registro disponível.")
+        for (row in rows) {
+            text(layout, row.name + if (row.deleted) " (excluído)" else "")
+            val details = listOfNotNull(
+                row.path?.let { "Caminho: $it" },
+                row.size?.let { "Tamanho: $it bytes" },
+                row.contentType?.let { "Tipo: $it" },
+            ).joinToString(" · ")
+            if (details.isNotEmpty()) text(layout, details)
+        }
+        button(layout, "Atualizar lista") { loadFileList() }
+        button(layout, "Voltar") { showSession() }
         button(layout, "Encerrar acesso local") { showLogin() }
     }
 
@@ -131,8 +192,8 @@ class MainActivity : Activity() {
             var failure: Exception? = null
             try {
                 response = operation()
-            } catch (caught: Exception) {
-                failure = caught
+            } catch (caught: Throwable) {
+                failure = if (caught is Exception) caught else RuntimeException(caught)
             }
             runOnUiThread {
                 if (generation == started && !isFinishing && !isDestroyed) done(response, failure)
@@ -150,6 +211,7 @@ class MainActivity : Activity() {
     private fun screen(title: String, description: String): LinearLayout {
         val scroll = ScrollView(this)
         if (Build.VERSION.SDK_INT >= 35) {
+            // Keep the platform default keyboard behavior on older Android versions.
             val mode = window.attributes.softInputMode
             val resizeMode = (mode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST.inv()) or
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
@@ -169,10 +231,7 @@ class MainActivity : Activity() {
             setPadding(padding, padding, padding, padding)
         }
         scroll.addView(layout)
-        text(layout, title).apply {
-            textSize = 24f
-            isAccessibilityHeading = true
-        }
+        text(layout, title).apply { textSize = 24f; setAccessibilityHeading(true) }
         text(layout, description)
         setContentView(scroll)
         if (Build.VERSION.SDK_INT >= 35) scroll.requestApplyInsets()
@@ -185,9 +244,13 @@ class MainActivity : Activity() {
         layout.addView(it)
     }
 
-    private fun field(layout: LinearLayout, label: String, value: String, secret: Boolean): EditText {
-        val input = EditText(this).also {
+    private fun field(layout: LinearLayout, label: String, value: String, secret: Boolean): EditText =
+        EditText(this).also {
             it.id = View.generateViewId()
+            layout.addView(TextView(this).apply {
+                text = label
+                labelFor = it.id
+            })
             it.setText(value)
             it.inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 else InputType.TYPE_CLASS_TEXT
@@ -196,14 +259,8 @@ class MainActivity : Activity() {
             it.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             )
+            layout.addView(it)
         }
-        layout.addView(TextView(this).apply {
-            text = label
-            labelFor = input.id
-        })
-        layout.addView(input)
-        return input
-    }
 
     private fun button(layout: LinearLayout, label: String, action: () -> Unit) {
         val view = Button(this)
