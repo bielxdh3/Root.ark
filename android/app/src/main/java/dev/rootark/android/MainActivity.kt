@@ -268,7 +268,6 @@ class MainActivity : Activity() {
                 text = label
                 labelFor = it.id
             })
-            it.hint = label
             it.setText(value)
             it.inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 else InputType.TYPE_CLASS_TEXT
