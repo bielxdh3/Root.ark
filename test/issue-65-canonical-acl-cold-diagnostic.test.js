@@ -17,8 +17,9 @@ const line = (stage) =>
 const edgeName = "real Edge: selected 128-revision UI batches consume replacement consent and cancel later-window search atomically";
 const edgeFile = "test/issue-63-real-edge-replacement-consent.test.js";
 const edgeLine = "# ROOTARK_EDGE_V1 case=ISSUE63_REPLACEMENT stage=CANCEL_FLOW code=ASSERTION";
+const replacementLine = "# ROOTARK_EDGE_V1 case=REPLACEMENT_CONSENT stage=VISIBLE_CANCEL code=PAUSE_MISSING";
 
-function recordEdgeFailure(diagnostic, title = edgeName, source = edgeFile) {
+function recordEdgeFailure(diagnostics, title = edgeName, source = edgeFile) {
   const printed = [];
   const tracker = createTapProgressRecorder((message) => printed.push(message));
   for (const sample of [
@@ -28,7 +29,7 @@ function recordEdgeFailure(diagnostic, title = edgeName, source = edgeFile) {
     "  failureType: 'testCodeFailure'",
     "  code: 'ERR_ASSERTION'",
     "  ...",
-    diagnostic,
+    ...(Array.isArray(diagnostics) ? diagnostics : [diagnostics]),
   ]) tracker.accept(sample);
   tracker.finish();
   return printed.join("\n");
@@ -110,6 +111,12 @@ test("canonical TAP reporter forwards only an enum diagnosis for the exact repla
   assert.throws(() => reportEdgeFailure({ diagnostic() {} }, "ISSUE63_REPLACEMENT",
     "C:\\private", Object.assign(new Error("DO_NOT_LOG"), { code: "ERR_ASSERTION" })),
   /INVALID_EDGE_DIAGNOSTIC_STAGE/);
+});
+
+test("canonical TAP summary retains the specific replacement-consent diagnosis over its later generic fallback", () => {
+  const summary = recordEdgeFailure([replacementLine, edgeLine]);
+  assert.match(summary, /edgeStage=VISIBLE_CANCEL edgeError=PAUSE_MISSING/);
+  assert.doesNotMatch(summary, /edgeStage=CANCEL_FLOW edgeError=ASSERTION/);
 });
 
 test("canonical Windows breadcrumb hashes last subtest/result without leaking untrusted labels", () => {

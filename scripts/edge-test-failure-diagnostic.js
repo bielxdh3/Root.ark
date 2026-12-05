@@ -114,7 +114,7 @@ function parseEdgeFailureDiagnostic(line, pending) {
     : SAFE_CODES.has(code);
   if (!profile || !Object.values(profile.stages).includes(stage) || !allowedCode
     || pending.nameHash !== hash(profile.title) || pending.pathHash !== hash(profile.file)) return null;
-  return { stage, code };
+  return { caseId, stage, code };
 }
 
 module.exports = { reportEdgeFailure, reportReplacementFailure, parseEdgeFailureDiagnostic };
