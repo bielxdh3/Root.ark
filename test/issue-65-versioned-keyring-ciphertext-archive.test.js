@@ -630,14 +630,56 @@ test("REAL Edge: authenticated signed CBOR v2 archive export/import and failure 
     }
     throw Error("EDGE_V2_TIMEOUT_" + label);
   };
-  const port = await wait(() => {
-    return readReadyEdgeDevToolsPort(profile);
-  }, "debug-port");
-  const page = await wait(() => fetchReadyEdgeDevToolsPage(port), "debug-page");
-  socket = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    socket.addEventListener("open", resolve, { once: true });
-    socket.addEventListener("error", reject, { once: true });
+  const cdpDeadline = Date.now() + 10_000;
+  const retryCdp = async (label, attempt) => {
+    while (Date.now() < cdpDeadline) {
+      const remaining = cdpDeadline - Date.now();
+      try {
+        const result = await attempt(Math.max(1, Math.min(750, remaining)));
+        if (result) {
+          if (Date.now() < cdpDeadline) return result;
+          if (typeof result.close === "function") result.close();
+        }
+      } catch (_) {}
+      const delay = Math.min(75, Math.max(0, cdpDeadline - Date.now()));
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    throw Error("EDGE_V2_TIMEOUT_" + label);
+  };
+  // Keep the parent's strict/partial-port and loopback target validation,
+  // plus this PR's bounded, retrying CDP connection and cleanup semantics.
+  const port = await retryCdp("debug-port",
+    async () => readReadyEdgeDevToolsPort(profile));
+  const page = await retryCdp("page-target",
+    async () => fetchReadyEdgeDevToolsPage(port));
+  const debuggerUrl = page.webSocketDebuggerUrl;
+  socket = await retryCdp("websocket-open", async (attemptTimeout) => {
+    const candidate = new WebSocket(debuggerUrl);
+    try {
+      await new Promise((resolve, reject) => {
+        const finish = (error) => {
+          clearTimeout(timer);
+          candidate.removeEventListener("open", onOpen);
+          candidate.removeEventListener("error", onError);
+          candidate.removeEventListener("close", onClose);
+          if (error) reject(error);
+          else resolve();
+        };
+        const onOpen = () => finish();
+        const onError = () => finish(Error("EDGE_V2_WEBSOCKET_OPEN_FAILED"));
+        const onClose = () => finish(Error("EDGE_V2_WEBSOCKET_CLOSED_BEFORE_OPEN"));
+        const timer = setTimeout(() => finish(Error("EDGE_V2_WEBSOCKET_OPEN_TIMEOUT")),
+          attemptTimeout);
+        candidate.addEventListener("open", onOpen, { once: true });
+        candidate.addEventListener("error", onError, { once: true });
+        candidate.addEventListener("close", onClose, { once: true });
+        if (candidate.readyState === WebSocket.OPEN) onOpen();
+      });
+      return candidate;
+    } catch (error) {
+      try { candidate.close(); } catch (_) {}
+      throw error;
+    }
   });
   let serial = 0;
   const pending = new Map();
