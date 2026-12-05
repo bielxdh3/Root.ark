@@ -23,10 +23,15 @@ test("snapshot error codes are read once and accessor failures fail closed", () 
 
   assert.equal(safeSnapshotErrorCode(changingCode), "EACCES");
   assert.equal(reads, 1);
+
   const unreadableCode = {
     get code() {
       throw new Error("code unavailable");
     },
   };
   assert.equal(safeSnapshotErrorCode(unreadableCode), "UNKNOWN_SNAPSHOT_ERROR");
+
+  for (const code of ["ENOENT", "ENOTDIR", "ELOOP", "FILE_NOT_REGULAR", "FILE_HANDLE_CHANGED"]) {
+    assert.equal(safeSnapshotErrorCode({ code }), code);
+  }
 });
