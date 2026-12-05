@@ -1148,26 +1148,41 @@ test("separate Node processes cannot oversubscribe the shared system quota", asy
     const quota = createChunkUploadQuota({ rootDir: process.argv[1], perAccountBytes: 10, systemBytes: 10, perAccountEntries: 5000, systemEntries: 10000 });
     try {
       quota.initialize();
+      if (process.argv[3] === 'unexpected') {
+        const error = new Error(process.argv[1]);
+        error.code = 'EIO';
+        throw error;
+      }
       quota.reserve({ operationId: process.argv[2], accountKey: process.argv[2], relativePath: 'incoming/' + process.argv[2], reservedBytes: 6 });
       process.stdout.write('accepted');
     } catch (error) {
-      process.stdout.write(error.code === 'CHUNK_QUOTA_EXCEEDED' ? 'rejected' : 'error:' + error.message);
-      if (error.code !== 'CHUNK_QUOTA_EXCEEDED') process.exitCode = 1;
+      let code;
+      try { code = error && error.code; } catch {}
+      const quotaExceeded = code === 'CHUNK_QUOTA_EXCEEDED';
+      const safeCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'UNKNOWN_ERROR';
+      process.stdout.write(quotaExceeded ? 'rejected' : 'error:' + safeCode);
+      if (!quotaExceeded) process.exitCode = 1;
     } finally { quota.close(); }
   `;
+  const runChild = (id, mode) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ["-e", childSource, directory, id, mode || ""], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.once("error", reject);
+    // exit can fire before stdout has drained on a busy Windows runner.
+    // close confirms the child and its stdio pipes have all finished.
+    child.once("close", (code) => code === 0 ? resolve(stdout) : reject(new Error(`Quota child failed (${code}): ${[stderr, stdout].filter(Boolean).join("\n")}`)));
+  });
   try {
-    const results = await Promise.all(["child-one", "child-two"].map((id) => new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, ["-e", childSource, directory, id], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (chunk) => { stdout += chunk; });
-      child.stderr.on("data", (chunk) => { stderr += chunk; });
-      child.once("error", reject);
-      // exit can fire before stdout has drained on a busy Windows runner.
-      // close confirms the child and its stdio pipes have all finished.
-      child.once("close", (code) => code === 0 ? resolve(stdout) : reject(new Error(`Quota child failed (${code}): ${[stderr, stdout].filter(Boolean).join("\n")}`)));
-    })));
+    const results = await Promise.all(["child-one", "child-two"].map((id) => runChild(id)));
     assert.deepEqual(results.sort(), ["accepted", "rejected"]);
+    await assert.rejects(runChild("child-error", "unexpected"), (error) => {
+      assert.match(error.message.replaceAll(directory, "<fixture-path>"), /Quota child failed \(1\): error:EIO/);
+      assert.equal(error.message.includes(directory), false);
+      return true;
+    });
   } finally {
     fs.rmSync(parent, { recursive: true, force: true });
   }
