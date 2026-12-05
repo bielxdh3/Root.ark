@@ -8,7 +8,7 @@ const path = require("node:path");
 const http = require("node:http");
 const { spawn, execFileSync } = require("node:child_process");
 const { readEdgeDevToolsPort } = require("./support/issue-65-edge-devtools-port");
-const { reportReplacementFailure } = require("../scripts/edge-test-failure-diagnostic");
+const { reportEdgeFailure, reportReplacementFailure } = require("../scripts/edge-test-failure-diagnostic");
 
 test("real Edge: selected 128-revision UI batches consume replacement consent and cancel later-window search atomically", {
   timeout: 90_000,
@@ -376,6 +376,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-issue63-replace-edge-"));
   const profile = path.join(folder, "edge");
   let browser, socket;
+  let diagnosticStage = "EDGE_STARTUP";
   try {
     browser = spawn(edge, ["--headless=new", "--disable-gpu", "--no-first-run",
       "--disable-extensions", "--no-default-browser-check",
@@ -421,6 +422,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
     await send("Page.navigate", {
       url: "http://127.0.0.1:" + server.address().port + "/",
     });
+    diagnosticStage = "BUSY_ESCAPE";
     const busyReady = await waitFor(async () => {
       const evalResult = await send("Runtime.evaluate", {
         expression: "window.__issue63EscPhase || document.getElementById('edge-result')?.textContent || null",
@@ -460,6 +462,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
       expression: "window.__issue63ReleaseFirstGet?.(); true",
       returnByValue: true,
     });
+    diagnosticStage = "ESCAPE_REOPEN";
     const escapeReady = await waitFor(async () => {
       const evalResult = await send("Runtime.evaluate", {
         expression: "window.__issue63EscPhase || document.getElementById('edge-result')?.textContent || null",
@@ -478,6 +481,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
       type: "keyUp", key: "Escape", code: "Escape",
       windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27,
     });
+    diagnosticStage = "CANCEL_FLOW";
     const cancelUiPaused = await waitFor(async () => {
       const evalResult = await send("Runtime.evaluate", {
         expression: "(()=>{const result=document.getElementById('edge-result')?.textContent;return /^EDGE_REPLACE_ONCE_(PASS|FAIL)/.test(result)?result:window.__issue63CancelUiPhase||null;})()",
@@ -551,6 +555,10 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
       beforeCancel.verifiedGetsBeforeRelease + 1,
       "GET #9 must verify its object/revision and increment verifiedGets before cancellation completes");
     assert.equal(sensitiveRequests, 0);
+  } catch (error) {
+    if (error?.code === "ERR_ASSERTION")
+      reportEdgeFailure(t, "ISSUE63_REPLACEMENT", diagnosticStage, error);
+    throw error;
   } finally {
     socket?.close();
     if (browser?.pid) {

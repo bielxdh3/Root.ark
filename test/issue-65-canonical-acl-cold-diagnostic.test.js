@@ -4,6 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const { createTapProgressRecorder } = require("../scripts/run-windows-canonical-tests");
+const { reportEdgeFailure } = require("../scripts/edge-test-failure-diagnostic");
 const { parseAclFailureDiagnostic, createAclFailureDiagnostic } =
   require("../scripts/acl-test-failure-diagnostic");
 
@@ -13,6 +14,26 @@ const hash = (value) => createHash("sha256").update(value).digest("hex").slice(0
 const pending = Object.freeze({ nameHash: hash(name), pathHash: hash(file) });
 const line = (stage) =>
   `# ROOTARK_ACL_V1 case=WEB_DAV_COLD stage=${stage} code=ASSERTION trust=UNKNOWN`;
+const edgeName = "real Edge: selected 128-revision UI batches consume replacement consent and cancel later-window search atomically";
+const edgeFile = "test/issue-63-real-edge-replacement-consent.test.js";
+const edgeLine = "# ROOTARK_EDGE_V1 case=ISSUE63_REPLACEMENT stage=CANCEL_FLOW code=ASSERTION";
+const replacementLine = "# ROOTARK_EDGE_V1 case=REPLACEMENT_CONSENT stage=VISIBLE_CANCEL code=PAUSE_MISSING";
+
+function recordEdgeFailure(diagnostics, title = edgeName, source = edgeFile) {
+  const printed = [];
+  const tracker = createTapProgressRecorder((message) => printed.push(message));
+  for (const sample of [
+    `not ok 706 - ${title}`,
+    "  ---",
+    `  location: 'D:\\a\\Root.ark\\Root.ark\\${source}:548:1'`,
+    "  failureType: 'testCodeFailure'",
+    "  code: 'ERR_ASSERTION'",
+    "  ...",
+    ...(Array.isArray(diagnostics) ? diagnostics : [diagnostics]),
+  ]) tracker.accept(sample);
+  tracker.finish();
+  return printed.join("\n");
+}
 
 test("canonical ACL diagnosis binds both hashed identities and only two failure classes", () => {
   for (const stage of ["INSUFFICIENT_TICKS", "EVENT_LOOP_STALL"]) {
@@ -70,6 +91,32 @@ test("canonical TAP recorder reveals bounded cold-ACL categories but no raw titl
     assert.doesNotMatch(printed.join("\n"), /Windows native ACL|Root\.ark|D:\\|password|token=secret|not ok/);
     assert.equal(tracker.state.failures, 1);
   }
+});
+
+test("canonical TAP reporter forwards only an enum diagnosis for the exact replacement-consent fixture", () => {
+  const safe = recordEdgeFailure(edgeLine);
+  assert.match(safe, /edgeStage=CANCEL_FLOW edgeError=ASSERTION/);
+  assert.doesNotMatch(safe, /selected 128-revision|issue-63-real-edge|D:\\a\\Root|actual=|secret=/);
+
+  const rejected = recordEdgeFailure(`${edgeLine} path=D:\\private\\value actual=DO_NOT_LOG`);
+  assert.doesNotMatch(rejected, /edgeStage=|D:\\private|actual=|DO_NOT_LOG/);
+
+  const wrongFixture = recordEdgeFailure(edgeLine, `${edgeName} `);
+  assert.doesNotMatch(wrongFixture, /edgeStage=/);
+
+  const wrongPath = recordEdgeFailure(edgeLine, edgeName,
+    "test/issue-63-other-edge-fixture.test.js");
+  assert.doesNotMatch(wrongPath, /edgeStage=/);
+
+  assert.throws(() => reportEdgeFailure({ diagnostic() {} }, "ISSUE63_REPLACEMENT",
+    "C:\\private", Object.assign(new Error("DO_NOT_LOG"), { code: "ERR_ASSERTION" })),
+  /INVALID_EDGE_DIAGNOSTIC_STAGE/);
+});
+
+test("canonical TAP summary retains the specific replacement-consent diagnosis over its later generic fallback", () => {
+  const summary = recordEdgeFailure([replacementLine, edgeLine]);
+  assert.match(summary, /edgeStage=VISIBLE_CANCEL edgeError=PAUSE_MISSING/);
+  assert.doesNotMatch(summary, /edgeStage=CANCEL_FLOW edgeError=ASSERTION/);
 });
 
 test("canonical Windows breadcrumb hashes last subtest/result without leaking untrusted labels", () => {

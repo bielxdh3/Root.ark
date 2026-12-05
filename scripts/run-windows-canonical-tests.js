@@ -301,7 +301,8 @@ function createTapProgressRecorder(write) {
         const acl = parseAclFailureDiagnostic(line, pending);
         if (acl) pending.acl = acl;
         const edge = parseEdgeFailureDiagnostic(line, pending);
-        if (edge) pending.edge = edge;
+        if (edge && !(pending.edge?.caseId === "REPLACEMENT_CONSENT"
+          && edge.caseId === "ISSUE63_REPLACEMENT")) pending.edge = edge;
       }
       if (/^1\.\.\d+$/.test(line)) state.plan = true;
       const tests = /^# tests (\d+)$/.exec(line);

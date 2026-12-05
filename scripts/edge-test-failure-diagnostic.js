@@ -51,6 +51,12 @@ const CASES = Object.freeze({
       unknown: "UNKNOWN",
     }),
   },
+  ISSUE63_REPLACEMENT: {
+    file: "test/issue-63-real-edge-replacement-consent.test.js",
+    title: "real Edge: selected 128-revision UI batches consume replacement consent and cancel later-window search atomically",
+    stages: Object.freeze({ EDGE_STARTUP: "EDGE_STARTUP", BUSY_ESCAPE: "BUSY_ESCAPE",
+      ESCAPE_REOPEN: "ESCAPE_REOPEN", CANCEL_FLOW: "CANCEL_FLOW" }),
+  },
 });
 const REPLACEMENT_CANCEL_CODES = Object.freeze({
   CANCEL_UI_NINTH_GET_NOT_PAUSED_AFTER_FIRST_WINDOW: "PAUSE_MISSING",
@@ -108,7 +114,7 @@ function parseEdgeFailureDiagnostic(line, pending) {
     : SAFE_CODES.has(code);
   if (!profile || !Object.values(profile.stages).includes(stage) || !allowedCode
     || pending.nameHash !== hash(profile.title) || pending.pathHash !== hash(profile.file)) return null;
-  return { stage, code };
+  return { caseId, stage, code };
 }
 
 module.exports = { reportEdgeFailure, reportReplacementFailure, parseEdgeFailureDiagnostic };
