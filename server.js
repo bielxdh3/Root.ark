@@ -4353,8 +4353,8 @@ async function sendOptimizedFile(req, res, filePath, downloadName, dispositionTy
     } catch (error) {
       if (snapshotAbortController.signal.aborted || req.aborted || res.destroyed) return;
       const unavailable = new Set(["ENOENT", "ENOTDIR", "ELOOP", "FILE_NOT_REGULAR", "FILE_HANDLE_CHANGED"]);
-      if (unavailable.has(error.code)) return res.status(404).send("Arquivo nao encontrado");
       const safeCode = safeSnapshotErrorCode(error);
+      if (unavailable.has(safeCode)) return res.status(404).send("Arquivo nao encontrado");
       console.error("Erro ao preparar snapshot para transmissao:", safeCode);
       return res.status(500).send("Nao foi possivel preparar o arquivo");
     }

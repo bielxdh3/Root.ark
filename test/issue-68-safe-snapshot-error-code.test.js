@@ -12,20 +12,26 @@ test("snapshot error logging exposes only allowlisted codes", () => {
   );
 });
 
-test("snapshot error logging reads hostile error codes once and fails closed", () => {
+test("snapshot error codes are read once and accessor failures fail closed", () => {
   let reads = 0;
-  const changingCode = Object.defineProperty({}, "code", {
-    get() {
+  const changingCode = {
+    get code() {
       reads += 1;
-      return reads === 1 ? "EACCES" : "EIO";
+      return reads === 1 ? "EACCES" : "UNTRUSTED_SNAPSHOT_CODE";
     },
-  });
+  };
 
   assert.equal(safeSnapshotErrorCode(changingCode), "EACCES");
   assert.equal(reads, 1);
 
-  const throwingCode = Object.defineProperty({}, "code", {
-    get() { throw new Error("hostile accessor"); },
-  });
-  assert.equal(safeSnapshotErrorCode(throwingCode), "UNKNOWN_SNAPSHOT_ERROR");
+  const unreadableCode = {
+    get code() {
+      throw new Error("code unavailable");
+    },
+  };
+  assert.equal(safeSnapshotErrorCode(unreadableCode), "UNKNOWN_SNAPSHOT_ERROR");
+
+  for (const code of ["ENOENT", "ENOTDIR", "ELOOP", "FILE_NOT_REGULAR", "FILE_HANDLE_CHANGED"]) {
+    assert.equal(safeSnapshotErrorCode({ code }), code);
+  }
 });

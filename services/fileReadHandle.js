@@ -19,6 +19,7 @@ const PRIVATE_SHARE_SNAPSHOT_DIRECTORY = path.resolve(PRIVATE_SHARE_SNAPSHOT_OVE
     : path.join(os.homedir(), ".rootark", "share-snapshots")));
 const PRIVATE_SHARE_SNAPSHOT_PROCESS_INSTANCE = crypto.randomUUID();
 const SAFE_SNAPSHOT_ERROR_CODES = new Set([
+  "ENOENT", "ENOTDIR", "ELOOP", "FILE_NOT_REGULAR", "FILE_HANDLE_CHANGED",
   "EACCES", "EPERM", "ENAMETOOLONG", "ENOSPC", "EMFILE", "ENFILE", "EIO",
   "EROFS", "EBUSY", "EEXIST", "PRIVATE_SNAPSHOT_DIRECTORY_INVALID",
   "PRIVATE_SNAPSHOT_BUDGET_EXCEEDED", "FILE_HANDLE_ABORTED",
@@ -37,9 +38,14 @@ const WINDOWS_PARENT_REQUIRED_RIGHTS = 0x0002 | 0x0004 | 0x0040;
 
 function safeSnapshotErrorCode(error) {
   let code;
-  try { code = error?.code; }
-  catch { return "UNKNOWN_SNAPSHOT_ERROR"; }
-  return SAFE_SNAPSHOT_ERROR_CODES.has(code) ? code : "UNKNOWN_SNAPSHOT_ERROR";
+  try {
+    code = error?.code;
+  } catch {
+    return "UNKNOWN_SNAPSHOT_ERROR";
+  }
+  return typeof code === "string" && SAFE_SNAPSHOT_ERROR_CODES.has(code)
+    ? code
+    : "UNKNOWN_SNAPSHOT_ERROR";
 }
 
 function isPathWithin(parentPath, childPath) {
