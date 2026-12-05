@@ -2,7 +2,7 @@
 
 const { createHash } = require("node:crypto");
 
-// Only fixed enum values for TWO named, isolated browser fixtures are eligible
+// Only fixed enum values for THREE named, isolated browser fixtures are eligible
 // for hosted logs. Browser exception messages, URLs, paths, key material, JS
 // sources, filenames and error stacks are never forwarded.
 const CASES = Object.freeze({
@@ -36,6 +36,12 @@ const CASES = Object.freeze({
     stages: Object.freeze({ STARTUP: "STARTUP", TRUSTED_ROUNDTRIP: "TRUSTED_ROUNDTRIP",
       OWNER_CHECKPOINT: "OWNER_CHECKPOINT", NORMAL_SESSION: "NORMAL_SESSION",
       CROSS_TAB_REVOKE: "CROSS_TAB_REVOKE", APPROVAL_REVOKE: "APPROVAL_REVOKE" }),
+  },
+  ISSUE63_REPLACEMENT: {
+    file: "test/issue-63-real-edge-replacement-consent.test.js",
+    title: "real Edge: selected 128-revision UI batches consume replacement consent and cancel later-window search atomically",
+    stages: Object.freeze({ EDGE_STARTUP: "EDGE_STARTUP", BUSY_ESCAPE: "BUSY_ESCAPE",
+      ESCAPE_REOPEN: "ESCAPE_REOPEN", CANCEL_FLOW: "CANCEL_FLOW" }),
   },
 });
 const SAFE_CODES = new Set(["ASSERTION", "RUNTIME", "PERMISSION", "DEPENDENCY"]);
