@@ -375,6 +375,17 @@ function pausedKey(deviceId) {
   return `d:${String(deviceId)}`;
 }
 
+function versionRetentionFor(history, times, pausedDevices, retentionMs, start = 0) {
+  return history.map((record, index) => {
+    const storedAt = times[start + index];
+    const nominalExpiresAt = Number.isSafeInteger(storedAt) && storedAt > 0
+      && Number.isSafeInteger(retentionMs) && retentionMs > 0
+      && Number.isSafeInteger(storedAt + retentionMs)
+      ? storedAt + retentionMs : null;
+    return { nominalExpiresAt, retainedByPausedDevice: Object.hasOwn(pausedDevices, pausedKey(record.deviceId)) };
+  });
+}
+
 function isPausedDevice(user, deviceId) {
   const pausedDevices = ownRecord(user, "pausedDevices");
   return Boolean(pausedDevices && Object.hasOwn(pausedDevices, pausedKey(deviceId)));
@@ -1180,8 +1191,25 @@ class SyncObjectStore {
       || (start > 0 && versions[start - 1]?.versionId !== after)) {
       return { kind: "invalid" };
     }
+    const page = versions.slice(start, start + limit);
+    const times = ownRecord(ownRecord(user, "versionTimes") || {}, objectId) || [];
+    const pausedDevices = ownRecord(user, "pausedDevices") || {};
     return { kind: "ok", snapshot, total: cached.total,
-      versions: versions.slice(start, start + limit).map(publicRecord) };
+      versions: page.map(publicRecord),
+      versionRetention: versionRetentionFor(page, times, pausedDevices, this.retentionMs, start) };
+  }
+
+  historyWithRetention(username, objectId) {
+    const user = ownRecord(this.readSnapshot().users, username) || { versions: {} };
+    const versions = ownRecord(user, "versions") || {};
+    const history = ownRecord(versions, objectId) || [];
+    const times = ownRecord(ownRecord(user, "versionTimes"), objectId) || [];
+    const pausedDevices = ownRecord(user, "pausedDevices") || {};
+    // Keep advisory retention outside the strictly attested version records.
+    return {
+      versions: history.map(publicRecord),
+      versionRetention: versionRetentionFor(history, times, pausedDevices, this.retentionMs),
+    };
   }
 }
 
@@ -1478,13 +1506,15 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     }
     const isPaginated = req.query?.limit !== undefined || req.query?.cursor !== undefined;
     if (!isPaginated) {
-      let versions;
-      try { versions = store.history(req.user.username, req.params.objectId); }
+      let history;
+      try { history = store.historyWithRetention(req.user.username, req.params.objectId); }
       catch { return errorResponse(res, 503, "Sync history unavailable"); }
-      if (!versions.length) return errorResponse(res, 404, "Sync object not found");
+      if (!history.versions.length) return errorResponse(res, 404, "Sync object not found");
       let totalBytes = 1024;
-      for (const entry of versions) {
+      for (let index = 0; index < history.versions.length; index += 1) {
+        const entry = history.versions[index];
         totalBytes += Buffer.byteLength(JSON.stringify(entry), "utf8") + 1;
+        totalBytes += Buffer.byteLength(JSON.stringify(history.versionRetention[index]), "utf8") + 1;
         if (totalBytes > HISTORY_MAX_RESPONSE_BYTES) {
           return errorResponse(res, 413, "Sync history exceeds response limit; pagination required", {
             code: "SYNC_HISTORY_TOO_LARGE",
@@ -1492,7 +1522,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
         }
       }
       lease?.assertActive();
-      return res.json({ protocolVersion: PROTOCOL_VERSION, versions });
+      return res.json({ protocolVersion: PROTOCOL_VERSION, ...history });
     }
     let start = 0;
     let expectedSnapshot = null;
@@ -1514,11 +1544,16 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     if (pageResult.kind === "changed") return errorResponse(res, 409, "Sync history changed during pagination");
     if (pageResult.kind !== "ok") return errorResponse(res, 400, "Invalid sync history cursor");
     const page = pageResult.versions;
+    const versionRetention = pageResult.versionRetention;
     const boundedPage = [];
+    const boundedRetention = [];
     let pageBytes = 1024;
-    for (const entry of page) {
+    for (let index = 0; index < page.length; index += 1) {
+      const entry = page[index];
+      const retention = versionRetention[index];
       const entryBytes = Buffer.byteLength(JSON.stringify(entry), "utf8") + 1;
-      if (pageBytes + entryBytes > HISTORY_MAX_RESPONSE_BYTES) {
+      const retentionBytes = Buffer.byteLength(JSON.stringify(retention), "utf8") + 1;
+      if (pageBytes + entryBytes + retentionBytes > HISTORY_MAX_RESPONSE_BYTES) {
         if (!boundedPage.length) {
           return errorResponse(res, 413, "Sync history entry exceeds response limit", {
             code: "SYNC_HISTORY_TOO_LARGE",
@@ -1527,13 +1562,15 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
         break;
       }
       boundedPage.push(entry);
-      pageBytes += entryBytes;
+      boundedRetention.push(retention);
+      pageBytes += entryBytes + retentionBytes;
     }
     const nextIndex = start + boundedPage.length;
     const nextCursor = nextIndex < pageResult.total
       ? historyCursor(boundedPage[boundedPage.length - 1].versionId, nextIndex - 1, pageResult.snapshot) : null;
     lease?.assertActive();
-    return res.json({ protocolVersion: PROTOCOL_VERSION, versions: boundedPage, nextCursor });
+    return res.json({ protocolVersion: PROTOCOL_VERSION, versions: boundedPage,
+      versionRetention: boundedRetention, nextCursor });
   }));
   app.post("/sync/v1/objects", sizeGuard, authenticate, requirePermission("upload"),
     fenceLegacySync("write", (req, res, lease) => write(req, res, undefined, lease)));
