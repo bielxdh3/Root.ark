@@ -51,6 +51,12 @@ const CASES = Object.freeze({
       unknown: "UNKNOWN",
     }),
   },
+  ISSUE63_REPLACEMENT: {
+    file: "test/issue-63-real-edge-replacement-consent.test.js",
+    title: "real Edge: selected 128-revision UI batches consume replacement consent and cancel later-window search atomically",
+    stages: Object.freeze({ EDGE_STARTUP: "EDGE_STARTUP", BUSY_ESCAPE: "BUSY_ESCAPE",
+      ESCAPE_REOPEN: "ESCAPE_REOPEN", CANCEL_FLOW: "CANCEL_FLOW" }),
+  },
 });
 const REPLACEMENT_CANCEL_CODES = Object.freeze({
   CANCEL_UI_NINTH_GET_NOT_PAUSED_AFTER_FIRST_WINDOW: "PAUSE_MISSING",
@@ -66,6 +72,11 @@ const REPLACEMENT_CANCEL_CODES = Object.freeze({
 const SAFE_CODES = new Set(["ASSERTION", "RUNTIME", "PERMISSION", "DEPENDENCY"]);
 const LINE = /^# ROOTARK_EDGE_V1 case=([A-Z0-9_]{1,32}) stage=([A-Z_]{1,40}) code=([A-Z_]{1,32})$/;
 const hash = (value) => createHash("sha256").update(value).digest("hex").slice(0, 24);
+// The offline browser fixture predates ROOTARK_EDGE_V1 and reports a phase
+// only. Preserve that bounded hint without guessing an exception category.
+const OFFLINE_STAGE = /^# EDGE_OFFLINE_STAGE_V1 (fixture|lab-setup|server-listen|edge-launch|cdp-port|cdp-target|cdp-websocket|cdp-navigate|ui-outcome|cleanup)$/;
+const OFFLINE_TITLE_HASH = hash("real Edge opt-in UI refuses missing external pins and recovers signed local chunks without HTTP GET");
+const OFFLINE_FILE_HASH = hash("test/issue-65-browser-offline-persisted-restore.test.js");
 
 function classify(error) {
   if (error?.code === "ERR_ASSERTION") return "ASSERTION";
@@ -99,6 +110,11 @@ function reportReplacementFailure(t, result) {
 
 function parseEdgeFailureDiagnostic(line, pending) {
   if (!pending || typeof line !== "string" || line.length > 150) return null;
+  const offline = OFFLINE_STAGE.exec(line);
+  if (offline) {
+    if (pending.nameHash !== OFFLINE_TITLE_HASH || pending.pathHash !== OFFLINE_FILE_HASH) return null;
+    return { stage: offline[1].replaceAll("-", "_").toUpperCase(), code: "UNKNOWN" };
+  }
   const match = LINE.exec(line);
   if (!match) return null;
   const [, caseId, stage, code] = match;
@@ -108,7 +124,7 @@ function parseEdgeFailureDiagnostic(line, pending) {
     : SAFE_CODES.has(code);
   if (!profile || !Object.values(profile.stages).includes(stage) || !allowedCode
     || pending.nameHash !== hash(profile.title) || pending.pathHash !== hash(profile.file)) return null;
-  return { stage, code };
+  return { caseId, stage, code };
 }
 
 module.exports = { reportEdgeFailure, reportReplacementFailure, parseEdgeFailureDiagnostic };
