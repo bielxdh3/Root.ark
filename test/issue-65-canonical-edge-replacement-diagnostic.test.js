@@ -20,7 +20,7 @@ const diagnostic = (stage, code) => "# ROOTARK_EDGE_V1 case=REPLACEMENT_CONSENT 
 test("replacement cancellation diagnostics require the exact fixture identity and a fixed reason", () => {
   const valid = diagnostic("VISIBLE_CANCEL", "VERIFY_INCREMENT");
   assert.deepEqual(parseEdgeFailureDiagnostic(valid, identity),
-    { stage: "VISIBLE_CANCEL", code: "VERIFY_INCREMENT" });
+    { caseId: "REPLACEMENT_CONSENT", stage: "VISIBLE_CANCEL", code: "VERIFY_INCREMENT" });
   for (const bad of [
     { ...identity, nameHash: hash(title + " ") },
     { ...identity, pathHash: hash("test/foreign.test.js") },
