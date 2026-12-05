@@ -1143,10 +1143,17 @@ test("separate Node processes cannot oversubscribe the shared system quota", asy
   setup.initialize();
   setup.close();
   const modulePath = path.resolve(__dirname, "../services/chunkUploadQuota.js");
+  const dummyPath = "C:/ci/fixtures/quota-root";
   const childSource = `
-    const { createChunkUploadQuota } = require(${JSON.stringify(modulePath)});
-    const quota = createChunkUploadQuota({ rootDir: process.argv[1], perAccountBytes: 10, systemBytes: 10, perAccountEntries: 5000, systemEntries: 10000 });
+    let quota;
     try {
+      const { createChunkUploadQuota } = require(${JSON.stringify(modulePath)});
+      if (process.argv[3] === 'early-error') {
+        const error = Object.assign(new Error(process.argv[4]), { code: 'EIO' });
+        process.stderr.write(error.stack);
+        throw error;
+      }
+      quota = createChunkUploadQuota({ rootDir: process.argv[1], perAccountBytes: 10, systemBytes: 10, perAccountEntries: 5000, systemEntries: 10000 });
       quota.initialize();
       if (process.argv[3] === 'unexpected') {
         const error = new Error(process.argv[1]);
@@ -1162,22 +1169,41 @@ test("separate Node processes cannot oversubscribe the shared system quota", asy
       const safeCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'UNKNOWN_ERROR';
       process.stdout.write(quotaExceeded ? 'rejected' : 'error:' + safeCode);
       if (!quotaExceeded) process.exitCode = 1;
-    } finally { quota.close(); }
+    } finally { if (quota) quota.close(); }
   `;
+  const safeErrorCode = (error) => {
+    let code;
+    try { code = error && error.code; } catch {}
+    return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : "UNKNOWN_ERROR";
+  };
+  const safeChildOutput = (output) => {
+    if (output === "accepted" || output === "rejected") return output;
+    const match = /^error:([A-Z][A-Z0-9_]{0,63})$/.exec(output);
+    return match ? `error:${match[1]}` : output ? "unrecognized stdout" : "no stdout";
+  };
   const runChild = (id, mode) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["-e", childSource, directory, id, mode || ""], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(process.execPath, ["-e", childSource, directory, id, mode || "", dummyPath], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.once("error", reject);
+    child.once("error", (error) => reject(new Error(`Quota child failed to start: ${safeErrorCode(error)}`)));
     // exit can fire before stdout has drained on a busy Windows runner.
     // close confirms the child and its stdio pipes have all finished.
-    child.once("close", (code) => code === 0 ? resolve(stdout) : reject(new Error(`Quota child failed (${code}): ${[stderr, stdout].filter(Boolean).join("\n")}`)));
+    child.once("close", (code) => {
+      if (code === 0 && (stdout === "accepted" || stdout === "rejected")) return resolve(stdout);
+      reject(new Error(`Quota child failed (${code}): ${safeChildOutput(stdout)}; stderr ${stderr ? "present" : "empty"}`));
+    });
   });
   try {
     const results = await Promise.all(["child-one", "child-two"].map((id) => runChild(id)));
     assert.deepEqual(results.sort(), ["accepted", "rejected"]);
+    await assert.rejects(runChild("child-error", "early-error"), (error) => {
+      assert.equal(error.message.includes(dummyPath), false, "child diagnostic omits the dummy fixture path");
+      assert.ok(error.message.includes("error:EIO"), "child diagnostic preserves the safe error code");
+      assert.ok(error.message.includes("stderr present"), "child diagnostic records stderr without forwarding it");
+      return true;
+    });
     await assert.rejects(runChild("child-error", "unexpected"), (error) => {
       assert.match(error.message.replaceAll(directory, "<fixture-path>"), /Quota child failed \(1\): error:EIO/);
       assert.equal(error.message.includes(directory), false);
