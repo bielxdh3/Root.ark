@@ -26,6 +26,12 @@ const CASES = Object.freeze({
       OWNER_CHECKPOINT: "OWNER_CHECKPOINT", NORMAL_SESSION: "NORMAL_SESSION",
       CROSS_TAB_REVOKE: "CROSS_TAB_REVOKE", APPROVAL_REVOKE: "APPROVAL_REVOKE" }),
   },
+  ISSUE63_REPLACEMENT: {
+    file: "test/issue-63-real-edge-replacement-consent.test.js",
+    title: "real Edge: selected 128-revision UI batches consume replacement consent and cancel later-window search atomically",
+    stages: Object.freeze({ EDGE_STARTUP: "EDGE_STARTUP", BUSY_ESCAPE: "BUSY_ESCAPE",
+      ESCAPE_REOPEN: "ESCAPE_REOPEN", CANCEL_FLOW: "CANCEL_FLOW" }),
+  },
 });
 const SAFE_CODES = new Set(["ASSERTION", "RUNTIME", "PERMISSION", "DEPENDENCY"]);
 const LINE = /^# ROOTARK_EDGE_V1 case=([A-Z0-9_]{1,32}) stage=([A-Z_]{1,40}) code=([A-Z_]{1,32})$/;
