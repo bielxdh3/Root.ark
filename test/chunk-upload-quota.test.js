@@ -1165,7 +1165,7 @@ test("separate Node processes cannot oversubscribe the shared system quota", asy
       child.once("error", reject);
       // exit can fire before stdout has drained on a busy Windows runner.
       // close confirms the child and its stdio pipes have all finished.
-      child.once("close", (code) => code === 0 ? resolve(stdout) : reject(new Error(`Quota child failed (${code}): ${stderr}`)));
+      child.once("close", (code) => code === 0 ? resolve(stdout) : reject(new Error(`Quota child failed (${code}): ${[stderr, stdout].filter(Boolean).join("\n")}`)));
     })));
     assert.deepEqual(results.sort(), ["accepted", "rejected"]);
   } finally {
