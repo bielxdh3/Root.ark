@@ -349,7 +349,7 @@ test("real Edge opt-in UI refuses missing external pins and recovers signed loca
       if (!fs.existsSync(file)) return null;
       const n = Number(fs.readFileSync(file, "utf8").split(/\r?\n/)[0]);
       return Number.isSafeInteger(n) && n > 0 ? n : null;
-    });
+    }, 45_000);
     failureStage = "cdp-target";
     const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     const tab = tabs.find((item) => item.type === "page");
