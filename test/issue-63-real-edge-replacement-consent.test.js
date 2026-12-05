@@ -553,8 +553,7 @@ test("real Edge: selected 128-revision UI batches consume replacement consent an
       "GET #9 must verify its object/revision and increment verifiedGets before cancellation completes");
     assert.equal(sensitiveRequests, 0);
   } catch (error) {
-    if (error?.code === "ERR_ASSERTION")
-      reportEdgeFailure(t, "ISSUE63_REPLACEMENT", diagnosticStage, error);
+    reportEdgeFailure(t, "ISSUE63_REPLACEMENT", diagnosticStage, error);
     throw error;
   } finally {
     socket?.close();
