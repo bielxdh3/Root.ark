@@ -24,10 +24,13 @@ test("issue 66 native addon: implements all 13 REQUIRED_OPERATIONS and rejects J
   const scratch = createPrivateAuthorityFixture("rootark-native-addon-");
   const rootDir = path.join(scratch, "vault");
   await fsp.mkdir(rootDir, { recursive: true });
-  t.after(() => fsp.rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
   const session = openCompiledNativeRootSession(rootDir);
-  t.after(() => { try { session.close(); } catch { /* already closed */ } });
+  t.after(async () => {
+    try { session.close(); } finally {
+      await fsp.rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 
   assert.equal(isVerifiedNativeRootSession(session), true);
   const forged = Object.fromEntries(ROOT_SESSION_CONTRACT.requiredOperations.map((k) => [k, () => true]));
@@ -55,6 +58,8 @@ test("issue 66 native addon: implements all 13 REQUIRED_OPERATIONS and rejects J
   if (process.platform !== "win32") {
     await fsp.rename(path.join(rootDir, "docs/sub/a.txt"), path.join(rootDir, "docs/sub/a.opened.txt"));
     await fsp.writeFile(path.join(rootDir, "docs/sub/a.txt"), Buffer.from("replacement"));
+  } else {
+    await assert.rejects(fsp.rename(path.join(rootDir, "docs/sub/a.txt"), path.join(rootDir, "docs/sub/a.opened.txt")));
   }
   assert.deepEqual(session.readOpenedFile(opened.file), payload);
   assert.deepEqual(session.enumerateDirectory("docs/sub").sort(), process.platform === "win32"
@@ -130,10 +135,12 @@ test("issue 66 native addon: a missing file cannot be reported as durably synced
   const scratch = createPrivateAuthorityFixture("rootark-native-sync-missing-");
   const rootDir = path.join(scratch, "vault");
   await fsp.mkdir(rootDir, { recursive: true });
-  t.after(() => fsp.rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-
   const session = openCompiledNativeRootSession(rootDir);
-  t.after(() => { try { session.close(); } catch { /* already closed */ } });
+  t.after(async () => {
+    try { session.close(); } finally {
+      await fsp.rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
   assert.throws(() => session.openContainedFile("missing.txt"), {
     code: "root_session_native_unavailable",
   });
@@ -143,6 +150,33 @@ test("issue 66 native addon: a missing file cannot be reported as durably synced
   assert.throws(() => session.syncOpenedFile("missing.txt"), {
     code: "root_session_unverified_authority",
   });
+});
+
+test("issue 66 native addon: read-only files stay readable and sync fails closed without write access", async (t) => {
+  const scratch = createPrivateAuthorityFixture("rootark-native-readonly-");
+  const rootDir = path.join(scratch, "vault");
+  const filePath = path.join(rootDir, "read-only.txt");
+  await fsp.mkdir(rootDir, { recursive: true });
+  await fsp.writeFile(filePath, Buffer.from("read-only payload"));
+  await fsp.chmod(filePath, 0o444);
+
+  const session = openCompiledNativeRootSession(rootDir);
+  t.after(async () => {
+    try { session.close(); } finally {
+      await fsp.chmod(filePath, 0o644).catch(() => {});
+      await fsp.rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  const opened = session.openContainedFile("read-only.txt");
+  assert.deepEqual(session.readOpenedFile(opened.file), Buffer.from("read-only payload"));
+  if (process.platform === "win32") {
+    assert.throws(() => session.syncOpenedFile(opened.file), {
+      code: "root_session_durability_indeterminate",
+    });
+  } else {
+    assert.equal(session.syncOpenedFile(opened.file), true);
+  }
 });
 
 test("issue 66 native addon: rejects displaced root namespace on POSIX and validates durability barriers", async (t) => {
