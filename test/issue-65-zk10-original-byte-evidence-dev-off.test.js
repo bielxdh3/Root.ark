@@ -491,7 +491,12 @@ test("signed raw-byte digest mismatch and replay after failed assembly stay clos
 
 test("mutable Proxies, spoofed lengths and shared bytes cannot manufacture signed original evidence", () => {
   const f = fixture();
+  let getPrototypeOfCalls = 0;
   const proxyIntent = new Proxy(f.intent(), {
+    getPrototypeOf() {
+      getPrototypeOfCalls += 1;
+      throw new Error("untrusted getPrototypeOf trap");
+    },
     getOwnPropertyDescriptor(target, name) {
       return Object.getOwnPropertyDescriptor(target, name);
     },
@@ -499,6 +504,7 @@ test("mutable Proxies, spoofed lengths and shared bytes cannot manufacture signe
   assert.throws(() => f.open().beginBeforeBody({
     ownerEvidence: proxyIntent, expected: f.expected,
   }), bad);
+  assert.equal(getPrototypeOfCalls, 0, "proxy rejection must not invoke its getPrototypeOf trap");
   assert.throws(() => f.open().beginBeforeBody({
     ownerEvidence: f.intent(), expected: new Proxy(f.expected, {}),
   }), bad);

@@ -122,10 +122,9 @@ function deny() {
   throw error;
 }
 function exact(value, fields) {
-  const candidatePrototype = value !== null && typeof value === "object"
-    ? GET_PROTOTYPE(value) : null;
-  if (value === null || typeof value !== "object" || IS_ARRAY(value)
-    || isProxy(value) || (candidatePrototype !== BASE_OBJECT_PROTOTYPE
+  if (value === null || typeof value !== "object" || isProxy(value)) deny();
+  const candidatePrototype = GET_PROTOTYPE(value);
+  if (IS_ARRAY(value) || (candidatePrototype !== BASE_OBJECT_PROTOTYPE
       && candidatePrototype !== null)
     || OWN_KEYS(value).length !== fields.length) deny();
   const copy = CREATE_NULL_PROTO(null);
