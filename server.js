@@ -15,7 +15,9 @@ if (UPLOAD_CHUNK_RATE_LIMIT_STORE !== "memory" && UPLOAD_CHUNK_RATE_LIMIT_STORE 
   throw new Error("Invalid UPLOAD_CHUNK_RATE_LIMIT_STORE: expected memory or sqlite");
 }
 
-if (String(process.env.ROOTARK_RESTORE_INSTANCE_COUNT || "1").trim() !== "1") {
+const ROOTARK_RESTORE_INSTANCE_COUNT = process.env.ROOTARK_RESTORE_INSTANCE_COUNT === undefined
+  ? "1" : String(process.env.ROOTARK_RESTORE_INSTANCE_COUNT).trim();
+if (ROOTARK_RESTORE_INSTANCE_COUNT !== "1") {
   throw new Error("Multiple server instances are unsupported while authentication state is process-local.");
 }
 const express = require("express");
