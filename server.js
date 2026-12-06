@@ -1229,8 +1229,10 @@ function loadPublicLinks() {
 }
 
 function loadPublicLinkByToken(token) {
-  if (!/^[a-f0-9]{48}$/i.test(token || "")) return null;
+  const storedCapabilityToken = /^C[a-f0-9]{64}$/.test(token || "");
+  if (!/^[a-f0-9]{48}$/i.test(token || "") && !storedCapabilityToken) return null;
   if (!shouldUseDatabase()) {
+    if (storedCapabilityToken) return null;
     const links = loadPublicLinks();
     return Object.hasOwn(links, token) ? links[token] : null;
   }
@@ -2808,7 +2810,8 @@ function activeCapabilitySession(req, alias) {
     ? (indexed ? [[indexed.token, indexed.link, indexed.session]] : [])
     : Object.entries(loadPublicLinks()).map(([token, link]) => [token, link, link?.capabilitySessions?.[alias]]);
   for (const [token, link, session] of candidates) {
-    if (!/^C[a-f0-9]{47}$/.test(token) || link?.shareKind !== "capability-v1") continue;
+    if ((!/^C[a-f0-9]{47}$/.test(token) && !/^C[a-f0-9]{64}$/.test(token))
+      || link?.shareKind !== "capability-v1") continue;
     if (!session || !/^[a-f0-9]{64}$/.test(session.hash || "")) continue;
     const validUntil = new Date(session.expiresAt).getTime();
     const linkExpiry = new Date(link.expiresAt).getTime();

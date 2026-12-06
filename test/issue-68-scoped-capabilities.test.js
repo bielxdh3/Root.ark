@@ -8,6 +8,7 @@ const { spawn } = require("node:child_process");
 const test = require("node:test");
 const vm = require("node:vm");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
+const { capabilityStorageKey } = require("../db/capabilityTokenStorage");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -811,7 +812,7 @@ for (const mode of ["json", "sqlite"]) {
       const Database = require("better-sqlite3");
       const db = new Database(path.join(dataDir, "rootark.sqlite"), { readonly: true });
       try {
-        const row = db.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(token);
+        const row = db.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(capabilityStorageKey(token));
         downloads = JSON.parse(row.metadata_json).downloads;
       } finally { db.close(); }
     } else {
@@ -913,8 +914,8 @@ test("SQLite exchange cannot revoke a new share or lose a parallel alias after i
   const Database = require("better-sqlite3");
   const db = new Database(path.join(dataDir, "rootark.sqlite"), { readonly: true });
   try {
-    const firstRow = db.prepare("SELECT metadata_json, revoked_at FROM public_links WHERE token = ?").get(token);
-    const otherRow = db.prepare("SELECT revoked_at FROM public_links WHERE token = ?").get(otherToken);
+    const firstRow = db.prepare("SELECT metadata_json, revoked_at FROM public_links WHERE token = ?").get(capabilityStorageKey(token));
+    const otherRow = db.prepare("SELECT revoked_at FROM public_links WHERE token = ?").get(capabilityStorageKey(otherToken));
     assert.equal(otherRow?.revoked_at, null,
       "an exchange of A may never revoke a concurrently created unrelated B");
     const sessions = JSON.parse(firstRow.metadata_json).capabilitySessions;
@@ -1104,7 +1105,7 @@ for (const mode of ["json", "sqlite"]) {
         const Database = require("better-sqlite3");
         const database = new Database(path.join(dataDir, "rootark.sqlite"), { readonly: true });
         try {
-          const row = database.prepare("SELECT revoked_at FROM public_links WHERE token = ?").get(capability.token);
+          const row = database.prepare("SELECT revoked_at FROM public_links WHERE token = ?").get(capabilityStorageKey(capability.token));
           assert.ok(row?.revoked_at, "revoked tombstone persists in SQLite");
         } finally { database.close(); }
       } else {
@@ -1156,11 +1157,12 @@ for (const mode of ["json", "sqlite"]) {
         const Database = require("better-sqlite3");
         const db = new Database(path.join(dataDir, "rootark.sqlite"));
         try {
-          const row = db.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(token);
+          const row = db.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(capabilityStorageKey(token));
           const metadata = JSON.parse(row.metadata_json);
           delete metadata.shareKind;
           delete metadata.resourceBinding;
-          db.prepare("UPDATE public_links SET metadata_json = ? WHERE token = ?").run(JSON.stringify(metadata), token);
+          db.prepare("UPDATE public_links SET metadata_json = ? WHERE token = ?")
+            .run(JSON.stringify(metadata), capabilityStorageKey(token));
         } finally { db.close(); }
       } else {
         const linksFile = path.join(dataDir, "public-links.json");
@@ -1248,11 +1250,12 @@ for (const mode of ["json", "sqlite"]) {
         const Database = require("better-sqlite3");
         const db = new Database(path.join(dataDir, "rootark.sqlite"));
         try {
-          const row = db.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(token);
+          const row = db.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(capabilityStorageKey(token));
           const metadata = JSON.parse(row.metadata_json);
           assert.ok(metadata.capabilitySessions?.[handle]);
           metadata.capabilitySessions[handle].expiresAt = expired;
-          db.prepare("UPDATE public_links SET metadata_json = ? WHERE token = ?").run(JSON.stringify(metadata), token);
+          db.prepare("UPDATE public_links SET metadata_json = ? WHERE token = ?")
+            .run(JSON.stringify(metadata), capabilityStorageKey(token));
         } finally { db.close(); }
       } else {
         const file = path.join(dataDir, "public-links.json");
@@ -1293,8 +1296,8 @@ test("issue 68 P2 Windows: mixed-case deletion revokes the physical file capabil
        max_views, views, password_hash, metadata_json, permissions_json, revoked_at)
       SELECT ?, folder_id, ?, created_by, created_at, expires_at,
              max_views, views, password_hash, metadata_json, permissions_json, revoked_at
-        FROM public_links WHERE token = ?`);
-    assert.equal(insert.run(aliasToken, "documento.txt", token).changes, 1);
+       FROM public_links WHERE token = ?`);
+    assert.equal(insert.run(capabilityStorageKey(aliasToken), "documento.txt", capabilityStorageKey(token)).changes, 1);
   } finally { legacyDb.close(); }
   const exchange = () => request(port, "/share/c/exchange", {
     method: "POST", headers: { origin, "content-type": "application/json" },
@@ -1305,7 +1308,8 @@ test("issue 68 P2 Windows: mixed-case deletion revokes the physical file capabil
     const db = new (require("better-sqlite3"))(path.join(dataDir, "rootark.sqlite"),
       { readonly: true, fileMustExist: true });
     try {
-      return db.prepare("SELECT file_name, revoked_at FROM public_links WHERE token = ?").get(whichToken);
+      return db.prepare("SELECT file_name, revoked_at FROM public_links WHERE token = ?")
+        .get(capabilityStorageKey(whichToken));
     } finally { db.close(); }
   };
   assert.equal(sqlRow()?.file_name, actualName,
