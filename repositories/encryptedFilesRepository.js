@@ -1,5 +1,5 @@
+const { getDb } = require("../db");
 const {
-  getDb,
   loadKeyedObjectFromTable,
   runWrite,
   saveKeyedObjectToTable,
