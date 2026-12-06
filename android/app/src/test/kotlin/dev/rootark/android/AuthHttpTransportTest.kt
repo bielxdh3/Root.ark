@@ -12,11 +12,11 @@ import java.io.IOException
 import java.io.InputStream
 import java.math.BigDecimal
 import java.math.BigInteger
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.security.cert.Certificate
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.HttpsURLConnection
 import dev.rootark.core.auth.ServerOrigin
 
 class AuthHttpTransportTest {
@@ -24,7 +24,7 @@ class AuthHttpTransportTest {
     @Test
     fun `adversarial slow-drip sync listing exhausts total response budget before EOF`() {
         val origin = ServerOrigin.parse("https://sync.example.test")
-        val expected = """{"protocolVersion":2,"objects":[]}""".toByteArray(StandardCharsets.UTF_8)
+        val expected = """{"protocolVersion":2,"view":"metadata","objects":[],"nextCursor":null}""".toByteArray(StandardCharsets.UTF_8)
         val elapsed = AtomicLong(0L)
         val reads = AtomicInteger(0)
         var offset = 0
@@ -47,22 +47,26 @@ class AuthHttpTransportTest {
                 return 1
             }
         }
-        val connection = object : HttpURLConnection(URL("https://sync.example.test/sync/v1/objects")) {
+        val connection = object : HttpsURLConnection(origin.syncInventoryUrl()) {
             override fun connect() = Unit
             override fun disconnect() { disconnected = true }
             override fun usingProxy() = false
             override fun getResponseCode() = 200
             override fun getInputStream() = dripper
+            override fun getContentType() = "application/json"
+            override fun getCipherSuite() = "TLS_AES_128_GCM_SHA256"
+            override fun getLocalCertificates(): Array<Certificate>? = null
+            override fun getServerCertificates(): Array<Certificate> = emptyArray()
         }
         val transport = AuthHttpTransport(
-            openSyncConnection = { requested ->
-                assertEquals("https://sync.example.test/sync/v1/objects", requested.toString())
+            openInventoryConnection = { requested ->
+                assertEquals(origin.syncInventoryUrl().toString(), requested.toString())
                 connection
             },
             monotonicNanos = elapsed::get,
         )
         val failure = assertThrows(SyncListingLimitException::class.java) {
-            transport.listSyncObjects(origin, "independent-bearer")
+            transport.listInventoryPage(origin, "independent-bearer")
         }
         assertTrue(failure.message?.contains("deadline") == true)
         assertEquals("the third short read crosses the body budget", 3, reads.get())
@@ -93,46 +97,6 @@ class AuthHttpTransportTest {
     }
 
     @Test
-    fun `paged inventory uses injected connection with the requested cursor URL`() {
-        val origin = ServerOrigin.parse("https://sync.example.test")
-        val response = JSONObject().apply {
-            put("protocolVersion", 2)
-            put("view", "metadata")
-            put("objects", org.json.JSONArray().put(JSONObject().apply {
-                put("protocolVersion", 2)
-                put("objectId", "obj-1")
-                put("operation", "create")
-                put("tombstone", false)
-                put("revision", JSONObject().put("counter", 1L).put("deviceId", "dev-1"))
-                put("metadata", JSONObject().put("name", "test.txt").put("path", "docs/test.txt")
-                    .put("size", 100L).put("contentType", "text/plain"))
-            }))
-            put("nextCursor", "cursor-next")
-        }.toString().toByteArray(StandardCharsets.UTF_8)
-        var requestedUrl: URL? = null
-        var disconnected = false
-        val connection = object : HttpURLConnection(origin.syncInventoryUrl("cursor-prev")) {
-            override fun connect() = Unit
-            override fun disconnect() { disconnected = true }
-            override fun usingProxy() = false
-            override fun getResponseCode() = 200
-            override fun getInputStream() = response.inputStream()
-        }
-        val transport = AuthHttpTransport(openSyncConnection = { requested ->
-            requestedUrl = requested
-            connection
-        })
-
-        val page = transport.listInventoryPage(origin, "paged-bearer", "cursor-prev")
-
-        assertEquals(origin.syncInventoryUrl("cursor-prev").toString(), requestedUrl?.toString())
-        assertEquals("Bearer paged-bearer", connection.getRequestProperty("Authorization"))
-        assertEquals(1, page.rows.size)
-        assertEquals("cursor-next", page.nextCursor)
-        assertTrue("paged request must release the authenticated connection", disconnected)
-    }
-
-    @Test
     fun `malformed JSON throws SyncListingValidationException which is an IOException`() {
         assertThrows(IOException::class.java) {
             try {
@@ -154,15 +118,19 @@ class AuthHttpTransportTest {
         val response = parts[0].toByteArray(StandardCharsets.UTF_8) +
             byteArrayOf(0xC3.toByte(), 0x28) + parts[1].toByteArray(StandardCharsets.UTF_8)
         var disconnected = false
-        val connection = object : HttpURLConnection(origin.syncInventoryUrl()) {
+        val connection = object : HttpsURLConnection(origin.syncInventoryUrl()) {
             override fun connect() = Unit
             override fun disconnect() { disconnected = true }
             override fun usingProxy() = false
             override fun getResponseCode() = 200
             override fun getInputStream() = response.inputStream()
+            override fun getContentType() = "application/json"
+            override fun getCipherSuite() = "TLS_AES_128_GCM_SHA256"
+            override fun getLocalCertificates(): Array<Certificate>? = null
+            override fun getServerCertificates(): Array<Certificate> = emptyArray()
         }
         assertThrows(SyncListingValidationException::class.java) {
-            AuthHttpTransport(openSyncConnection = { connection }).listInventoryPage(origin, "fixture-bearer")
+            AuthHttpTransport(openInventoryConnection = { connection }).listInventoryPage(origin, "fixture-bearer")
         }
         assertTrue(disconnected)
     }

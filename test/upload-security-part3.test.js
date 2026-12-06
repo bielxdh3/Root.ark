@@ -2116,4 +2116,3 @@ test("restart reconciles a replacement after restoring the original target", { t
     finally { rows.close(); }
   } finally { if (finalChild.exitCode === null) { finalChild.kill(); await waitForExit(finalChild); } }
 });
-

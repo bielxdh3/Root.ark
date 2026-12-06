@@ -11,33 +11,44 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.math.BigDecimal
 import java.math.BigInteger
-import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLConnection
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
-import org.json.JSONException
+import javax.net.ssl.HttpsURLConnection
 import org.json.JSONObject
 
-open class SyncListingException(message: String, cause: Throwable? = null) : IOException(message, cause)
-class SyncListingLimitException(message: String) : SyncListingException(message)
-class SyncListingValidationException(message: String, cause: Throwable? = null) : SyncListingException(message, cause)
+/** Listing-only failures do not alter the HTTP or core API contract. */
+internal open class SyncListingException(message: String, cause: Throwable? = null) : IOException(message, cause)
+internal class SyncListingLimitException(message: String, cause: Throwable? = null) : SyncListingException(message, cause)
+internal class SyncListingValidationException(message: String, cause: Throwable? = null) : SyncListingException(message, cause)
 
 /** HTTP adapter for canonical login/TOTP and the bounded, read-only sync listing. */
 internal class AuthHttpTransport(
-    private val openSyncConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+    private val clockNanos: () -> Long = System::nanoTime,
+    private val openAuthConnection: (URL) -> URLConnection = { it.openConnection() },
     private val monotonicNanos: () -> Long = System::nanoTime,
+    private val openInventoryConnection: (URL) -> URLConnection = { it.openConnection() },
 ) {
     companion object {
-        // Socket readTimeout applies to EACH read. This cumulative budget
-        // covers BODY reads only, starting after responseCode and inputStream
-        // acquisition. It does not impose a total header/connect deadline.
-        private const val MAX_SYNC_LIST_BODY_DURATION_NANOS = 10_000_000_000L
+        const val INVENTORY_READ_DEADLINE_NANOS = 30_000_000_000L
+        const val AUTH_READ_DEADLINE_NANOS = 30_000_000_000L
+        private const val AUTH_MAX_RESPONSE_BYTES = 16 * 1024
+        // readTimeout applies to each socket read. Bound cumulative inventory
+        // BODY reads independently; connection and headers have separate timeouts.
+        private const val MAX_INVENTORY_BODY_NANOS = 10_000_000_000L
+        private val INVENTORY_ENVELOPE_FIELDS = setOf("protocolVersion", "view", "objects", "nextCursor")
         private val INVENTORY_RECORD_FIELDS = setOf(
             "protocolVersion", "operationId", "objectId", "fileId", "versionId", "operation",
             "revision", "baseRevision", "keyEpoch", "compartmentId", "deviceId", "metadata", "tombstone",
         )
+        private val INVENTORY_METADATA_FIELDS = setOf(
+            "fileId", "versionId", "path", "parentId", "name", "contentType", "size",
+            "keyEpoch", "compartmentId", "deviceId", "sourcePath",
+        )
+        private val INVENTORY_REVISION_FIELDS = setOf("counter", "deviceId")
     }
     fun login(origin: ServerOrigin, username: String, password: String): LoginOutcome {
         val (status, json) = post(origin.loginUrl(), JSONObject().put("username", username).put("password", password))
@@ -61,58 +72,17 @@ internal class AuthHttpTransport(
         return authenticated(json)
     }
 
-    /** Legacy unpaginated listing retained for existing callers and compatibility tests. */
-    fun listSyncObjects(origin: ServerOrigin, token: String): List<ReadOnlyFileRow> {
-        require(token.isNotBlank() && token.length <= 4096)
-        val connection = openSyncConnection(origin.syncListUrl())
-        try {
-            connection.requestMethod = "GET"
-            connection.instanceFollowRedirects = false
-            connection.useCaches = false
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 10_000
-            connection.setRequestProperty("Authorization", "Bearer $token")
-            connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("Cache-Control", "no-store")
-            val status = connection.responseCode
-            if (status != 200) throw RootArkApiException(status)
-            val json = connection.inputStream.use { stream ->
-                val startedNanos = monotonicNanos()
-                fun checkDeadline() {
-                    if (monotonicNanos() - startedNanos >= MAX_SYNC_LIST_BODY_DURATION_NANOS) {
-                        throw SyncListingLimitException("Sync listing read deadline exceeded")
-                    }
-                }
-                val out = ByteArrayOutputStream()
-                val buffer = ByteArray(4096)
-                var total = 0
-                while (true) {
-                    checkDeadline()
-                    val count = stream.read(buffer)
-                    checkDeadline()
-                    if (count < 0) break
-                    total += count
-                    if (total > ReadOnlyFileListPolicy.MAX_RESPONSE_BYTES) {
-                        throw SyncListingLimitException("Sync listing exceeds limit")
-                    }
-                    out.write(buffer, 0, count)
-                }
-                try {
-                    JSONObject(String(out.toByteArray(), StandardCharsets.UTF_8))
-                } catch (e: JSONException) {
-                    throw SyncListingValidationException("Malformed JSON in sync listing", e)
-                }
-            }
-            return projectList(json)
-        } finally {
-            connection.disconnect()
-        }
-    }
-
     /** The issue #66 endpoint returns metadata only; one page is retained at a time. */
-    fun listInventoryPage(origin: ServerOrigin, token: String, cursor: String? = null): InventoryPage {
+    fun listInventoryPage(
+        origin: ServerOrigin,
+        token: String,
+        cursor: String? = null,
+        usedCursors: Set<String> = emptySet(),
+    ): InventoryPage {
         require(token.isNotBlank() && token.length <= 4096)
-        val connection = openSyncConnection(origin.syncInventoryUrl(cursor))
+        if (cursor != null) PagedInventoryPolicy.checkCursor(cursor, usedCursors)
+        val connection = openInventoryConnection(origin.syncInventoryUrl(cursor)) as? HttpsURLConnection
+            ?: throw IOException("TLS inventory transport unavailable")
         try {
             connection.requestMethod = "GET"
             connection.instanceFollowRedirects = false
@@ -121,28 +91,45 @@ internal class AuthHttpTransport(
             connection.readTimeout = 10_000
             connection.setRequestProperty("Authorization", "Bearer $token")
             connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Accept-Encoding", "identity")
             connection.setRequestProperty("Cache-Control", "no-store")
+            val requestStartedAt = clockNanos()
             val status = connection.responseCode
             if (status != 200) throw RootArkApiException(status)
+            val mime = connection.contentType?.substringBefore(';')?.trim()
+            if (connection.contentLengthLong > PagedInventoryPolicy.MAX_RESPONSE_BYTES) {
+                throw SyncListingLimitException("Inventory page exceeds declared size limit")
+            }
+            if (!"application/json".equals(mime, ignoreCase = true) ||
+                (connection.contentEncoding != null &&
+                    !"identity".equals(connection.contentEncoding, ignoreCase = true))) {
+                throw SyncListingValidationException("Invalid inventory response encoding")
+            }
             val json = connection.inputStream.use { stream ->
                 val startedNanos = monotonicNanos()
-                fun checkDeadline() {
-                    if (monotonicNanos() - startedNanos >= MAX_SYNC_LIST_BODY_DURATION_NANOS) {
-                        throw SyncListingLimitException("Sync listing read deadline exceeded")
+                fun checkBodyDeadline() {
+                    if (monotonicNanos() - startedNanos >= MAX_INVENTORY_BODY_NANOS) {
+                        throw SyncListingLimitException("Inventory body read deadline exceeded")
                     }
                 }
                 val out = ByteArrayOutputStream()
                 val buffer = ByteArray(4096)
                 var total = 0
                 while (true) {
-                    checkDeadline()
+                    if (clockNanos() - requestStartedAt >= INVENTORY_READ_DEADLINE_NANOS) {
+                        throw SyncListingException("Inventory response exceeded read deadline")
+                    }
+                    checkBodyDeadline()
                     val count = stream.read(buffer)
-                    checkDeadline()
+                    if (clockNanos() - requestStartedAt >= INVENTORY_READ_DEADLINE_NANOS) {
+                        throw SyncListingException("Inventory response exceeded read deadline")
+                    }
+                    checkBodyDeadline()
                     if (count < 0) break
-                    total += count
-                    if (total > PagedInventoryPolicy.MAX_RESPONSE_BYTES) {
+                    if (count > PagedInventoryPolicy.MAX_RESPONSE_BYTES - total) {
                         throw SyncListingLimitException("Inventory page exceeds limit")
                     }
+                    total += count
                     out.write(buffer, 0, count)
                 }
                 val chars = try {
@@ -154,18 +141,24 @@ internal class AuthHttpTransport(
                     throw SyncListingValidationException("Malformed UTF-8 in inventory page", e)
                 }
                 try {
+                    StrictRfc8259Json.validate(chars)
                     JSONObject(chars)
-                } catch (e: JSONException) {
-                    throw SyncListingValidationException("Malformed JSON in sync listing", e)
+                } catch (e: StrictRfc8259Json.LimitExceededException) {
+                    throw SyncListingLimitException("Sync listing exceeds structural limit", e)
+                } catch (e: Exception) {
+                    throw SyncListingValidationException("Malformed JSON in inventory page", e)
                 }
             }
-            return projectInventoryPage(json)
+            return projectInventoryPage(json, if (cursor != null) usedCursors + cursor else usedCursors)
         } finally {
             connection.disconnect()
         }
     }
 
-    internal fun projectInventoryPage(response: JSONObject): InventoryPage {
+    internal fun projectInventoryPage(response: JSONObject, usedCursors: Set<String> = emptySet()): InventoryPage {
+        if (!hasOnlyFields(response, INVENTORY_ENVELOPE_FIELDS)) {
+            throw SyncListingValidationException("Unexpected inventory envelope field")
+        }
         val objects = response.optJSONArray("objects") ?: throw SyncListingValidationException("Invalid inventory page")
         if (objects.length() > PagedInventoryPolicy.MAX_ENTRIES) {
             throw SyncListingLimitException("Inventory page exceeds maximum entry limit")
@@ -180,17 +173,28 @@ internal class AuthHttpTransport(
             else -> throw SyncListingValidationException("Invalid inventory cursor")
         }
         try {
-            PagedInventoryPolicy.checkEnvelope(version, view, objects.length(), nextCursor)
+            PagedInventoryPolicy.checkEnvelope(version, view, objects.length(), nextCursor, usedCursors)
             val rows = (0 until objects.length()).map { index ->
                 val record = objects.optJSONObject(index) ?: throw SyncListingValidationException("Invalid sync listing")
-                if (record.keys().asSequence().any { it !in INVENTORY_RECORD_FIELDS }) {
-                    throw SyncListingValidationException("Unexpected field in metadata inventory record")
+                if (!hasOnlyFields(record, INVENTORY_RECORD_FIELDS)) {
+                    throw SyncListingValidationException("Unexpected inventory record field")
                 }
                 val metadata = record.optJSONObject("metadata") ?: throw SyncListingValidationException("Invalid sync listing")
+                if (!hasOnlyFields(metadata, INVENTORY_METADATA_FIELDS)) {
+                    throw SyncListingValidationException("Unexpected inventory metadata field")
+                }
                 val deleted = record.opt("tombstone") as? Boolean ?: throw SyncListingValidationException("Invalid sync listing")
                 val recordVersion = parseProtocolVersion(record.opt("protocolVersion"))
                     ?: throw SyncListingValidationException("Invalid sync listing")
                 val revision = record.optJSONObject("revision") ?: throw SyncListingValidationException("Invalid sync listing")
+                val baseRevision = record.opt("baseRevision")
+                if (!hasOnlyFields(revision, INVENTORY_REVISION_FIELDS) ||
+                    (baseRevision as? JSONObject)?.let { !hasOnlyFields(it, INVENTORY_REVISION_FIELDS) } == true) {
+                    throw SyncListingValidationException("Unexpected inventory revision field")
+                }
+                if (!hasValidOptionalInventoryRevisionValues(baseRevision)) {
+                    throw SyncListingValidationException("Invalid sync listing")
+                }
                 val counter = parseNonNegativeLong(revision.opt("counter"))
                     ?: throw SyncListingValidationException("Invalid sync listing")
                 if (requiredListingString(revision, "deviceId").length > 256) {
@@ -252,16 +256,22 @@ internal class AuthHttpTransport(
         }
     }
 
+    private fun hasOnlyFields(json: JSONObject, allowedFields: Set<String>): Boolean =
+        json.keys().asSequence().all { it in allowedFields }
+
+    private fun hasValidOptionalInventoryRevisionValues(value: Any?): Boolean = when (value) {
+        null, JSONObject.NULL -> true
+        is JSONObject -> parseNonNegativeLong(value.opt("counter")) != null &&
+            (value.opt("deviceId") as? String)?.let { it.isNotBlank() && it.length <= 256 } == true
+        else -> false
+    }
+
     internal fun parseProtocolVersion(value: Any?): Int? = when (value) {
         is Int -> value
         is Short -> value.toInt()
         is Byte -> value.toInt()
         is Long -> if (value in Int.MIN_VALUE..Int.MAX_VALUE) value.toInt() else null
-        is BigInteger -> try {
-            value.intValueExact()
-        } catch (_: ArithmeticException) {
-            null
-        }
+        is BigInteger -> exactBigIntegerInt(value)
         is BigDecimal -> exactBigDecimalInt(value)
         is Double, is Float -> null
         else -> null
@@ -272,12 +282,7 @@ internal class AuthHttpTransport(
         is Long -> if (value >= 0L) value else null
         is Short -> if (value >= 0) value.toLong() else null
         is Byte -> if (value >= 0) value.toLong() else null
-        is BigInteger -> try {
-            val l = value.longValueExact()
-            if (l >= 0L) l else null
-        } catch (_: ArithmeticException) {
-            null
-        }
+        is BigInteger -> exactBigIntegerLong(value)?.takeIf { it >= 0L }
         is BigDecimal -> exactBigDecimalLong(value)?.takeIf { it >= 0L }
         is Double, is Float -> null
         else -> null
@@ -288,12 +293,7 @@ internal class AuthHttpTransport(
         is Short -> if (value > 0) value.toInt() else null
         is Byte -> if (value > 0) value.toInt() else null
         is Long -> if (value in 1..Int.MAX_VALUE) value.toInt() else null
-        is BigInteger -> try {
-            val i = value.intValueExact()
-            if (i > 0) i else null
-        } catch (_: ArithmeticException) {
-            null
-        }
+        is BigInteger -> exactBigIntegerInt(value)?.takeIf { it > 0 }
         is BigDecimal -> exactBigDecimalInt(value)?.takeIf { it > 0 }
         is Double, is Float -> null
         else -> null
@@ -313,11 +313,8 @@ internal class AuthHttpTransport(
             is Long -> value
             is Short -> value.toLong()
             is Byte -> value.toLong()
-            is BigInteger -> try {
-                value.longValueExact()
-            } catch (_: ArithmeticException) {
-                throw SyncListingValidationException("Invalid sync listing")
-            }
+            is BigInteger -> exactBigIntegerLong(value)
+                ?: throw SyncListingValidationException("Invalid sync listing")
             is BigDecimal -> exactBigDecimalLong(value)
                 ?: throw SyncListingValidationException("Invalid sync listing")
             is Double, is Float -> throw SyncListingValidationException("Invalid sync listing")
@@ -336,6 +333,14 @@ internal class AuthHttpTransport(
             null
         }
     }
+
+    // BigInteger.*ValueExact was added to Android's platform API at level 31.
+    // bitLength preserves the exact range check on the app's API 29 minimum.
+    private fun exactBigIntegerInt(value: BigInteger): Int? =
+        if (value.bitLength() <= 31) value.toInt() else null
+
+    private fun exactBigIntegerLong(value: BigInteger): Long? =
+        if (value.bitLength() <= 63) value.toLong() else null
 
     private fun exactBigDecimalInt(value: BigDecimal): Int? =
         exactBigDecimalLong(value)?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
@@ -363,7 +368,8 @@ internal class AuthHttpTransport(
         parsePositiveInt(json.opt(name)) ?: throw IOException("Unexpected authentication response")
 
     private fun post(url: java.net.URL, body: JSONObject): Pair<Int, JSONObject> {
-        val connection = url.openConnection() as HttpURLConnection
+        val connection = openAuthConnection(url) as? HttpsURLConnection
+            ?: throw IOException("TLS authentication transport unavailable")
         try {
             connection.requestMethod = "POST"
             connection.instanceFollowRedirects = false
@@ -375,8 +381,18 @@ internal class AuthHttpTransport(
             connection.setRequestProperty("Cache-Control", "no-store")
             connection.doOutput = true
             connection.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
+            val requestStartedAt = clockNanos()
             val status = connection.responseCode
             if (status != 200 && status != 403) throw RootArkApiException(status)
+            val mime = connection.contentType?.substringBefore(';')?.trim()
+            if (!"application/json".equals(mime, ignoreCase = true) ||
+                (connection.contentEncoding != null &&
+                    !"identity".equals(connection.contentEncoding, ignoreCase = true))) {
+                throw IOException("Invalid authentication response encoding")
+            }
+            if (connection.contentLengthLong > AUTH_MAX_RESPONSE_BYTES) {
+                throw IOException("Authentication response exceeds declared size limit")
+            }
             val stream = (if (status == 200) connection.inputStream else connection.errorStream)
                 ?: throw IOException("Missing authentication response")
             val json = stream.use { input ->
@@ -384,15 +400,28 @@ internal class AuthHttpTransport(
                 val chunk = ByteArray(4096)
                 var total = 0
                 while (true) {
+                    if (clockNanos() - requestStartedAt >= AUTH_READ_DEADLINE_NANOS) {
+                        throw IOException("Authentication response exceeded read deadline")
+                    }
                     val count = input.read(chunk)
+                    if (clockNanos() - requestStartedAt >= AUTH_READ_DEADLINE_NANOS) {
+                        throw IOException("Authentication response exceeded read deadline")
+                    }
                     if (count < 0) break
+                    if (count > AUTH_MAX_RESPONSE_BYTES - total) {
+                        throw IOException("Authentication response exceeds limit")
+                    }
                     total += count
-                    if (total > 16 * 1024) throw IOException("Authentication response exceeds limit")
                     output.write(chunk, 0, count)
                 }
                 try {
-                    JSONObject(String(output.toByteArray(), StandardCharsets.UTF_8))
-                } catch (e: JSONException) {
+                    val text = StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(output.toByteArray())).toString()
+                    StrictRfc8259Json.validate(text)
+                    JSONObject(text)
+                } catch (e: Exception) {
                     throw IOException("Malformed JSON in authentication response", e)
                 }
             }

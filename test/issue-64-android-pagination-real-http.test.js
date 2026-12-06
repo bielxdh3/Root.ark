@@ -119,12 +119,14 @@ test("real #255 signed >128-object paginated HTTP, 401, 403, tenant isolation an
   assert.equal(first.body.objects.length, 64);
   assert.ok(first.body.nextCursor);
   const ids = [];
+  const capturedPages = [];
   let cursor = null;
   do {
     const page = await get(endpoint + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""));
     assert.equal(page.status, 200);
     assert.ok(page.bytes <= 128 * 1024);
     assert.ok(page.body.objects.length > 0 && page.body.objects.length <= 64);
+    capturedPages.push({ status: page.status, body: page.body });
     for (const item of page.body.objects) {
       assert.equal(item.objectId.startsWith("alice-file-"), true);
       for (const secret of ["ciphertext", "nonce", "tag", "aad", "authorization"])
@@ -139,4 +141,16 @@ test("real #255 signed >128-object paginated HTTP, 401, 403, tenant isolation an
   assert.equal((await get(endpoint + `&cursor=${encodeURIComponent(first.body.nextCursor)}`, "bob-fixture")).status, 409);
   await seed("alice", 130);
   assert.equal((await get(endpoint + `&cursor=${encodeURIComponent(first.body.nextCursor)}`)).status, 409);
+  // Optional disposable capture for the JVM adapter's exact HTTP body fixture.
+  // The pages contain only public test routing metadata (no signatures, CEKs,
+  // bearer tokens or ciphertext), though their original store writes were signed.
+  if (process.env.ROOTARK_PAGED_FIXTURE_OUTPUT) {
+    assert.deepEqual(capturedPages.map((page) => page.body.objects.length), [64, 64, 2]);
+    await fs.writeFile(process.env.ROOTARK_PAGED_FIXTURE_OUTPUT, JSON.stringify({
+      generatedBy: "test/issue-64-android-pagination-real-http.test.js",
+      source: "PR #255 3ccf955874271546b61ecac09d77227612d330fe",
+      pages: capturedPages,
+      status: { unauthorized: 401, forbidden: 403, changedSnapshot: 409 },
+    }, null, 2) + "\n");
+  }
 });

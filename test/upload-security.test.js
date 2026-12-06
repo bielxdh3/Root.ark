@@ -1694,4 +1694,3 @@ test("kernel-assigned HTTP fixture port is announced by its own server", { timeo
   assert.equal((await request(harness.port, "/login.html")).status, 200);
   assert.equal(harness.child.exitCode, null);
 });
-
