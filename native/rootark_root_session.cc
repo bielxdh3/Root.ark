@@ -544,6 +544,7 @@ OpenedFile* unwrap_opened_file(napi_env env, NativeSession* s, napi_value value)
 
 void release_opened_file(NativeSession* s, OpenedFile* file) {
   file->close();
+  file->session = nullptr; // The session will no longer visit it during shutdown.
   auto& files = s->opened_files;
   files.erase(std::remove(files.begin(), files.end(), file), files.end());
 }
