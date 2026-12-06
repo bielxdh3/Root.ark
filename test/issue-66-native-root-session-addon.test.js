@@ -61,7 +61,13 @@ test("issue 66 native addon: implements all 13 REQUIRED_OPERATIONS and rejects J
   } else {
     await assert.rejects(fsp.rename(path.join(rootDir, "docs/sub/a.txt"), path.join(rootDir, "docs/sub/a.opened.txt")));
   }
-  assert.deepEqual(session.readOpenedFile(opened.file), payload);
+  if (process.platform === "win32") {
+    assert.deepEqual(session.readOpenedFile(opened.file), payload);
+  } else {
+    assert.throws(() => session.readOpenedFile(opened.file), {
+      code: "root_session_native_unavailable",
+    });
+  }
   assert.deepEqual(session.enumerateDirectory("docs/sub").sort(), process.platform === "win32"
     ? ["a.txt", "b.tmp"]
     : ["a.opened.txt", "a.txt", "b.tmp"]);
@@ -76,6 +82,27 @@ test("issue 66 native addon: implements all 13 REQUIRED_OPERATIONS and rejects J
   assert.deepEqual(session.enumerateDirectory("docs/sub"), ["a.txt"]);
   assert.equal(session.close(), true);
   assert.equal(isVerifiedNativeRootSession(session), false, "closed session is no longer verified");
+});
+
+test("issue 66 native addon: POSIX retained-file reads fail closed without writer isolation", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const scratch = createPrivateAuthorityFixture("rootark-native-posix-read-");
+  const rootDir = path.join(scratch, "vault");
+  await fsp.mkdir(rootDir, { recursive: true });
+  await fsp.writeFile(path.join(rootDir, "payload.txt"), Buffer.from("retained payload"));
+
+  const session = openCompiledNativeRootSession(rootDir);
+  t.after(async () => {
+    try { session.close(); } finally {
+      await fsp.rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  const opened = session.openContainedFile("payload.txt");
+  assert.throws(() => session.readOpenedFile(opened.file), {
+    code: "root_session_native_unavailable",
+  });
 });
 
 test("issue 66 native SyncEngine: hydrates with nativeRootSession while default FOD stays fail-closed", async (t) => {
@@ -152,7 +179,9 @@ test("issue 66 native addon: a missing file cannot be reported as durably synced
   });
 });
 
-test("issue 66 native addon: read-only files stay readable and sync fails closed without write access", async (t) => {
+test("issue 66 native addon: Windows read-only files stay readable and sync fails closed without write access", {
+  skip: process.platform !== "win32",
+}, async (t) => {
   const scratch = createPrivateAuthorityFixture("rootark-native-readonly-");
   const rootDir = path.join(scratch, "vault");
   const filePath = path.join(rootDir, "read-only.txt");
@@ -170,13 +199,9 @@ test("issue 66 native addon: read-only files stay readable and sync fails closed
 
   const opened = session.openContainedFile("read-only.txt");
   assert.deepEqual(session.readOpenedFile(opened.file), Buffer.from("read-only payload"));
-  if (process.platform === "win32") {
-    assert.throws(() => session.syncOpenedFile(opened.file), {
-      code: "root_session_durability_indeterminate",
-    });
-  } else {
-    assert.equal(session.syncOpenedFile(opened.file), true);
-  }
+  assert.throws(() => session.syncOpenedFile(opened.file), {
+    code: "root_session_durability_indeterminate",
+  });
 });
 
 test("issue 66 native addon: rejects displaced root namespace on POSIX and validates durability barriers", async (t) => {
