@@ -1,10 +1,20 @@
-# Issue #66: native RootSession contract (not integrated)
+# Issue #66: native RootSession contract (partial opt-in; recovery NO-GO)
 
-**Status: test-only contract, SOURCE/OPERATIONAL NO-GO for recovery.** The
-module `sync-client/rootark-sync-native-root-session-contract.js` has no
-runtime callers and ships no native addon. Its gate always rejects activation,
-including `true` and a caller-provided object. It does not certify that the
-active `SyncEngine` has root custody.
+**Current correction (2026-12-05):** `SyncEngine` has an explicit
+`nativeRootSession: true` plus `filesOnDemand: true` path that opens the
+compiled addon. The generic `openNativeRootSession` and
+`requireNativeRecoveryAuthority` entry points still deny authority by default.
+The compiled path is partial and does not establish full recovery safety or
+production approval; issue #66 remains open and MERGE/RELEASE remain NO-GO.
+The no-runtime-caller statement below describes the historical 2026-11-09
+checkpoint only.
+
+## Historical checkpoint (2026-11-09)
+
+**Status at this checkpoint: test-only contract, SOURCE/OPERATIONAL NO-GO for
+recovery.** The generic JS gate rejected activation, including `true` and a
+caller-provided object. That gate did not certify that the active `SyncEngine`
+had root custody.
 
 ## Threat and authority boundary
 
@@ -90,9 +100,11 @@ Partial integration that still reopens a path reintroduces the ABA window.
   process crashes before/after genesis, PREPARE, staging, COMMIT and final
   snapshot; cold reopen must never treat a missing/rolled-back chain as clean.
 
-The seven focused Node unit tests only demonstrate the **unavailable gate**
-and this immutable list of requirements. They do not simulate a native handle,
-prove filesystem security or replace the physical hostile tests. The
-standalone `rootark-sync-windows-cfapi-acl-preflight.cpp` is a useful
-`FileIdInfo`/ACL probe but explicitly does not pin ancestors; no integrated
-RootSession backend was found at this checkpoint.
+At the 2026-11-09 checkpoint, seven focused Node unit tests demonstrated the
+**unavailable gate** and this immutable list of requirements. The current
+`test/issue-66-native-root-session-addon.test.js` also exercises compiled addon
+operations and the explicit SyncEngine hydration path. Neither test set proves
+full recovery filesystem security or replaces the physical acceptance tests.
+The standalone `rootark-sync-windows-cfapi-acl-preflight.cpp` remains only a
+`FileIdInfo`/ACL probe and does not pin ancestors; no complete RootSession
+backend meeting the issue's recovery requirements has been accepted.

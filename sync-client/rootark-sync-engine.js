@@ -3744,11 +3744,9 @@ class SyncEngine {
     nativeObjectDefineProperty(this, "filesOnDemand", {
       value: option("filesOnDemand") === true,
     });
-    // A future Files On-Demand recovery must use native, independently rooted
-    // custody. The old path-based required-v2 replay is not safe against
-    // same-principal A->B->A. This strict bit cannot be downgraded by callbacks;
-    // non-Files-On-Demand legacy recovery is unchanged unless explicitly opted
-    // into the stricter fail-closed policy.
+    // The explicit nativeRootSession + Files-On-Demand path uses native,
+    // independently rooted custody. Path-based required-v2 replay remains
+    // unsafe against same-principal A->B->A and must fail closed without it.
     nativeObjectDefineProperty(this, "nativeRootSession", {
       value: option("nativeRootSession") === true,
     });
