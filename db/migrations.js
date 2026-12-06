@@ -1,6 +1,7 @@
 const fs = require("fs");
 const { getDatabasePath, getDb, nowIso } = require("./index");
 const { backupDatabase } = require("./backup");
+const { CAPABILITY_TOKEN_PATTERN, capabilityStorageKey } = require("./capabilityTokenStorage");
 
 const MIGRATIONS = [
   {
@@ -283,6 +284,31 @@ const MIGRATIONS = [
     name: "users_optimistic_storage_revision",
     up(db) {
       db.exec("ALTER TABLE users ADD COLUMN storage_revision INTEGER NOT NULL DEFAULT 0 CHECK(storage_revision >= 0);");
+    },
+  },
+  {
+    version: 10,
+    name: "public_link_capability_token_verifiers",
+    up(db) {
+      const rows = db.prepare("SELECT token FROM public_links ORDER BY token").all();
+      const existingTokens = new Set(rows.map((row) => row.token));
+      const capabilities = rows
+        .map((row) => row.token)
+        .filter((token) => CAPABILITY_TOKEN_PATTERN.test(token || ""))
+        .map((token) => [token, capabilityStorageKey(token)]);
+
+      // Detect every collision before changing a row. The enclosing migration
+      // transaction still makes a later SQLite failure roll back all updates.
+      for (const [rawToken, storageKey] of capabilities) {
+        if (existingTokens.has(storageKey) && storageKey !== rawToken) {
+          throw new Error("Capability token storage migration conflict");
+        }
+      }
+
+      const update = db.prepare("UPDATE public_links SET token = ? WHERE token = ?");
+      for (const [rawToken, storageKey] of capabilities) {
+        if (storageKey !== rawToken) update.run(storageKey, rawToken);
+      }
     },
   },
 ];

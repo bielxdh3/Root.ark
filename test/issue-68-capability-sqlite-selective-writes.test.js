@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { capabilityStorageKey } = require("../db/capabilityTokenStorage");
 
 test("issue 68: stale legacy snapshots never revoke newer capability or erase admitted SQLite sessions", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-capability-sql-selective-"));
@@ -45,7 +46,7 @@ test("issue 68: stale legacy snapshots never revoke newer capability or erase ad
     expectedResourceBinding: binding, expectedFileName: "safe.txt", expectedFolderId: "root" };
   assert.equal(repository.addCapabilitySession(a, session).status, "ok",
     "genuinely committed session exists before stale writer replays its old snapshot");
-  assert.ok(repository.loadPublicLinks()[a].capabilitySessions[alias]);
+  assert.ok(repository.getPublicLinkByToken(a).capabilitySessions[alias]);
   const db = require("../db").getDb();
   const originalPrepare = db.prepare.bind(db);
   let fullPublicLinkScans = 0;
@@ -56,7 +57,7 @@ test("issue 68: stale legacy snapshots never revoke newer capability or erase ad
   try {
     for (let index = 0; index < 20; index++) {
       const indexed = repository.findCapabilitySessionByAlias(alias);
-      assert.equal(indexed?.token, a, "alias lookup must resolve its unique capability token");
+      assert.equal(indexed?.token, capabilityStorageKey(a), "alias lookup returns only the internal verifier key");
       assert.equal(indexed?.session?.hash, session.hash);
       assert.equal(repository.getPublicLinkByToken(a)?.shareKind, "capability-v1");
     }
@@ -69,40 +70,40 @@ test("issue 68: stale legacy snapshots never revoke newer capability or erase ad
   repository.savePublicLinks(staleSnapshot);
 
   const afterLegacyWrite = repository.loadPublicLinks();
-  assert.ok(afterLegacyWrite[a]?.capabilitySessions?.[alias],
+  assert.ok(repository.getPublicLinkByToken(a)?.capabilitySessions?.[alias],
     "legacy whole-map write must not roll back the independently committed session");
-  assert.ok(afterLegacyWrite[b],
+  assert.ok(repository.getPublicLinkByToken(b),
     "stale whole-map write must not silently revoke newly inserted capability B");
-  assert.equal(repository.findCapabilitySessionByAlias(alias)?.token, a,
+  assert.equal(repository.findCapabilitySessionByAlias(alias)?.token, capabilityStorageKey(a),
     "bulk reconciliation invalidates and rebuilds the alias index without losing the committed session");
   assert.equal(repository.addCapabilitySession(b, { ...session, expectedResourceBinding: binding }).status, "collision",
     "one alias cannot resolve to two capability tokens");
   assert.equal(repository.createCapability(c, entry()).status, "ok");
-  assert.ok(repository.loadPublicLinks()[c]);
+  assert.ok(repository.getPublicLinkByToken(c));
   const expiredSessionAlias = "3".repeat(32);
   assert.equal(repository.addCapabilitySession(b, { ...session, alias: expiredSessionAlias }).status, "ok");
-  const expiredSessionRow = db.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(b);
+  const expiredSessionRow = db.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(capabilityStorageKey(b));
   const expiredSessionMetadata = JSON.parse(expiredSessionRow.metadata_json);
   expiredSessionMetadata.capabilitySessions[expiredSessionAlias].expiresAt = new Date(Date.now() - 1000).toISOString();
   db.prepare("UPDATE public_links SET metadata_json = ? WHERE token = ?")
-    .run(JSON.stringify(expiredSessionMetadata), b);
+    .run(JSON.stringify(expiredSessionMetadata), capabilityStorageKey(b));
   assert.equal(repository.findCapabilitySessionByAlias(expiredSessionAlias), null,
     "an alias indexed before expiry must stop resolving as soon as its durable session expires");
 
   const expiredLinkAlias = "4".repeat(32);
   assert.equal(repository.addCapabilitySession(b, { ...session, alias: expiredLinkAlias }).status, "ok");
   db.prepare("UPDATE public_links SET expires_at = ? WHERE token = ?")
-    .run(new Date(Date.now() - 1000).toISOString(), b);
+    .run(new Date(Date.now() - 1000).toISOString(), capabilityStorageKey(b));
   assert.equal(repository.findCapabilitySessionByAlias(expiredLinkAlias), null,
     "a live session alias must stop resolving when its parent capability expires");
   assert.equal(repository.revokeCapability(a, "outsider").status, "forbidden");
-  assert.ok(repository.loadPublicLinks()[a]);
+  assert.ok(repository.getPublicLinkByToken(a));
   assert.equal(repository.revokeCapability(a, "tester").status, "ok");
-  assert.equal(repository.loadPublicLinks()[a], undefined, "revoke must persist as tombstone");
+  assert.equal(repository.getPublicLinkByToken(a), null, "revoke must persist as tombstone");
   assert.equal(repository.findCapabilitySessionByAlias(alias), null,
     "revoking the token must remove its aliases from the process-local index");
-  assert.ok(repository.loadPublicLinks()[b], "revoking A may not revoke unrelated B");
-  assert.ok(repository.loadPublicLinks()[c], "revoking A may not revoke independently created C");
+  assert.ok(repository.getPublicLinkByToken(b), "revoking A may not revoke unrelated B");
+  assert.ok(repository.getPublicLinkByToken(c), "revoking A may not revoke independently created C");
   assert.equal(repository.addCapabilitySession(a, session).status, "missing",
     "revoked capability cannot acquire another session");
   assert.equal(repository.createCapability(a, entry()).status, "collision",
@@ -139,21 +140,21 @@ test("issue 68: expired duplicate legacy alias is pruned without hiding its uniq
   const db = getDb();
   const alias = "9".repeat(32);
   for (const [token, hash] of [[liveToken, "a".repeat(64)], [staleToken, "b".repeat(64)]]) {
-    const row = db.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(token);
+    const row = db.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(capabilityStorageKey(token));
     const metadata = JSON.parse(row.metadata_json);
     metadata.capabilitySessions[alias] = {
       hash, expiresAt: new Date(Date.now() + 2 * 60_000).toISOString(),
     };
     db.prepare("UPDATE public_links SET metadata_json = ? WHERE token = ?")
-      .run(JSON.stringify(metadata), token);
+      .run(JSON.stringify(metadata), capabilityStorageKey(token));
   }
   repository.initializeCapabilitySessionIndex();
-  const staleRow = db.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(staleToken);
+  const staleRow = db.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(capabilityStorageKey(staleToken));
   const staleMetadata = JSON.parse(staleRow.metadata_json);
   staleMetadata.capabilitySessions[alias].expiresAt = new Date(Date.now() - 1000).toISOString();
   db.prepare("UPDATE public_links SET metadata_json = ? WHERE token = ?")
-    .run(JSON.stringify(staleMetadata), staleToken);
-  assert.equal(repository.findCapabilitySessionByAlias(alias)?.token, liveToken,
+    .run(JSON.stringify(staleMetadata), capabilityStorageKey(staleToken));
+  assert.equal(repository.findCapabilitySessionByAlias(alias)?.token, capabilityStorageKey(liveToken),
     "a stale duplicate candidate must be revalidated and pruned before resolving the sole live session");
 });
 
@@ -193,29 +194,29 @@ test("issue 68 P1: explicit file and folder trash revokes only affected SQLite c
 
   const staleBeforeTrash = repository.loadPublicLinks();
   const withoutA = { ...staleBeforeTrash };
-  delete withoutA[fileA];
+  delete withoutA[capabilityStorageKey(fileA)];
   repository.savePublicLinks(withoutA,
     { capabilityRevocation: { folderId: "trashed-folder", fileName: "a.txt" } });
-  assert.equal(repository.loadPublicLinks()[fileA], undefined,
+  assert.equal(repository.getPublicLinkByToken(fileA), null,
     "explicit file trash must revoke even an unexpired C-prefixed capability");
-  assert.ok(repository.loadPublicLinks()[fileB], "file trash must not revoke sibling capabilities");
-  assert.ok(repository.loadPublicLinks()[unrelated], "file trash must not revoke other folders");
+  assert.ok(repository.getPublicLinkByToken(fileB), "file trash must not revoke sibling capabilities");
+  assert.ok(repository.getPublicLinkByToken(unrelated), "file trash must not revoke other folders");
 
   // A second writer creates a new capability after the folder-trash caller's
   // snapshot was taken. Explicit folder revocation must cover it as well.
   const oldFolderSnapshot = repository.loadPublicLinks();
   assert.equal(repository.createCapability(late, entry("trashed-folder", "late.txt")).status, "ok");
-  const withoutFolder = { [unrelated]: oldFolderSnapshot[unrelated] };
+  const withoutFolder = { [unrelated]: oldFolderSnapshot[capabilityStorageKey(unrelated)] };
   repository.savePublicLinks(withoutFolder,
     { capabilityRevocation: { folderId: "trashed-folder" } });
   const after = repository.loadPublicLinks();
   for (const token of [fileA, fileB, late]) {
-    assert.equal(after[token], undefined,
+    assert.equal(repository.getPublicLinkByToken(token), null,
       "explicit folder trash must revoke every matching token, including a concurrent grant");
   }
-  assert.ok(after[unrelated], "other folder's grant remains valid");
+  assert.ok(repository.getPublicLinkByToken(unrelated), "other folder's grant remains valid");
   repository.savePublicLinks(staleBeforeTrash);
-  assert.equal(repository.loadPublicLinks()[fileA], undefined, "a stale snapshot cannot resurrect a revoked grant");
+  assert.equal(repository.getPublicLinkByToken(fileA), null, "a stale snapshot cannot resurrect a revoked grant");
   assert.equal(repository.createCapability(fileA, a).status, "collision",
     "revoked capability token can never be reissued");
 });
@@ -265,17 +266,17 @@ test("issue 68 P1: real folder trash and restore never reactivate a revoked SQLi
     assert.equal(repository.createCapability(otherToken, make("unrelated")).status, "ok");
     const removed = trash.moveFolderToTrash({ folder, deletedBy: "owner", loaders });
     assert.equal(removed.status, "trashed");
-    assert.equal(repository.loadPublicLinks()[token], undefined,
+    assert.equal(repository.getPublicLinkByToken(token), null,
       "the real trash lifecycle must revoke active capability grants");
-    assert.ok(repository.loadPublicLinks()[otherToken], "unrelated grant survives");
+    assert.ok(repository.getPublicLinkByToken(otherToken), "unrelated grant survives");
     const restored = trash.restoreFolder({ item: removed, restoredBy: "owner", loaders });
     assert.equal(restored.status, "restored");
     assert.equal(fs.readFileSync(path.join(process.cwd(), "uploads", "capfolder", "a.txt"), "utf8"),
       "durable content", "the physical file really was restored");
-    assert.equal(repository.loadPublicLinks()[token], undefined,
+    assert.equal(repository.getPublicLinkByToken(token), null,
       "returning the same physical file and folder cannot resurrect its revoked bearer");
     assert.equal(repository.createCapability(token, make(folder.id)).status, "collision");
-    assert.ok(repository.loadPublicLinks()[otherToken]);
+    assert.ok(repository.getPublicLinkByToken(otherToken));
     console.log("LIFECYCLE_PASS");
   `;
   const result = execFileSync(process.execPath, ["-e", script], {
@@ -397,8 +398,8 @@ test("issue 68 Windows Unicode capability revocation cannot tombstone unproven a
   repository.savePublicLinks(repository.loadPublicLinks(), {
     capabilityRevocation: { folderId: "root", fileName: physicalName },
   });
-  assert.equal(repository.loadPublicLinks()[physicalToken], undefined);
-  assert.ok(repository.loadPublicLinks()[unrelatedToken],
+  assert.equal(repository.getPublicLinkByToken(physicalToken), null);
+  assert.ok(repository.getPublicLinkByToken(unrelatedToken),
     "different nonexistent Unicode spelling is not proven to be the same file");
 });
 
@@ -449,7 +450,7 @@ test("issue 68 Windows trash does not rescan the directory per legacy capability
     } finally { fs.readdirSync = original; }
     assert.ok(scans <= 10, "must not reread directory once per token: " + scans);
     assert.equal(fs.existsSync(path.join(dir, "Arquivo.txt")), false);
-    for (const token of tokens) assert.equal(repository.loadPublicLinks()[token], undefined);
+    for (const token of tokens) assert.equal(repository.getPublicLinkByToken(token), null);
     console.log("LINEAR_ALIAS_SCAN_PASS");
   `;
   const result = execFileSync(process.execPath, ["-e", script], {
@@ -524,7 +525,7 @@ test("issue 68 Windows trash skips a sibling removed during capability identity 
     assert.equal(item.status, "trashed");
     assert.equal(fs.readFileSync(path.join(process.cwd(), "data", "trash", item.trashPath), "utf8"),
       "known physical bytes");
-    assert.equal(repository.loadPublicLinks()[token], undefined);
+    assert.equal(repository.getPublicLinkByToken(token), null);
     console.log("TRASH_ALIAS_ENOENT_PASS");
   `;
   const result = execFileSync(process.execPath, ["-e", script], {
