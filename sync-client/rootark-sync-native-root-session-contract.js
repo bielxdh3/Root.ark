@@ -1,10 +1,8 @@
 "use strict";
 
-// Issue #66: specification and fail-closed seam for a FUTURE native service.
-// Intentionally unused by SyncEngine. No JS object, FileHandle, path or stat
-// can be promoted to an authority by this module. Nothing loads a .node addon.
-// A real implementation must enforce the whole contract inside native code,
-// with an independently controlled root/ancestor and writer-isolation policy.
+// Issue #66: fail-closed default authority and contract for native RootSession.
+// The generic JS recovery entry points deny authority; SyncEngine's separate
+// compiled-addon opt-in remains partial and does not approve full recovery.
 
 const ROOT_SESSION_ERROR = Object.freeze({
   FEATURE_DISABLED: "root_session_feature_disabled",

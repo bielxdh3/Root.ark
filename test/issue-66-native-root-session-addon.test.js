@@ -24,10 +24,13 @@ test("issue 66 native addon: implements all 13 REQUIRED_OPERATIONS and rejects J
   const scratch = createPrivateAuthorityFixture("rootark-native-addon-");
   const rootDir = path.join(scratch, "vault");
   await fsp.mkdir(rootDir, { recursive: true });
-  t.after(() => fsp.rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
   const session = openCompiledNativeRootSession(rootDir);
-  t.after(() => { try { session.close(); } catch { /* already closed */ } });
+  t.after(async () => {
+    try { session.close(); } finally {
+      await fsp.rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 
   assert.equal(isVerifiedNativeRootSession(session), true);
   const forged = Object.fromEntries(ROOT_SESSION_CONTRACT.requiredOperations.map((k) => [k, () => true]));
@@ -50,20 +53,56 @@ test("issue 66 native addon: implements all 13 REQUIRED_OPERATIONS and rejects J
   assert.equal(session.createExclusiveFile("docs/sub/b.tmp", Buffer.from("rival")), true);
   assert.throws(() => session.renameNoReplace("docs/sub/b.tmp", "docs/sub/a.txt"), /No-replace|RENAME_NOREPLACE/);
 
-  const stat = session.openContainedFile("docs/sub/a.txt");
-  assert.equal(stat.size, payload.length);
-  assert.deepEqual(session.readOpenedFile("docs/sub/a.txt"), payload);
-  assert.deepEqual(session.enumerateDirectory("docs/sub").sort(), ["a.txt", "b.tmp"]);
+  const opened = session.openContainedFile("docs/sub/a.txt");
+  assert.equal(opened.size, payload.length);
+  if (process.platform !== "win32") {
+    await fsp.rename(path.join(rootDir, "docs/sub/a.txt"), path.join(rootDir, "docs/sub/a.opened.txt"));
+    await fsp.writeFile(path.join(rootDir, "docs/sub/a.txt"), Buffer.from("replacement"));
+  } else {
+    await assert.rejects(fsp.rename(path.join(rootDir, "docs/sub/a.txt"), path.join(rootDir, "docs/sub/a.opened.txt")));
+  }
+  if (process.platform === "win32") {
+    assert.deepEqual(session.readOpenedFile(opened.file), payload);
+  } else {
+    assert.throws(() => session.readOpenedFile(opened.file), {
+      code: "root_session_native_unavailable",
+    });
+  }
+  assert.deepEqual(session.enumerateDirectory("docs/sub").sort(), process.platform === "win32"
+    ? ["a.txt", "b.tmp"]
+    : ["a.opened.txt", "a.txt", "b.tmp"]);
 
-  assert.equal(session.syncOpenedFile("docs/sub/a.txt"), true);
+  assert.equal(session.syncOpenedFile(opened.file), true);
   assert.equal(session.syncDirectory("docs/sub"), true);
   assert.equal(session.reacquireRoot(), true);
   assert.equal(session.commitDurableRecovery(), true);
 
   assert.equal(session.removeEntry("docs/sub/b.tmp"), true);
+  if (process.platform !== "win32") assert.equal(session.removeEntry("docs/sub/a.opened.txt"), true);
   assert.deepEqual(session.enumerateDirectory("docs/sub"), ["a.txt"]);
   assert.equal(session.close(), true);
   assert.equal(isVerifiedNativeRootSession(session), false, "closed session is no longer verified");
+});
+
+test("issue 66 native addon: POSIX retained-file reads fail closed without writer isolation", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const scratch = createPrivateAuthorityFixture("rootark-native-posix-read-");
+  const rootDir = path.join(scratch, "vault");
+  await fsp.mkdir(rootDir, { recursive: true });
+  await fsp.writeFile(path.join(rootDir, "payload.txt"), Buffer.from("retained payload"));
+
+  const session = openCompiledNativeRootSession(rootDir);
+  t.after(async () => {
+    try { session.close(); } finally {
+      await fsp.rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  const opened = session.openContainedFile("payload.txt");
+  assert.throws(() => session.readOpenedFile(opened.file), {
+    code: "root_session_native_unavailable",
+  });
 });
 
 test("issue 66 native SyncEngine: hydrates with nativeRootSession while default FOD stays fail-closed", async (t) => {
@@ -117,6 +156,52 @@ test("issue 66 native SyncEngine: hydrates with nativeRootSession while default 
   } finally {
     await nativeEngine.close();
   }
+});
+
+test("issue 66 native addon: a missing file cannot be reported as durably synced", async (t) => {
+  const scratch = createPrivateAuthorityFixture("rootark-native-sync-missing-");
+  const rootDir = path.join(scratch, "vault");
+  await fsp.mkdir(rootDir, { recursive: true });
+  const session = openCompiledNativeRootSession(rootDir);
+  t.after(async () => {
+    try { session.close(); } finally {
+      await fsp.rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+  assert.throws(() => session.openContainedFile("missing.txt"), {
+    code: "root_session_native_unavailable",
+  });
+  assert.throws(() => session.syncDirectory("missing.txt"), {
+    code: "root_session_durability_indeterminate",
+  });
+  assert.throws(() => session.syncOpenedFile("missing.txt"), {
+    code: "root_session_unverified_authority",
+  });
+});
+
+test("issue 66 native addon: Windows read-only files stay readable and sync fails closed without write access", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const scratch = createPrivateAuthorityFixture("rootark-native-readonly-");
+  const rootDir = path.join(scratch, "vault");
+  const filePath = path.join(rootDir, "read-only.txt");
+  await fsp.mkdir(rootDir, { recursive: true });
+  await fsp.writeFile(filePath, Buffer.from("read-only payload"));
+  await fsp.chmod(filePath, 0o444);
+
+  const session = openCompiledNativeRootSession(rootDir);
+  t.after(async () => {
+    try { session.close(); } finally {
+      await fsp.chmod(filePath, 0o644).catch(() => {});
+      await fsp.rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  const opened = session.openContainedFile("read-only.txt");
+  assert.deepEqual(session.readOpenedFile(opened.file), Buffer.from("read-only payload"));
+  assert.throws(() => session.syncOpenedFile(opened.file), {
+    code: "root_session_durability_indeterminate",
+  });
 });
 
 test("issue 66 native addon: rejects displaced root namespace on POSIX and validates durability barriers", async (t) => {

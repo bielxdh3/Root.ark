@@ -2,6 +2,7 @@
 // Enforces opaque handle custody via napi_type_tag; JS objects/paths cannot forge authority.
 
 #include <node_api.h>
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdint>
@@ -40,6 +41,37 @@ namespace {
 const napi_type_tag kRootSessionTag = {
   0x6f727461726b5f36ULL,
   0x365f726f6f745f31ULL,
+};
+
+struct NativeSession;
+
+struct OpenedFile {
+  NativeSession* session = nullptr;
+  napi_ref session_ref = nullptr;
+  uint64_t size = 0;
+  bool can_sync = true;
+  bool closed = false;
+#ifdef _WIN32
+  HANDLE handle = INVALID_HANDLE_VALUE;
+  void close() {
+    if (closed) return;
+    closed = true;
+    if (handle != INVALID_HANDLE_VALUE) {
+      CloseHandle(handle);
+      handle = INVALID_HANDLE_VALUE;
+    }
+  }
+#else
+  int fd = -1;
+  void close() {
+    if (closed) return;
+    closed = true;
+    if (fd >= 0) {
+      ::close(fd);
+      fd = -1;
+    }
+  }
+#endif
 };
 
 napi_value throw_err(napi_env env, const char* code, const char* msg) {
@@ -243,6 +275,7 @@ struct NativeSession {
   HANDLE root_handle = INVALID_HANDLE_VALUE;
   FILE_ID_INFO root_id{};
   std::vector<std::unique_ptr<AncestorHandle>> ancestors;
+  std::vector<OpenedFile*> opened_files;
   CF_CONNECTION_KEY cf_conn{};
   bool cf_connected = false;
   std::wstring cf_root;
@@ -253,6 +286,12 @@ struct NativeSession {
   void close_all() {
     if (closed) return;
     closed = true;
+    for (OpenedFile* file : opened_files) {
+      file->close();
+      // Environment-shutdown finalizers can run independently.
+      file->session = nullptr;
+    }
+    opened_files.clear();
     if (cf_connected) {
       CfDisconnectSyncRoot(cf_conn);
       CfUnregisterSyncRoot(cf_root.c_str());
@@ -359,6 +398,7 @@ struct NativeSession {
   dev_t root_dev = 0;
   ino_t root_ino = 0;
   std::vector<std::unique_ptr<AncestorFd>> ancestors;
+  std::vector<OpenedFile*> opened_files;
   bool closed = false;
 
   ~NativeSession() { close_all(); }
@@ -366,6 +406,12 @@ struct NativeSession {
   void close_all() {
     if (closed) return;
     closed = true;
+    for (OpenedFile* file : opened_files) {
+      file->close();
+      // Environment-shutdown finalizers can run independently.
+      file->session = nullptr;
+    }
+    opened_files.clear();
     if (root_fd >= 0) { close(root_fd); root_fd = -1; }
     ancestors.clear();
   }
@@ -456,6 +502,53 @@ struct NativeSession {
 
 #endif
 
+void finalize_opened_file(napi_env env, void* data, void* hint);
+
+napi_value create_opened_file_value(napi_env env, napi_value self, NativeSession* s, OpenedFile* file) {
+  file->session = s;
+  if (napi_create_reference(env, self, 1, &file->session_ref) != napi_ok) {
+    file->close();
+    delete file;
+    return nullptr;
+  }
+  napi_value value{};
+  if (napi_create_external(env, file, finalize_opened_file, nullptr, &value) != napi_ok) {
+    napi_delete_reference(env, file->session_ref);
+    file->session_ref = nullptr;
+    file->close();
+    delete file;
+    return nullptr;
+  }
+  s->opened_files.push_back(file);
+  return value;
+}
+
+OpenedFile* unwrap_opened_file(napi_env env, NativeSession* s, napi_value value) {
+  napi_valuetype type;
+  if (napi_typeof(env, value, &type) != napi_ok || type != napi_external) {
+    throw_err(env, "root_session_unverified_authority", "Invalid opened file handle");
+    return nullptr;
+  }
+  void* raw = nullptr;
+  if (napi_get_value_external(env, value, &raw) != napi_ok || !raw) {
+    throw_err(env, "root_session_unverified_authority", "Invalid opened file handle");
+    return nullptr;
+  }
+  auto* file = static_cast<OpenedFile*>(raw);
+  if (std::find(s->opened_files.begin(), s->opened_files.end(), file) == s->opened_files.end() || file->closed) {
+    throw_err(env, "root_session_unverified_authority", "Unowned or closed file handle");
+    return nullptr;
+  }
+  return file;
+}
+
+void release_opened_file(NativeSession* s, OpenedFile* file) {
+  file->close();
+  file->session = nullptr; // The session will no longer visit it during shutdown.
+  auto& files = s->opened_files;
+  files.erase(std::remove(files.begin(), files.end(), file), files.end());
+}
+
 NativeSession* unwrap_session(napi_env env, napi_value this_val) {
   bool matches = false;
   if (napi_check_object_type_tag(env, this_val, &kRootSessionTag, &matches) != napi_ok || !matches) {
@@ -472,6 +565,18 @@ NativeSession* unwrap_session(napi_env env, napi_value this_val) {
 
 void finalize_session(napi_env /*env*/, void* data, void* /*hint*/) {
   delete static_cast<NativeSession*>(data);
+}
+
+void finalize_opened_file(napi_env env, void* data, void* /*hint*/) {
+  auto* file = static_cast<OpenedFile*>(data);
+  if (!file) return;
+  if (file->session) {
+    auto& files = file->session->opened_files;
+    files.erase(std::remove(files.begin(), files.end(), file), files.end());
+  }
+  file->close();
+  if (file->session_ref) napi_delete_reference(env, file->session_ref);
+  delete file;
 }
 
 napi_value fn_open_child_dir(napi_env env, napi_callback_info info) {
@@ -570,8 +675,15 @@ napi_value fn_open_contained_file(napi_env env, napi_callback_info info) {
   std::vector<std::string> dirs(parts.begin(), parts.end() - 1);
   HANDLE ph = s->open_dir_chain(dirs, false);
   if (ph == INVALID_HANDLE_VALUE) return throw_err(env, "root_session_unsafe_traversal", "Untrusted parent");
-  HANDLE h = open_step_relative(ph, utf8_to_wide(parts.back()), FILE_READ_ATTRIBUTES | FILE_READ_DATA | SYNCHRONIZE,
+  HANDLE h = open_step_relative(ph, utf8_to_wide(parts.back()), GENERIC_WRITE | FILE_READ_ATTRIBUTES | FILE_READ_DATA | SYNCHRONIZE,
     FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE);
+  bool can_sync = true;
+  if (h == INVALID_HANDLE_VALUE) {
+    // Preserve read access to read-only files; their durability sync still fails closed.
+    h = open_step_relative(ph, utf8_to_wide(parts.back()), FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+      FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE);
+    can_sync = false;
+  }
   CloseHandle(ph);
   if (h == INVALID_HANDLE_VALUE) return throw_err(env, "root_session_native_unavailable", "Open failed");
   BY_HANDLE_FILE_INFORMATION info_b{};
@@ -581,10 +693,16 @@ napi_value fn_open_contained_file(napi_env env, napi_callback_info info) {
     && !(info_b.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
     && !(tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
     && info_b.nNumberOfLinks == 1;
-  CloseHandle(h);
-  if (!ok) return throw_err(env, "root_session_unsafe_traversal", "Untrusted file identity");
-  napi_value sz; napi_create_int64(env, (static_cast<int64_t>(info_b.nFileSizeHigh) << 32) | info_b.nFileSizeLow, &sz);
+  if (!ok) { CloseHandle(h); return throw_err(env, "root_session_unsafe_traversal", "Untrusted file identity"); }
+  auto* opened = new OpenedFile();
+  opened->handle = h;
+  opened->size = (static_cast<uint64_t>(info_b.nFileSizeHigh) << 32) | info_b.nFileSizeLow;
+  opened->can_sync = can_sync;
+  napi_value sz; napi_create_int64(env, static_cast<int64_t>(opened->size), &sz);
   napi_set_named_property(env, obj, "size", sz);
+  napi_value file = create_opened_file_value(env, self, s, opened);
+  if (!file) return throw_err(env, "root_session_native_unavailable", "File handle creation failed");
+  napi_set_named_property(env, obj, "file", file);
 #else
   std::string leaf;
   int pfd = s->open_parent_dir(parts, false, leaf);
@@ -594,10 +712,15 @@ napi_value fn_open_contained_file(napi_env env, napi_callback_info info) {
   if (ffd < 0) return throw_err(env, "root_session_native_unavailable", "Open failed");
   struct stat st{};
   bool ok = fstat(ffd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 1;
-  close(ffd);
-  if (!ok) return throw_err(env, "root_session_unsafe_traversal", "Untrusted file identity");
-  napi_value sz; napi_create_int64(env, static_cast<int64_t>(st.st_size), &sz);
+  if (!ok) { close(ffd); return throw_err(env, "root_session_unsafe_traversal", "Untrusted file identity"); }
+  auto* opened = new OpenedFile();
+  opened->fd = ffd;
+  opened->size = static_cast<uint64_t>(st.st_size);
+  napi_value sz; napi_create_int64(env, static_cast<int64_t>(opened->size), &sz);
   napi_set_named_property(env, obj, "size", sz);
+  napi_value file = create_opened_file_value(env, self, s, opened);
+  if (!file) return throw_err(env, "root_session_native_unavailable", "File handle creation failed");
+  napi_set_named_property(env, obj, "file", file);
 #endif
   return obj;
 }
@@ -607,52 +730,24 @@ napi_value fn_read_opened_file(napi_env env, napi_callback_info info) {
   napi_get_cb_info(env, info, &argc, argv, &self, nullptr);
   NativeSession* s = unwrap_session(env, self);
   if (!s) return nullptr;
-  std::string rel;
-  if (argc < 1 || !get_utf8(env, argv[0], rel)) return throw_err(env, "root_session_unsafe_traversal", "Invalid path");
-  std::vector<std::string> parts;
-  if (!split_safe_rel(rel, parts)) return throw_err(env, "root_session_unsafe_traversal", "Unsafe path");
+  if (argc < 1) return throw_err(env, "root_session_unverified_authority", "Opened file handle required");
+  OpenedFile* file = unwrap_opened_file(env, s, argv[0]);
+  if (!file) return nullptr;
+  if (!s->verify_custody()) return throw_err(env, "root_session_root_identity_changed", "Root identity changed");
 #ifdef _WIN32
-  std::vector<std::string> dirs(parts.begin(), parts.end() - 1);
-  HANDLE ph = s->open_dir_chain(dirs, false);
-  if (ph == INVALID_HANDLE_VALUE) return throw_err(env, "root_session_unsafe_traversal", "Untrusted parent");
-  HANDLE h = open_step_relative(ph, utf8_to_wide(parts.back()), FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-    FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE);
-  CloseHandle(ph);
-  if (h == INVALID_HANDLE_VALUE) return throw_err(env, "root_session_native_unavailable", "Open failed");
-  BY_HANDLE_FILE_INFORMATION b{};
-  if (!GetFileInformationByHandle(h, &b) || (b.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) || b.nNumberOfLinks != 1) {
-    CloseHandle(h); return throw_err(env, "root_session_unsafe_traversal", "Untrusted file");
-  }
-  uint64_t size = (static_cast<uint64_t>(b.nFileSizeHigh) << 32) | b.nFileSizeLow;
-  if (size > 64ULL * 1024 * 1024) { CloseHandle(h); return throw_err(env, "root_session_native_unavailable", "File too large"); }
+  uint64_t size = file->size;
+  if (size > 64ULL * 1024 * 1024) return throw_err(env, "root_session_native_unavailable", "File too large");
   void* data = nullptr; napi_value buf{};
   napi_create_buffer(env, static_cast<size_t>(size), &data, &buf);
+  LARGE_INTEGER start{};
+  if (!SetFilePointerEx(file->handle, start, nullptr, FILE_BEGIN)) return throw_err(env, "root_session_native_unavailable", "Read seek failed");
   DWORD got = 0;
-  bool ok = (size == 0) || (ReadFile(h, data, static_cast<DWORD>(size), &got, nullptr) && got == size);
-  CloseHandle(h);
+  bool ok = (size == 0) || (ReadFile(file->handle, data, static_cast<DWORD>(size), &got, nullptr) && got == size);
   if (!ok) return throw_err(env, "root_session_native_unavailable", "ReadFile failed");
   return buf;
 #else
-  std::string leaf;
-  int pfd = s->open_parent_dir(parts, false, leaf);
-  if (pfd < 0) return throw_err(env, "root_session_unsafe_traversal", "Untrusted parent");
-  int ffd = sys_openat2(pfd, leaf.c_str(), O_RDONLY | O_NONBLOCK, 0, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV);
-  close(pfd);
-  if (ffd < 0) return throw_err(env, "root_session_native_unavailable", "Open failed");
-  struct stat st{};
-  if (fstat(ffd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size > 64 * 1024 * 1024) {
-    close(ffd); return throw_err(env, "root_session_unsafe_traversal", "Untrusted file");
-  }
-  void* data = nullptr; napi_value buf{};
-  napi_create_buffer(env, static_cast<size_t>(st.st_size), &data, &buf);
-  size_t off = 0;
-  while (off < static_cast<size_t>(st.st_size)) {
-    ssize_t r = read(ffd, static_cast<char*>(data) + off, static_cast<size_t>(st.st_size) - off);
-    if (r <= 0) { close(ffd); return throw_err(env, "root_session_native_unavailable", "read failed"); }
-    off += static_cast<size_t>(r);
-  }
-  close(ffd);
-  return buf;
+  // This backend has neither enforced writer exclusion nor an immutable snapshot.
+  return throw_err(env, "root_session_native_unavailable", "POSIX reads require writer isolation or a stable snapshot");
 #endif
 }
 
@@ -928,7 +1023,7 @@ napi_value fn_sync_file_or_dir(napi_env env, napi_callback_info info) {
     std::vector<std::string> dirs(parts.begin(), parts.end() - 1);
     HANDLE ph = s->open_dir_chain(dirs, false);
     if (ph == INVALID_HANDLE_VALUE) return throw_err(env, "root_session_unsafe_traversal", "Untrusted parent");
-    HANDLE h = open_step_relative(ph, utf8_to_wide(parts.back()), FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+    HANDLE h = open_step_relative(ph, utf8_to_wide(parts.back()), GENERIC_WRITE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN, 0);
     CloseHandle(ph);
     if (h == INVALID_HANDLE_VALUE) return throw_err(env, "root_session_durability_indeterminate", "Sync open failed");
@@ -946,16 +1041,34 @@ napi_value fn_sync_file_or_dir(napi_env env, napi_callback_info info) {
     int pfd = s->open_parent_dir(parts, false, leaf);
     if (pfd < 0) return throw_err(env, "root_session_unsafe_traversal", "Untrusted parent");
     int ffd = sys_openat2(pfd, leaf.c_str(), O_RDONLY | O_NONBLOCK, 0, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV);
-    if (ffd >= 0) {
-      if (fsync(ffd) != 0) { close(ffd); close(pfd); return throw_err(env, "root_session_durability_indeterminate", "fsync failed"); }
-      close(ffd);
-    }
+    if (ffd < 0) { close(pfd); return throw_err(env, "root_session_durability_indeterminate", "Sync open failed"); }
+    if (fsync(ffd) != 0) { close(ffd); close(pfd); return throw_err(env, "root_session_durability_indeterminate", "fsync failed"); }
+    close(ffd);
     if (fsync(pfd) != 0) { close(pfd); return throw_err(env, "root_session_durability_indeterminate", "dir fsync failed"); }
     close(pfd);
   } else {
     if (fsync(s->root_fd) != 0) return throw_err(env, "root_session_durability_indeterminate", "root fsync failed");
   }
 #endif
+  napi_value out; napi_get_boolean(env, true, &out); return out;
+}
+
+napi_value fn_sync_opened_file(napi_env env, napi_callback_info info) {
+  size_t argc = 1; napi_value argv[1]{}; napi_value self{};
+  napi_get_cb_info(env, info, &argc, argv, &self, nullptr);
+  NativeSession* s = unwrap_session(env, self);
+  if (!s) return nullptr;
+  if (argc < 1) return throw_err(env, "root_session_unverified_authority", "Opened file handle required");
+  OpenedFile* file = unwrap_opened_file(env, s, argv[0]);
+  if (!file) return nullptr;
+  if (!s->verify_custody()) return throw_err(env, "root_session_durability_indeterminate", "Custody lost");
+#ifdef _WIN32
+  if (!file->can_sync) return throw_err(env, "root_session_durability_indeterminate", "File was opened read-only");
+  if (!FlushFileBuffers(file->handle)) return throw_err(env, "root_session_durability_indeterminate", "FlushFileBuffers failed");
+#else
+  if (fsync(file->fd) != 0) return throw_err(env, "root_session_durability_indeterminate", "fsync failed");
+#endif
+  release_opened_file(s, file);
   napi_value out; napi_get_boolean(env, true, &out); return out;
 }
 
@@ -1058,7 +1171,7 @@ napi_value fn_open_root(napi_env env, napi_callback_info info) {
     { "createExclusiveFile", nullptr, fn_create_exclusive, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "renameNoReplace", nullptr, fn_rename_no_replace, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "removeEntry", nullptr, fn_remove_entry, nullptr, nullptr, nullptr, napi_default, nullptr },
-    { "syncOpenedFile", nullptr, fn_sync_file_or_dir, nullptr, nullptr, nullptr, napi_default, nullptr },
+    { "syncOpenedFile", nullptr, fn_sync_opened_file, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "syncDirectory", nullptr, fn_sync_file_or_dir, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "reacquireRoot", nullptr, fn_reacquire_root, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "commitDurableRecovery", nullptr, fn_commit_durable_recovery, nullptr, nullptr, nullptr, napi_default, nullptr },
