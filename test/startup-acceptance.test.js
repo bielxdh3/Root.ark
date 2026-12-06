@@ -124,7 +124,13 @@ async function stop(child, secrets) {
 }
 
 function createSandbox() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-startup-"));
+  // On Windows the production staging ACL verifier validates *all* ancestors.
+  // A shared TEMP ancestor can legitimately fail that trust boundary before
+  // this fixture reaches the independent seed-import admission check.
+  // Use the same per-user protected root as the WebDAV startup fixture.
+  const base = process.platform === "win32" && process.env.USERPROFILE
+    ? process.env.USERPROFILE : os.tmpdir();
+  const dir = fs.mkdtempSync(path.join(base, "rootark-startup-"));
   fs.symlinkSync(PUBLIC, path.join(dir, "public"), "junction");
   return dir;
 }
@@ -373,10 +379,7 @@ test("non-production seed import also requires explicit bootstrap opt-in", { tim
   const launched = startServer({ cwd, port, jwtSecret: strongSecret, envOverrides: { NODE_ENV: "staging" } });
   t.after(async () => { await stop(launched.child, [strongSecret]); fs.rmSync(cwd, { recursive: true, force: true }); });
 
-  const result = await Promise.race([
-    new Promise((resolve) => launched.child.once("exit", (code, signal) => resolve({ code, signal }))),
-    new Promise((resolve) => setTimeout(() => resolve(null), 5_000)),
-  ]);
+  const result = await waitForExit(launched.child, TIMEOUT_MS, [strongSecret]);
   assert.ok(result, "startup should fail closed instead of importing a seed without opt-in");
   assert.notEqual(result.code, 0);
   assert.match(launched.output(), /User seed import requires ROOTARK_BOOTSTRAP_USERS_FROM_SEED=true/);

@@ -6,15 +6,17 @@ try {
   if (error?.code !== "ENOENT") throw error;
 }
 
-if (String(process.env.ROOTARK_RESTORE_INSTANCE_COUNT || "1").trim() !== "1") {
-  throw new Error("Multiple server instances are unsupported while authentication state is process-local.");
-}
-// Validate the security-critical chunk limiter mode BEFORE loading third-party modules.
-// A malformed mode must fail closed even on slow/cold startup paths.
+// Refuse explicitly invalid rate-limit storage before importing the service
+// dependency graph. Invalid configuration is a startup security boundary,
+// not something that may wait on background initialization or external I/O.
 const UPLOAD_CHUNK_RATE_LIMIT_STORE = process.env.UPLOAD_CHUNK_RATE_LIMIT_STORE === undefined
   ? "memory" : process.env.UPLOAD_CHUNK_RATE_LIMIT_STORE;
 if (UPLOAD_CHUNK_RATE_LIMIT_STORE !== "memory" && UPLOAD_CHUNK_RATE_LIMIT_STORE !== "sqlite") {
   throw new Error("Invalid UPLOAD_CHUNK_RATE_LIMIT_STORE: expected memory or sqlite");
+}
+
+if (String(process.env.ROOTARK_RESTORE_INSTANCE_COUNT || "1").trim() !== "1") {
+  throw new Error("Multiple server instances are unsupported while authentication state is process-local.");
 }
 const express = require("express");
 const { shouldDeferZk1JsonParsing } = require("./src/middlewares/zk1DeferredJsonParsing");
@@ -43,7 +45,9 @@ const { getServerMasterKey: readServerMasterKey } = require("./services/serverMa
 const {
   assertSafeChunkUploadAncestors,
   createChunkUploadQuota,
+  isValidQuotaAccountKey,
   parseChunkUploadQuotaConfig,
+  quotaAccountKeyMayBelongToUsername,
 } = require("./services/chunkUploadQuota");
 const dbConfig = require("./db");
 const { runMigrations } = require("./db/migrations");
@@ -68,7 +72,10 @@ const fileSearchIndexRepository = require("./repositories/fileSearchIndexReposit
 const trashService = require("./services/trashService");
 const { createCloudStorage } = require("./services/cloudStorage");
 const { createFileLifecycleLock } = require("./services/fileLifecycleLock");
-const { openReadHandle, readBoundedRegularFile } = require("./services/fileReadHandle");
+const { cleanupOrphanPrivateShareSnapshots, cleanupReadHandle, openReadHandle,
+  getPrivateShareSnapshotCleanupState, getPrivateShareSnapshotDirectory, readBoundedRegularFile,
+  retryPendingPrivateShareSnapshotCleanup, safeSnapshotErrorCode, snapshotReadHandle } = require("./services/fileReadHandle");
+const { createPrivateShareSnapshotBudget } = require("./services/privateShareSnapshotBudget");
 const { createCloudTempMutationQueue } = require("./services/cloudTempMutationQueue");
 const { resolveRuntimePath } = require("./src/runtime-paths");
 const { renameSyncWithWindowsEpermRetry } = require("./src/fs-atomic-rename");
@@ -108,6 +115,17 @@ function parsePositiveIntegerEnv(name, fallback, maximum) {
   }
   return value;
 }
+
+const PRIVATE_SHARE_SNAPSHOT_MAX_CONCURRENT = parseBoundedNumber(
+  "PRIVATE_SHARE_SNAPSHOT_MAX_CONCURRENT", 2, 1, 32,
+);
+const PRIVATE_SHARE_SNAPSHOT_MAX_BYTES = parseBoundedNumber(
+  "PRIVATE_SHARE_SNAPSHOT_MAX_BYTES", 512 * 1024 * 1024, 1024 * 1024, 16 * 1024 * 1024 * 1024,
+);
+const privateShareSnapshotBudget = createPrivateShareSnapshotBudget({
+  maxConcurrent: PRIVATE_SHARE_SNAPSHOT_MAX_CONCURRENT,
+  maxBytes: PRIVATE_SHARE_SNAPSHOT_MAX_BYTES,
+});
 
 const REALTIME_MAX_PAYLOAD_BYTES = parseBoundedNumber("REALTIME_MAX_PAYLOAD_BYTES", 16 * 1024, 1024, 1024 * 1024);
 const REALTIME_MAX_BUFFERED_BYTES = parseBoundedNumber("REALTIME_MAX_BUFFERED_BYTES", 64 * 1024, 1024, 16 * 1024 * 1024);
@@ -196,6 +214,7 @@ const CHUNK_UPLOAD_RESUME_BLOCKED_METADATA_KEY = "__resumeBlocked";
 const CHUNK_UPLOAD_EXPIRED_METADATA_KEY = "__expiredAt";
 const CHUNK_UPLOAD_INCOMING_FILE_PATH = Symbol("rootarkChunkUploadIncomingFilePath");
 const CHUNK_UPLOAD_QUOTA_OPERATION_ID = Symbol("rootarkChunkUploadQuotaOperationId");
+const CHUNK_UPLOAD_LEGACY_SESSION_AUTHORIZED = Symbol("rootarkChunkUploadLegacySessionAuthorized");
 const CHUNK_UPLOAD_QUOTA_ASSEMBLY_ID = Symbol("rootarkChunkUploadQuotaAssemblyId");
 const CHUNK_UPLOAD_QUOTA_BACKUP_ID = Symbol("rootarkChunkUploadQuotaBackupId");
 const CHUNK_UPLOAD_QUOTA_BACKUP_PATH = Symbol("rootarkChunkUploadQuotaBackupPath");
@@ -1207,7 +1226,27 @@ function loadPublicLinks() {
   return JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
 }
 
-function savePublicLinks(entries = {}) {
+function loadPublicLinkByToken(token) {
+  if (!/^[a-f0-9]{48}$/i.test(token || "")) return null;
+  if (!shouldUseDatabase()) {
+    const links = loadPublicLinks();
+    return Object.hasOwn(links, token) ? links[token] : null;
+  }
+  try {
+    const link = publicLinksRepository.getPublicLinkByToken(token);
+    if (link || !shouldReadJsonFallback() || !fs.existsSync(PUBLIC_LINKS_FILE)) return link;
+    const fallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
+    if (!fallbackEntries || typeof fallbackEntries !== "object" || !Object.hasOwn(fallbackEntries, token)) return null;
+    // A revoked SQLite row is authoritative over a stale JSON fallback entry.
+    return publicLinksRepository.getRecordedPublicLinkTokens([token]).has(token)
+      ? null : fallbackEntries[token];
+  } catch (error) {
+    console.error("Falha ao ler link publico pelo token:", error.message);
+    return null;
+  }
+}
+
+function savePublicLinks(entries = {}, options = {}) {
   const nextEntries = entries && typeof entries === "object" ? entries : {};
   let removedFallbackEntries = {};
   if (shouldUseDatabase() && shouldReadJsonFallback() && fs.existsSync(PUBLIC_LINKS_FILE)) {
@@ -1217,7 +1256,11 @@ function savePublicLinks(entries = {}) {
     );
   }
   if (shouldUseDatabase()) {
-    publicLinksRepository.savePublicLinks(nextEntries, { removedEntries: removedFallbackEntries });
+    publicLinksRepository.savePublicLinks(nextEntries, {
+      removedEntries: removedFallbackEntries,
+      ...(options.capabilityRevocation
+        ? { capabilityRevocation: options.capabilityRevocation } : {}),
+    });
   }
   if (shouldWriteLegacyJson()) fs.writeFileSync(PUBLIC_LINKS_FILE, JSON.stringify(nextEntries, null, 2));
   broadcastDataChanged("shares");
@@ -1448,7 +1491,7 @@ async function authenticateWebDavRequest(req, res) {
   let credentialVerified = false;
   if (!parseFailure) {
     credentialKey = webDavCredentialCache.keyFor(username, password);
-    cachedUser = loadUsers().find((entry) => sameUsername(entry.username, username));
+    cachedUser = loadUsers().find((entry) => entry.username === username);
     credentialVerified = webDavCredentialCache.isVerified(credentialKey, cachedUser);
   }
   const rejection = credentialVerified ? null : getLoginRejection(security);
@@ -1484,7 +1527,7 @@ async function authenticateWebDavRequest(req, res) {
     }
     // Re-validate against fresh data after every await: still exists, enabled, same password hash and sessionVersion.
     if (passwordOk) {
-      const current = loadUsers().find((entry) => sameUsername(entry.username, username));
+      const current = loadUsers().find((entry) => entry.username === username);
       const unchanged = Boolean(current) && !current.disabled && String(current.password || "") === snapshot.password && (current.sessionVersion || 0) === snapshot.sessionVersion;
       if (unchanged) {
         user = current;
@@ -1831,8 +1874,14 @@ function hasSharePassword(link) {
   return Boolean(link?.passwordHash || link?.password_hash);
 }
 
-function getSharePasswordCookieName(token) {
-  return `rootark_share_pwd_${token}`;
+function shareCookieId(req, token) {
+  // Capability HTTP requests identify only the public routing alias. The
+  // original bearer must never enter Cookie names, paths or response headers.
+  return req?.capabilityAlias || token;
+}
+
+function getSharePasswordCookieName(token, req = null) {
+  return `rootark_share_pwd_${shareCookieId(req, token)}`;
 }
 
 function getSharePasswordSessionMac(token, passwordHash, expiresAtMs) {
@@ -1853,9 +1902,9 @@ function setSharePasswordCookie(req, res, token, link) {
   if (!passwordHash || !Number.isFinite(linkExpiresAtMs) || expiresAtMs <= Date.now()) return;
 
   const mac = getSharePasswordSessionMac(token, passwordHash, expiresAtMs).toString("base64url");
-  res.cookie(getSharePasswordCookieName(token), `v1.${expiresAtMs}.${mac}`, {
+  res.cookie(getSharePasswordCookieName(token, req), `v1.${expiresAtMs}.${mac}`, {
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: req.capabilityAlias ? "strict" : "lax",
     secure: req.secure,
     expires: new Date(expiresAtMs),
   });
@@ -1866,7 +1915,7 @@ function hasValidSharePasswordSession(req, token, link) {
 
   let cookieValue = "";
   try {
-    cookieValue = getCookieValue(req, getSharePasswordCookieName(token));
+    cookieValue = getCookieValue(req, getSharePasswordCookieName(token, req));
   } catch {
     return false;
   }
@@ -1982,7 +2031,7 @@ function getCookieValue(req, name) {
 
 function setShareViewerCookie(req, res, token, viewerId, expiresAt) {
   const maxAge = Math.max(1, Math.min(SHARE_VIEW_SESSION_MS, expiresAt - Date.now()));
-  res.cookie(`rootark_share_${token}`, viewerId, {
+  res.cookie(`rootark_share_${shareCookieId(req, token)}`, viewerId, {
     httpOnly: true,
     sameSite: "strict",
     secure: req.secure,
@@ -1991,17 +2040,21 @@ function setShareViewerCookie(req, res, token, viewerId, expiresAt) {
 }
 
 function setShareDownloadReceiptCookie(req, res, token) {
-  res.cookie(`rootark_share_dl_${token}`, crypto.randomBytes(16).toString("base64url"), {
+  const alias = shareCookieId(req, token);
+  res.cookie(`rootark_share_dl_${alias}`, crypto.randomBytes(16).toString("base64url"), {
     httpOnly: false,
     sameSite: "strict",
     secure: req.secure,
     maxAge: 5 * 60 * 1000,
-    path: `/share/${token}`,
+    // The fragment landing page stays at /share/c after the exchange. Its
+    // JavaScript must be able to observe the receipt; an alias-only cookie
+    // path would be invisible there and leave the download UI blocked.
+    path: req.capabilityAlias ? "/share/c" : `/share/${alias}`,
   });
 }
 
-function renderPublicSharePage(token, scriptNonce) {
-  const safeToken = String(token).replace(/[^a-f0-9]/gi, "");
+function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
+  const safeToken = capabilityLanding ? "" : String(token).replace(/[^a-f0-9]/gi, "");
 
   return `<!doctype html>
 <html lang="pt-BR">
@@ -2243,7 +2296,13 @@ function renderPublicSharePage(token, scriptNonce) {
       </section>
     </main>
     <script nonce="${scriptNonce}">
-      const token = "${safeToken}";
+      let token = "${safeToken}";
+      const capabilityLanding = ${capabilityLanding ? "true" : "false"};
+      // Only volatile memory retains the original fragment for Copy / QR.
+      // The request target and every subsequent Cookie use an unrelated
+      // server-generated alias; never persist the bearer in Web Storage.
+      let originalShareUrl = window.location.href;
+      let capabilitySecret = "";
       const fileName = document.getElementById("fileName");
       const status = document.getElementById("status");
       const passwordBox = document.getElementById("passwordBox");
@@ -2326,7 +2385,9 @@ function renderPublicSharePage(token, scriptNonce) {
           if (data.remainingDownloads === 0) status.textContent = "Limite de downloads atingido.";
         } catch {
           downloadButton.disabled = true;
-          status.textContent = "Nao foi possivel atualizar os limites. Recarregue a pagina.";
+          status.textContent = capabilityLanding
+            ? "A sessao temporaria expirou. Abra novamente o link original."
+            : "Nao foi possivel atualizar os limites. Recarregue a pagina.";
         }
       }
 
@@ -2438,30 +2499,141 @@ function renderPublicSharePage(token, scriptNonce) {
         }
       });
 
-      qrButton.addEventListener("click", () => {
+      qrButton.addEventListener("click", async () => {
         qrBox.classList.toggle("hidden");
         if (!qrBox.dataset.loaded) {
-          qrBox.innerHTML = '<img alt="QR Code do link" src="/share/' + token + '/qr" />';
-          qrBox.dataset.loaded = "1";
+          if (capabilityLanding) {
+            if (!capabilitySecret) return;
+            try {
+              const response = await fetch("/share/c/qr", {
+                method: "POST", credentials: "same-origin", cache: "no-store",
+                redirect: "error", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ token: capabilitySecret }),
+              });
+              if (!response.ok || !String(response.headers.get("content-type") || "")
+                .startsWith("image/png")) throw new Error("QR unavailable");
+              const blob = await response.blob();
+              const objectUrl = URL.createObjectURL(blob);
+              const image = document.createElement("img");
+              image.alt = "QR Code do link";
+              image.onload = () => URL.revokeObjectURL(objectUrl);
+              image.onerror = () => URL.revokeObjectURL(objectUrl);
+              image.src = objectUrl;
+              qrBox.replaceChildren(image);
+              qrBox.dataset.loaded = "1";
+            } catch {
+              status.textContent = "Nao foi possivel criar o QR Code.";
+            }
+          } else {
+            qrBox.innerHTML = '<img alt="QR Code do link" src="/share/' + token + '/qr" />';
+            qrBox.dataset.loaded = "1";
+          }
         }
       });
 
       copyButton.addEventListener("click", async () => {
         try {
-          await navigator.clipboard.writeText(window.location.href);
+          await navigator.clipboard.writeText(originalShareUrl);
           status.textContent = "Link copiado.";
         } catch {
           status.textContent = "Nao foi possivel copiar automaticamente.";
         }
       });
 
-      accessShare();
+      if (capabilityLanding) {
+        const secret = window.location.hash.slice(1);
+        // Strip the secret immediately, before any fetch/iframe/QR request.
+        window.history.replaceState(null, "", "/share/c");
+        if (!/^C[a-f0-9]{47}$/.test(secret)) {
+          fileName.textContent = "Link indisponivel";
+          status.textContent = "Abra novamente o link original para acessar este compartilhamento.";
+        } else {
+          capabilitySecret = secret;
+          originalShareUrl = window.location.origin + "/share/c#" + secret;
+          fetch("/share/c/exchange", {
+            method: "POST", credentials: "same-origin", cache: "no-store",
+            redirect: "error", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: secret }),
+          }).then(async (response) => {
+            if (!response.ok) throw new Error("capability unavailable");
+            const data = await response.json();
+            if (!/^[a-f0-9]{32}$/.test(data.handle)) throw new Error("invalid handle");
+            token = data.handle;
+            downloadForm.action = "/share/" + token + "/download";
+            await accessShare();
+          }).catch(() => {
+            fileName.textContent = "Link indisponivel";
+            status.textContent = "Nao foi possivel ativar este compartilhamento.";
+          });
+        }
+      } else {
+        accessShare();
+      }
     </script>
   </body>
 </html>`;
 }
 function buildPublicShareUrl(req, token) {
   return `${req.protocol}://${req.get("host")}/share/${token}`;
+}
+function isDirectLoopbackShareRequest(req) {
+  // This exception is only for the in-process test fixture. Production must
+  // prove HTTPS through the configured trusted-proxy chain or a TLS socket;
+  // loopback peer addresses are not proof that no reverse proxy is present.
+  if (NODE_ENV !== "test") return false;
+  const remoteAddress = String(req.socket?.remoteAddress || "");
+  if (!["::1", "127.0.0.1", "::ffff:127.0.0.1"].includes(remoteAddress)) return false;
+  const hasForwardedHeaders = Object.keys(req.headers || {}).some((name) =>
+    name === "forwarded" || name.startsWith("x-forwarded-") || name === "x-real-ip");
+  if (hasForwardedHeaders) return false;
+  // Express derives req.hostname/protocol from forwarded headers whenever the
+  // immediate peer is trusted. A local reverse proxy is still a proxy: an
+  // external caller must not gain the local-development exception by sending
+  // X-Forwarded-Host: localhost through a trusted loopback hop.
+  const trustProxy = app.get("trust proxy fn");
+  if (typeof trustProxy === "function") {
+    try {
+      if (trustProxy(remoteAddress, 0)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return ["localhost", "127.0.0.1", "[::1]"]
+    .includes(String(req.hostname || "").toLowerCase());
+}
+function capabilityPublicOrigin(req) {
+  const configured = String(process.env.ROOTARK_CAPABILITY_PUBLIC_ORIGIN || "").trim();
+  if (configured) {
+    try {
+      const url = new URL(configured);
+      // A canonical, operator-configured dedicated HTTPS origin avoids Host
+      // poisoning and prevents old host-only Csecret cookies from following
+      // newly generated capability links to the separate host.
+      if (url.protocol !== "https:" || url.username || url.password
+        || url.pathname !== "/" || url.search || url.hash
+        || !url.hostname || ![url.origin, `${url.origin}/`].includes(configured)) return null;
+      return url.origin;
+    } catch { return null; }
+  }
+  // The loopback exception exists only for disposable fixtures. Production
+  // must always have an operator-approved canonical HTTPS origin, regardless
+  // of Host, X-Forwarded-Host, or which address a reverse proxy uses.
+  if (NODE_ENV === "test" && isDirectLoopbackShareRequest(req)) {
+    return getExpectedOrigin(req, app.get("trust proxy fn"));
+  }
+  return null;
+}
+function capabilityStoreAvailable() {
+  // JSON public-links maps have no cross-process CAS or durable tombstone.
+  // A stale load+save racing revoke could resurrect a capability. Keep JSON
+  // fixtures in the explicit test sandbox only; real self-hosted capabilities
+  // require the local transactional SQLite repository (no cloud dependency).
+  return shouldUseDatabase() || NODE_ENV === "test";
+}
+function buildPublicCapabilityUrl(req, token) {
+  const origin = capabilityPublicOrigin(req);
+  if (!origin) throw new Error("Canonical capability origin unavailable");
+  return `${origin}/share/c#${token}`;
 }
 
 function redactShareTokenFromAuditValue(value, token) {
@@ -2521,7 +2693,11 @@ function shareFileIdentity(filePath, openedStats = null) {
   let handle;
   try {
     const stats = openedStats || (handle = openReadHandle(filePath)).stats;
-    const values = [stats.dev, stats.ino, stats.size, stats.birthtimeMs, stats.mtimeMs];
+    // ctime is not caller-restorable with ordinary fs.utimes; binding only to
+    // inode/size/birth/mtime allowed same-inode same-size rewrites followed by
+    // an mtime reset to silently replace an issued capability's bytes.
+    const values = [stats.dev, stats.ino, stats.size,
+      stats.birthtimeMs, stats.mtimeMs, stats.ctimeMs];
     if (values.some((value) => !Number.isFinite(value))) return null;
     return crypto.createHash("sha256").update(JSON.stringify(values)).digest("hex");
   } catch {
@@ -2536,7 +2712,9 @@ function shareCapabilityMatches(link, fileInfo, token, openedStats = null) {
   // loss of metadata_json, so corrupt capability records cannot downgrade.
   if (!token.startsWith("C") && link.shareKind === undefined) return true;
   const binding = link.resourceBinding;
-  if (link.shareKind !== "capability-v1" || binding?.version !== 1
+  // Earlier v1 identities without ctime cannot prove the pinned generation.
+  // Fail closed; owners must reissue rather than silently upgrading trust.
+  if (link.shareKind !== "capability-v1" || binding?.version !== 2
     || binding.folderId !== fileInfo.folderId || binding.fileName !== fileInfo.fileName
     || typeof binding.identity !== "string" || !/^[a-f0-9]{64}$/.test(binding.identity)) return false;
   const currentIdentity = shareFileIdentity(fileInfo.filePath, openedStats);
@@ -2573,7 +2751,7 @@ function getPublicShareCanPreview(fileName) {
 
 function getActiveShareViewer(req, token, link) {
   const { viewers } = cleanupShareViewers(link);
-  const viewerId = getCookieValue(req, `rootark_share_${token}`);
+  const viewerId = getCookieValue(req, `rootark_share_${shareCookieId(req, token)}`);
   if (!isShareViewerId(viewerId) || !Object.prototype.hasOwnProperty.call(viewers, viewerId)) return null;
   return { id: viewerId, viewer: viewers[viewerId] };
 }
@@ -2605,9 +2783,59 @@ function getShareLimitState(link) {
   };
 }
 
-function validateShareToken(rawToken) {
+const CAPABILITY_SESSION_MS = 5 * 60 * 1000;
+const MAX_CAPABILITY_SESSIONS = 8;
+function capabilitySessionHash(alias, cookie) {
+  return crypto.createHash("sha256").update("rootark:capability-http-session:v1\0")
+    .update(alias).update("\0").update(cookie).digest("hex");
+}
+
+function activeCapabilitySession(req, alias) {
+  if (!capabilityStoreAvailable()) return null;
+  if (!/^[a-f0-9]{32}$/.test(alias)) return null;
+  // Duplicate cookies are ambiguous across Path/Domain; reject rather than
+  // letting an attacker influence which credential the parser selects.
+  const cookieName = `rootark_cap_${alias}`;
+  const matches = String(req.headers.cookie || "").split(";").map((part) => part.trim())
+    .filter((part) => part.startsWith(`${cookieName}=`));
+  if (matches.length !== 1) return null;
+  const cookie = matches[0].slice(cookieName.length + 1);
+  if (!/^[a-f0-9]{64}$/.test(cookie)) return null;
+  const indexed = shouldUseDatabase() ? publicLinksRepository.findCapabilitySessionByAlias(alias) : null;
+  const candidates = shouldUseDatabase()
+    ? (indexed ? [[indexed.token, indexed.link, indexed.session]] : [])
+    : Object.entries(loadPublicLinks()).map(([token, link]) => [token, link, link?.capabilitySessions?.[alias]]);
+  for (const [token, link, session] of candidates) {
+    if (!/^C[a-f0-9]{47}$/.test(token) || link?.shareKind !== "capability-v1") continue;
+    if (!session || !/^[a-f0-9]{64}$/.test(session.hash || "")) continue;
+    const validUntil = new Date(session.expiresAt).getTime();
+    const linkExpiry = new Date(link.expiresAt).getTime();
+    if (!Number.isFinite(validUntil) || validUntil <= Date.now()
+      || !Number.isFinite(linkExpiry) || linkExpiry <= Date.now()
+      || validUntil > linkExpiry) return null;
+    const received = Buffer.from(capabilitySessionHash(alias, cookie), "hex");
+    const expected = Buffer.from(session.hash, "hex");
+    if (!crypto.timingSafeEqual(received, expected)) return null;
+    const info = getShareFileInfo(link);
+    if (!info || !shareCapabilityMatches(link, info, token)) return null;
+    return { token, alias };
+  }
+  return null;
+}
+
+function validateShareToken(rawToken, req = null) {
   const token = String(rawToken || "");
-  return /^[a-f0-9]{48}$/i.test(token) ? token : "";
+  // Old lower-case 48-hex shares remain compatible. Reserved uppercase C
+  // capabilities MUST NOT be retrievable by their original bearer pathname.
+  if (/^[a-f0-9]{48}$/.test(token)) return token;
+  if (req && /^[a-f0-9]{32}$/.test(token)) {
+    const session = activeCapabilitySession(req, token);
+    if (session) {
+      req.capabilityAlias = session.alias;
+      return session.token;
+    }
+  }
+  return "";
 }
 
 function requireSameOriginPublicShareMutation(req, res, next) {
@@ -2636,14 +2864,35 @@ function getShareAccessCookieRequired(link, countDownloadOncePerViewer = false) 
 }
 
 // Test-only pause points (NODE_ENV=test) used to race a permission change against an in-flight request.
-async function pauseShareAccessForTest(point) {
+async function pauseShareAccessForTest(point, operation = null) {
   if (process.env.NODE_ENV !== "test" || process.env.ROOTARK_TEST_SHARE_PAUSE_POINT !== point) return;
+  // The deterministic descriptor-substitution barrier belongs only to the
+  // download being attacked. Its preceding viewer POST must remain available.
+  if (point === "reserve" && process.env.ROOTARK_TEST_SHARE_PAUSE_MARKER
+    && operation !== "download") return;
+  if ((point === "exchange-commit" || point === "reserve") && process.env.ROOTARK_TEST_SHARE_PAUSE_MARKER) {
+    fs.writeFileSync(process.env.ROOTARK_TEST_SHARE_PAUSE_MARKER,
+      point === "exchange-commit" ? "snapshot-read-before-admission" : "before-descriptor-open");
+    if (process.env.ROOTARK_TEST_SHARE_PAUSE_RELEASE) {
+      const release = process.env.ROOTARK_TEST_SHARE_PAUSE_RELEASE;
+      const deadline = Date.now() + 15_000;
+      while (!fs.existsSync(release)) {
+        if (Date.now() >= deadline) throw new Error("Test exchange-commit release barrier expired");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      return;
+    }
+  }
   await new Promise((resolve) => setTimeout(resolve, Number(process.env.ROOTARK_TEST_SHARE_PAUSE_MS) || 0));
 }
 
 async function resolveShareAccess(req, res, token, options = {}) {
-  const links = loadPublicLinks();
-  const link = links[token];
+  const liveCapabilitySession = () => !req.capabilityAlias
+    || activeCapabilitySession(req, req.capabilityAlias)?.token === token;
+  if (!liveCapabilitySession()) return { status: 404, error: "Capacidade indisponivel" };
+  const databaseBacked = shouldUseDatabase();
+  let currentLinks = databaseBacked ? null : loadPublicLinks();
+  const link = databaseBacked ? loadPublicLinkByToken(token) : currentLinks[token];
   if (!link) return { status: 404, error: "Link indisponivel." };
 
   const expiresAt = new Date(link.expiresAt).getTime();
@@ -2704,8 +2953,9 @@ async function resolveShareAccess(req, res, token, options = {}) {
   // concurrent requests cannot consume the same final view/download allowance
   // or overwrite link metadata saved while this request was waiting.
   await pauseShareAccessForTest("reload");
-  let currentLinks = loadPublicLinks();
-  let currentLink = currentLinks[token];
+  currentLinks = databaseBacked ? null : loadPublicLinks();
+  let currentLink = databaseBacked ? loadPublicLinkByToken(token) : currentLinks[token];
+  if (!liveCapabilitySession()) return { status: 404, error: "Capacidade indisponivel" };
   if (!currentLink || currentLink.fileName !== link.fileName || (currentLink.folderId || ROOT_FOLDER_ID) !== (link.folderId || ROOT_FOLDER_ID)) {
     return { status: 404, error: "Link indisponivel." };
   }
@@ -2784,11 +3034,15 @@ async function resolveShareAccess(req, res, token, options = {}) {
     }
 
     currentLink = reservation.link;
-    currentLinks[token] = currentLink;
+    if (currentLinks) currentLinks[token] = currentLink;
     if (kind === "download") {
       downloadAlreadyCounted = Boolean(reservation.alreadyConsumed);
     }
-    if (shouldWriteLegacyJson()) fs.writeFileSync(PUBLIC_LINKS_FILE, JSON.stringify(currentLinks, null, 2));
+    if (shouldWriteLegacyJson()) {
+      const legacyLinks = currentLinks || loadPublicLinks();
+      legacyLinks[token] = currentLink;
+      fs.writeFileSync(PUBLIC_LINKS_FILE, JSON.stringify(legacyLinks, null, 2));
+    }
     broadcastDataChanged("shares");
     return null;
   };
@@ -2820,8 +3074,11 @@ async function resolveShareAccess(req, res, token, options = {}) {
   // Run synchronously as close as possible to streaming the bytes. The link
   // may change while the file lookup and authorization requests are awaited.
   const revalidateStreamAccess = (readHandle = null) => {
-    const latestLinks = loadPublicLinks();
-    const latestLink = latestLinks[token];
+    if (!liveCapabilitySession()) {
+      return { status: 404, error: "Capacidade indisponivel" };
+    }
+    const latestLinks = databaseBacked ? null : loadPublicLinks();
+    const latestLink = databaseBacked ? loadPublicLinkByToken(token) : latestLinks[token];
     if (!latestLink || latestLink.fileName !== currentLink.fileName
       || (latestLink.folderId || ROOT_FOLDER_ID) !== (currentLink.folderId || ROOT_FOLDER_ID)) {
       return { status: 404, error: "Link indisponivel." };
@@ -2900,7 +3157,7 @@ async function resolveShareAccess(req, res, token, options = {}) {
     if (failure) return failure;
   }
 
-  await pauseShareAccessForTest("reserve");
+  await pauseShareAccessForTest("reserve", options.operation);
   return {
     link: currentLink,
     fileInfo,
@@ -3889,7 +4146,10 @@ function canAccessEncryptedFile(req, metadata) {
   }
 
   if (level === "user-key" || level === "dual") {
-    return Array.from(getEncryptedAuthorizedUsers(metadata)).some((username) => sameUsername(username, req.user?.username));
+    // The stored key owner is an exact SQLite account principal. Case-folding
+    // here would let a distinct account with file ACL read access decrypt
+    // another principal's user-key ciphertext using that stored owner key.
+    return Array.from(getEncryptedAuthorizedUsers(metadata)).some((username) => username === req.user?.username);
   }
 
   return false;
@@ -4046,7 +4306,7 @@ function parseRangeHeader(rangeHeader, size) {
   };
 }
 
-function sendOptimizedFile(req, res, filePath, downloadName, dispositionType = "inline", options = {}) {
+async function sendOptimizedFile(req, res, filePath, downloadName, dispositionType = "inline", options = {}) {
   let readHandle;
   try {
     readHandle = openReadHandle(filePath);
@@ -4056,10 +4316,59 @@ function sendOptimizedFile(req, res, filePath, downloadName, dispositionType = "
     console.error("Erro ao abrir arquivo para transmissao:", error.message);
     return res.status(500).send("Nao foi possivel abrir o arquivo");
   }
-  const { fd, stats } = readHandle;
+  const { stats } = readHandle;
   const size = stats.size;
   const safeName = path.basename(downloadName || path.basename(filePath));
   const range = parseRangeHeader(req.headers.range, size);
+  if (range?.invalid) {
+    cleanupReadHandle(readHandle);
+    res.writeHead(416, {
+      "Content-Range": `bytes */${size}`,
+      "Accept-Ranges": "bytes",
+    });
+    res.end();
+    return;
+  }
+  let snapshotAbortController = null;
+  let releaseSnapshotBudget = null;
+  if (options.snapshotBeforeSend === true) {
+    snapshotAbortController = new AbortController();
+    const abortSnapshot = () => {
+      if (!snapshotAbortController.signal.aborted) {
+        snapshotAbortController.abort(new Error("Share client disconnected during snapshot"));
+      }
+    };
+    res.once("close", abortSnapshot);
+    req.once("aborted", abortSnapshot);
+    if (req.aborted || res.destroyed) abortSnapshot();
+    if (snapshotAbortController.signal.aborted) {
+      cleanupReadHandle(readHandle);
+      return;
+    }
+    releaseSnapshotBudget = privateShareSnapshotBudget.reserve(size);
+    if (!releaseSnapshotBudget) {
+      cleanupReadHandle(readHandle);
+      res.setHeader("Retry-After", "5");
+      return res.status(503).type("text/plain").send("Compartilhamento temporariamente ocupado.");
+    }
+    readHandle.cleanupCallback = releaseSnapshotBudget;
+    releaseSnapshotBudget = null;
+    try {
+      readHandle = await snapshotReadHandle(filePath, readHandle, { signal: snapshotAbortController.signal });
+    } catch (error) {
+      if (snapshotAbortController.signal.aborted || req.aborted || res.destroyed) return;
+      const unavailable = new Set(["ENOENT", "ENOTDIR", "ELOOP", "FILE_NOT_REGULAR", "FILE_HANDLE_CHANGED"]);
+      const safeCode = safeSnapshotErrorCode(error);
+      if (unavailable.has(safeCode)) return res.status(404).send("Arquivo nao encontrado");
+      console.error("Erro ao preparar snapshot para transmissao:", safeCode);
+      return res.status(500).send("Nao foi possivel preparar o arquivo");
+    }
+    if (snapshotAbortController.signal.aborted || req.aborted || res.destroyed) {
+      cleanupReadHandle(readHandle);
+      return;
+    }
+  }
+  const { fd } = readHandle;
   const cacheControl = options.cacheControl || "private, max-age=3600";
   const highWaterMark = Number(options.highWaterMark) || 1024 * 1024;
   // Versioned legacy migration signs/pins the historical upload date, not
@@ -4070,31 +4379,25 @@ function sendOptimizedFile(req, res, filePath, downloadName, dispositionType = "
     lastModified = options.lastModified;
     if (typeof lastModified !== "string" || !Number.isFinite(Date.parse(lastModified))
       || new Date(lastModified).toUTCString() !== lastModified) {
-      try { fs.closeSync(fd); } catch {}
+      cleanupReadHandle(readHandle);
       return res.status(409).send("Metadados historicos da versao indisponiveis");
     }
   }
 
-  if (range?.invalid) {
-    try { fs.closeSync(fd); } catch {}
-    res.writeHead(416, {
-      "Content-Range": `bytes */${size}`,
-      "Accept-Ranges": "bytes",
-    });
-    res.end();
-    return;
-  }
-
   if (typeof options.beforeSend === "function") {
+    if (req.aborted || res.destroyed || snapshotAbortController?.signal.aborted) {
+      cleanupReadHandle(readHandle);
+      return;
+    }
     let rejection;
     try {
       rejection = options.beforeSend(readHandle);
     } catch {
-      try { fs.closeSync(fd); } catch {}
+      cleanupReadHandle(readHandle);
       return res.status(500).send("Erro ao autorizar transmissao");
     }
     if (rejection) {
-      try { fs.closeSync(fd); } catch {}
+      cleanupReadHandle(readHandle);
       if (typeof options.onBeforeSendReject === "function") return options.onBeforeSendReject(rejection);
       return res.status(rejection.status || 403).type("text/plain").send(rejection.error || "Link indisponivel.");
     }
@@ -4111,6 +4414,7 @@ function sendOptimizedFile(req, res, filePath, downloadName, dispositionType = "
   if (isActiveContentFile(safeName)) commonHeaders["Content-Security-Policy"] = "sandbox; default-src 'none'";
 
   const streamOptions = { highWaterMark };
+  if (readHandle.cleanupPath) streamOptions.start = 0;
   let statusCode = 200;
   let headers = {
     ...commonHeaders,
@@ -4132,8 +4436,12 @@ function sendOptimizedFile(req, res, filePath, downloadName, dispositionType = "
   try {
     res.writeHead(statusCode, headers);
     stream = fs.createReadStream(null, { ...streamOptions, fd, autoClose: true });
+    // Ownership of fd is transferred to ReadStream. Cleanup must never close
+    // the numeric descriptor again after Node has auto-closed it.
+    readHandle.fdOwned = false;
+    if (readHandle.cleanupPath) readHandle.fdTransferredToStream = true;
   } catch (error) {
-    try { fs.closeSync(fd); } catch {}
+    cleanupReadHandle(readHandle);
     if (!res.headersSent) return res.status(500).send("Erro ao transmitir arquivo");
     return res.destroy(error);
   }
@@ -4143,9 +4451,10 @@ function sendOptimizedFile(req, res, filePath, downloadName, dispositionType = "
     if (!res.headersSent) res.status(500).end("Erro ao transmitir arquivo");
     else res.destroy(error);
   });
+  stream.once("close", () => cleanupReadHandle(readHandle));
 
-  req.on("close", () => {
-    if (!res.writableEnded) stream.destroy();
+  res.once("close", () => {
+    if (!res.writableEnded && !stream.destroyed) stream.destroy();
   });
 
   stream.pipe(res);
@@ -4277,7 +4586,9 @@ function hasFileAccess(req, folder, fileName, entries = loadFilePermissions(), e
 
   return (
     permissions.public ||
-    sameUsername(permissions.owner, req.user?.username) ||
+    // Usernames are distinct case-sensitive account principals in login/DB.
+    // Case-folding would disclose another account's private file bytes.
+    permissions.owner === req.user?.username ||
     Boolean(userAccess?.read) ||
     Boolean(userAccess?.edit)
   );
@@ -4292,7 +4603,9 @@ function hasFileEditAccess(req, folder, fileName, entries = loadFilePermissions(
   if (!entry) return Boolean(req.user?.permissions?.delete);
 
   const permissions = normalizeFilePermissionEntry(entry);
-  if (sameUsername(permissions.owner, req.user?.username)) return true;
+  // A case-colliding account is not the original file owner and must not
+  // modify its ACL, content or other owner-controlled file state.
+  if (permissions.owner === req.user?.username) return true;
   if (permissions.public && Object.keys(permissions.users).length === 0) {
     return Boolean(req.user?.permissions?.delete);
   }
@@ -4305,7 +4618,11 @@ function hasPublicShareAccess(req, folder, fileName, entries = loadFilePermissio
   if (restoreProviderOrphans.isSuppressed(folder.id, fileName, "uploads", orphanSnapshot)) return canManageAccess(req);
   if (canManageAccess(req)) return true;
   const owner = getFilePermissionEntry(folder.id, fileName, entries)?.owner;
-  return typeof owner === "string" && owner.trim() !== "" && !sameUsername(owner, "sistema") && sameUsername(owner, req.user?.username);
+  // Authentication and the account store distinguish "Alice" from "alice".
+  // A different account with only a case-colliding name must never mint a
+  // public capability for the owner's private file.
+  return typeof owner === "string" && owner.trim() !== "" && !sameUsername(owner, "sistema")
+    && owner === req.user?.username;
 }
 
 function hasReadableFolderAccess(req, folder) {
@@ -5039,6 +5356,9 @@ async function decompressUploadedFileIfNeeded(req) {
 }
 
 async function repairCompressedTempUploads(directory = path.resolve("./temp")) {
+  // The chunk ledger owns this subtree. Raw opens/closes of its SQLite files
+  // can release the live connection's POSIX WAL locks; parts are opaque bytes.
+  if (sameChunkStoragePath(directory, CHUNK_UPLOAD_DIR)) return;
   if (!fs.existsSync(directory)) return;
 
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -5083,9 +5403,11 @@ function cleanupOrphanTempUploads(directory = path.resolve("./temp")) {
   }
 
   const now = Date.now();
+  const privateShareSnapshotDirectory = getPrivateShareSnapshotDirectory();
   const walk = (currentDir) => {
     for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
       const fullPath = path.join(currentDir, entry.name);
+      if (path.resolve(fullPath) === privateShareSnapshotDirectory) continue;
       if (fullPath.startsWith(CHUNK_UPLOAD_DIR)) continue;
       if (fullPath.startsWith(SIMPLE_UPLOAD_INCOMING_DIR)) continue;
 
@@ -5229,7 +5551,9 @@ async function findPendingApprovalTarget(req, requestedFolder, fileName, { allow
 function canAccessPendingFile(req, folderId, fileName) {
   if (req.user?.permissions?.listPending) return true;
   const owner = getPendingUploadOwner(folderId, fileName);
-  return Boolean(owner && sameUsername(owner, req.user?.username));
+  // Account principals are case-sensitive in login and SQLite. A user with
+  // upload permission must not preview a case-colliding owner's pending bytes.
+  return Boolean(owner && owner === req.user?.username);
 }
 
 function resolveScopedFile(scope, rawName, rawFolderId = ROOT_FOLDER_ID) {
@@ -6166,6 +6490,18 @@ const WORKSPACE_CONTENT_SECURITY_POLICY = independentCatalogConnectOrigins.lengt
   : APP_CONTENT_SECURITY_POLICY;
 app.use((req, res, next) => {
   const isWorkspace = req.path === "/" || req.path === "/index.html";
+  // One-way migration of legacy capability cookies that carried the Csecret
+  // in their NAME on the old main host. We cannot undo the browser's first
+  // request header (operators must redact proxy Cookie logs), but deleting
+  // only these names avoids logging out unrelated authenticated users and
+  // stops their propagation on subsequent requests. New capabilities must be
+  // issued on a dedicated canonical origin, never this legacy cookie host.
+  const oldCapabilityCookieNames = [...new Set(String(req.headers.cookie || "")
+    .split(";").map((part) => part.trim().split("=", 1)[0])
+    .filter((name) => /^rootark_share_(?:pwd_)?C[a-f0-9]{47}$/.test(name)))].slice(0, 16);
+  for (const name of oldCapabilityCookieNames) {
+    res.clearCookie(name, { path: "/" });
+  }
   res.setHeader("Content-Security-Policy",
     isWorkspace ? WORKSPACE_CONTENT_SECURITY_POLICY : APP_CONTENT_SECURITY_POLICY);
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
@@ -6190,8 +6526,32 @@ if ((NODE_ENV === "development" || NODE_ENV === "test")
       { dotfiles: "allow" }));
 }
 app.use(express.static("./public"));
+const loadCurrentUser = (username) => loadUsers().find((user) => user.username === username);
+const loadCurrentAuthenticatedUser = (username) => loadUsers({ failOnDatabaseError: true }).find((user) => user.username === username);
+const authenticate = createAuthenticate({ jwt, jwtSecret: JWT_SECRET, loadUser: loadCurrentAuthenticatedUser, normalizeUserPermissions });
+const authenticateRealtimeToken = createRealtimeAuthenticator({ jwt, jwtSecret: JWT_SECRET, loadUser: loadCurrentUser, normalizeUserPermissions });
+const requestedZk10LegacyHttpStrict = String(process.env.ROOTARK_ZK10_SYNC_CUTOVER_STRICT || "").trim();
+const strictZk10LegacyHttpEgress = requestedZk10LegacyHttpStrict !== ""
+  && requestedZk10LegacyHttpStrict !== "0" && requestedZk10LegacyHttpStrict !== "off";
+// DEV-OFF owner-original-byte ingress fence. It is intentionally deny-only:
+// neither a JWT nor multipart owner-signature fields can establish a signed
+// pre-upload digest, a current independent issuer, or an off-host floor.
+// Keep the existing in-memory peer/API rate limits ahead of authentication,
+// then deny BEFORE body parsing, folder preparation or Multer can stage bytes.
+// The account-scoped chunk limiter (possibly SQLite) is deliberately later.
 app.post("/upload-chunk", uploadChunkPeerRateLimit);
 app.use(apiRequestRateLimit);
+app.use((req, res, next) => {
+  if (!strictZk10LegacyHttpEgress) return next();
+  const simple = (req.method === "POST" || req.method === "PUT")
+    && /^\/upload\/?$/i.test(req.path);
+  const chunk = req.method === "POST" && /^\/upload-chunk\/?$/i.test(req.path);
+  if (!simple && !chunk) return next();
+  return authenticate(req, res, () => res.status(503).set("Cache-Control", "no-store").json({
+    error: "ZK10 independent owner-signed original-byte ingress authority unavailable",
+    code: "ZK10_EXTERNAL_AUTHORITY_UNAVAILABLE",
+  }));
+});
 app.use((req, res, next) => {
   if (WEBDAV_ENABLED && isWebDavRequestPath(req.path)) return next();
   if (shouldDeferZk1JsonParsing(req, {
@@ -6200,10 +6560,6 @@ app.use((req, res, next) => {
   if (req.path === "/sync/v1" || req.path.startsWith("/sync/v1/")) return syncJsonParser(req, res, next);
   return express.json()(req, res, next);
 });
-const loadCurrentUser = (username) => loadUsers().find((user) => user.username === username);
-const loadCurrentAuthenticatedUser = (username) => loadUsers({ failOnDatabaseError: true }).find((user) => user.username === username);
-const authenticate = createAuthenticate({ jwt, jwtSecret: JWT_SECRET, loadUser: loadCurrentAuthenticatedUser, normalizeUserPermissions });
-const authenticateRealtimeToken = createRealtimeAuthenticator({ jwt, jwtSecret: JWT_SECRET, loadUser: loadCurrentUser, normalizeUserPermissions });
 
 // Deliberately opt-in, development/test only. The shared /ws socket already
 // authenticates and limits the session; the room broker rechecks the current
@@ -6452,9 +6808,6 @@ function registerExperimentalP2p() {
 // There is no off-host monotonic floor or external authority in this process.
 // Install before the route handlers so HEAD, If-None-Match, Range and file
 // streams cannot produce legacy metadata, 304s or bytes under strict cutover.
-const requestedZk10LegacyHttpStrict = String(process.env.ROOTARK_ZK10_SYNC_CUTOVER_STRICT || "").trim();
-const strictZk10LegacyHttpEgress = requestedZk10LegacyHttpStrict !== ""
-  && requestedZk10LegacyHttpStrict !== "0" && requestedZk10LegacyHttpStrict !== "off";
 const legacyAuthenticatedHttpReadPaths = [
   /^\/files\/(?:search|[^/]+)\/?$/i,
   /^\/list\/?$/i,
@@ -7167,6 +7520,12 @@ function handleChunkUploadSingle(req, res, next) {
       if (req.file && typeof req[CHUNK_UPLOAD_INCOMING_FILE_PATH] === "string") {
         Object.defineProperty(req.file, CHUNK_UPLOAD_INCOMING_FILE_PATH, { value: req[CHUNK_UPLOAD_INCOMING_FILE_PATH] });
       }
+      const hintedUploadId = req.get("X-Rootark-Upload-Id");
+      if (typeof hintedUploadId === "string" && req.body?.uploadId !== hintedUploadId) {
+        removeAndReleaseChunkUploadIncoming(req);
+        res.status(400).json({ error: "Identificador da sessão de upload inconsistente" });
+        return;
+      }
       if (req.file) {
         try {
           const incomingPath = getChunkUploadIncomingFilePath(req.file);
@@ -7203,9 +7562,30 @@ function reserveChunkUploadBeforeMulter(req, res, next) {
   }
   const operationId = crypto.randomBytes(16).toString("hex");
   try {
+    let legacySessionKey = null;
+    const hintedUploadId = req.get("X-Rootark-Upload-Id");
+    if (typeof hintedUploadId === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(hintedUploadId)) {
+      const folderId = req.uploadFolder?.id || ROOT_FOLDER_ID;
+      const sessionKey = `${folderId}/${hintedUploadId}`;
+      if (chunkUploadQuota.isLegacySession(sessionKey, req.user?.username)) {
+        const sessionDir = getChunkSessionDir(folderId, hintedUploadId);
+        const metadataFile = sessionDir && readChunkMetadataFile(path.join(sessionDir, "metadata.json"));
+        let metadata = null;
+        try { if (metadataFile?.links === 1n) metadata = JSON.parse(metadataFile.contents); }
+        catch { metadata = null; }
+        const validMetadata = metadata && metadata[CHUNK_UPLOAD_RESUME_BLOCKED_METADATA_KEY] !== true && !isChunkSessionExpiredMarker(metadata) &&
+          (isValidChunkSessionMetadata(metadata, hintedUploadId, folderId) || isValidLegacyChunkSessionMetadata(metadata, hintedUploadId, folderId));
+        if (!validMetadata || metadata.uploadedBy !== req.user?.username || metadata.uploaderSessionVersion !== req.user?.sessionVersion) {
+          return res.status(409).json({ error: "Sessao de upload indisponivel; inicie um novo envio" });
+        }
+        legacySessionKey = sessionKey;
+        req[CHUNK_UPLOAD_LEGACY_SESSION_AUTHORIZED] = true;
+      }
+    }
     chunkUploadQuota.reserve({
       operationId,
       accountKey: req.user?.username,
+      legacySessionKey,
       reservedBytes: SINGLE_UPLOAD_MAX_BYTES,
       relativePath: path.join("incoming", operationId),
     });
@@ -7220,6 +7600,12 @@ function reserveChunkUploadBeforeMulter(req, res, next) {
   } catch (error) {
     if (error.code === "CHUNK_QUOTA_EXCEEDED") {
       return res.status(507).json({ error: "Espaco temporario de upload insuficiente. Tente novamente depois que outros envios forem concluídos.", code: "CHUNK_QUOTA_EXCEEDED" });
+    }
+    if (error.code === "CHUNK_QUOTA_LEGACY_ACCOUNT_QUARANTINED") {
+      return res.status(409).json({ error: "Conclua ou remova as sessões antigas de upload antes de iniciar um novo envio.", code: error.code });
+    }
+    if (error.code === "CHUNK_QUOTA_SESSION_OWNER_MISMATCH") {
+      return res.status(409).json({ error: "Sessao de upload indisponivel; inicie um novo envio" });
     }
     console.error("[chunk-upload] quota reservation failed:", error.code || error.name || "operation_failed");
     return res.status(503).json({ error: "O armazenamento temporario de blocos esta indisponivel.", code: "CHUNK_QUOTA_UNAVAILABLE" });
@@ -7337,13 +7723,39 @@ function getChunkAssemblySizeIfCompleting(sessionDir, totalChunks, incomingIndex
     }
     if (stats.isSymbolicLink() || !stats.isFile() || stats.nlink !== 1) throw new Error("Unsafe chunk part");
     const operation = operationsByPath.get(path.relative(CHUNK_UPLOAD_DIR, partPath));
-    if (!operation || operation.state !== "part_committed" || operation.accountKey !== accountKey.trim().toLowerCase() || operation.chargeBytes !== stats.size) {
+    if (!operation || operation.state !== "part_committed" || !quotaAccountKeyMayBelongToUsername(operation.accountKey, accountKey) || operation.chargeBytes !== stats.size) {
       throw new Error("Chunk part does not match its quota charge");
     }
     totalBytes += stats.size;
     if (!Number.isSafeInteger(totalBytes)) throw new Error("Chunk assembly size is unsafe");
   }
   return totalBytes;
+}
+
+function parseChunkHandoffDestination(value) {
+  if (typeof value !== "string") return null;
+  const separator = value.lastIndexOf("#");
+  if (separator < 1) return null;
+  const encodedName = value.slice(0, separator);
+  const sizeAndProof = value.slice(separator + 1);
+  const ownerSeparator = sizeAndProof.indexOf("@");
+  const sizeText = ownerSeparator < 0 ? sizeAndProof : sizeAndProof.slice(0, ownerSeparator);
+  const ownerProof = ownerSeparator < 0 ? null : sizeAndProof.slice(ownerSeparator + 1);
+  if (!encodedName || encodedName.length > 1024 || !/^(0|[1-9]\d*)$/.test(sizeText)
+    || (ownerProof !== null && !/^[a-f0-9]{64}$/.test(ownerProof))) return null;
+  const expectedSize = Number(sizeText);
+  if (!Number.isSafeInteger(expectedSize)) return null;
+  let fileName;
+  try { fileName = decodeURIComponent(encodedName); }
+  catch { return null; }
+  if (!fileName || fileName === "." || fileName === ".." || path.basename(fileName) !== fileName
+    || /[\\/]/.test(fileName) || encodeURIComponent(fileName) !== encodedName) return null;
+  return { fileName, encodedName, expectedSize, ownerProof };
+}
+
+function matchesChunkHandoffOwnerProof(ownerProof, username) {
+  return typeof username === "string" && typeof ownerProof === "string"
+    && crypto.createHash("sha256").update(username, "utf8").digest("hex") === ownerProof;
 }
 
 function removeAndReleaseChunkAssembly(req, sessionDir) {
@@ -7360,14 +7772,11 @@ function removeAndReleaseChunkAssembly(req, sessionDir) {
     if (operation.state === "handoff_pending") {
       const [folderId, uploadId] = String(operation.sessionKey || "").split("/");
       const handoffParts = operation.relativePath.split(/[\\/]/);
-      const destinationWithSize = handoffParts[2] || "";
-      const separator = destinationWithSize.lastIndexOf("#");
-      const encodedName = separator < 0 ? destinationWithSize : destinationWithSize.slice(0, separator);
-      const sizeText = separator < 0 ? String(operation.chargeBytes) : destinationWithSize.slice(separator + 1);
-      if (handoffParts.length !== 3 || handoffParts[0] !== "handoff" || handoffParts[1] !== folderId || folderId !== String(operation.sessionKey).split("/")[0] || uploadId !== path.basename(sessionDir) || !/^(0|[1-9]\\d*)$/.test(sizeText)) return false;
-      const expectedSize = Number(sizeText);
-      const fileName = decodeURIComponent(encodedName);
-      if (!Number.isSafeInteger(expectedSize) || expectedSize !== operation.chargeBytes || !fileName || path.basename(fileName) !== fileName || /[\\/]/.test(fileName)) return false;
+      const parsedHandoff = parseChunkHandoffDestination(handoffParts[2]);
+      if (!parsedHandoff || handoffParts.length !== 3 || handoffParts[0] !== "handoff" || handoffParts[1] !== folderId
+        || uploadId !== path.basename(sessionDir) || parsedHandoff.expectedSize !== operation.chargeBytes) return false;
+      if (parsedHandoff.ownerProof !== null && !matchesChunkHandoffOwnerProof(parsedHandoff.ownerProof, req?.user?.username)) return false;
+      const { fileName, expectedSize } = parsedHandoff;
       handoffExpectedSize = expectedSize;
       const folderPaths = ensureFolderDirectories(folderId);
       const destinationPath = path.join(folderPaths.tempDir, fileName);
@@ -8421,7 +8830,7 @@ function readLegacyChunkQuotaOperations({ includeOperations = true, applyDeferre
     filesToSecure.set(resolved, identity);
     return identity;
   };
-  const readyLedgerSessionEntriesAreSafe = (entries, sessionPath, sessionKey, totalChunks) => {
+  const readyLedgerSessionEntriesAreSafe = (entries, sessionPath, sessionKey, totalChunks, metadata) => {
     const operations = chunkUploadQuota?.operationsForSession(sessionKey) || [];
     const normalizeRelativePath = (relativePath) => {
       const normalized = relativePath.split(/[\\/]/).join("/");
@@ -8468,8 +8877,10 @@ function readLegacyChunkQuotaOperations({ includeOperations = true, applyDeferre
         const encodedNameAndSize = segments[2];
         const sizeSeparator = encodedNameAndSize.lastIndexOf("#");
         const encodedName = sizeSeparator > 0 ? encodedNameAndSize.slice(0, sizeSeparator) : "";
-        const sizeText = sizeSeparator > 0 ? encodedNameAndSize.slice(sizeSeparator + 1) : "";
+        const parsedHandoff = parseChunkHandoffDestination(encodedNameAndSize);
+        const sizeText = parsedHandoff?.expectedSize;
         if (!encodedName || !/^(0|[1-9]\d*)$/.test(sizeText)) return false;
+        if (parsedHandoff?.ownerProof !== null && !matchesChunkHandoffOwnerProof(parsedHandoff.ownerProof, metadata?.uploadedBy)) return false;
         const expectedSize = Number(sizeText);
         if (!Number.isSafeInteger(expectedSize) || expectedSize !== operation.chargeBytes) return false;
         let fileName;
@@ -8524,7 +8935,11 @@ function readLegacyChunkQuotaOperations({ includeOperations = true, applyDeferre
       const sessionKey = `${entry.name}/${sessionEntry.name}`;
       if (!entries.length) {
         const existingOperation = chunkUploadQuota?.operationsForSession(sessionKey)[0];
-        sessions.set(sessionKey, existingOperation?.accountKey || CHUNK_UPLOAD_UNATTRIBUTED_ACCOUNT_KEY);
+        sessions.set(sessionKey, {
+          accountKey: existingOperation?.accountKey || CHUNK_UPLOAD_UNATTRIBUTED_ACCOUNT_KEY,
+          accountKeyIsQuotaKey: Boolean(existingOperation),
+          allowLegacySession: false,
+        });
         continue;
       }
       const metadataPath = path.join(sessionPath, "metadata.json");
@@ -8534,7 +8949,11 @@ function readLegacyChunkQuotaOperations({ includeOperations = true, applyDeferre
       const metadata = JSON.parse(metadataFile.contents);
       if (isChunkSessionExpiredMarker(metadata)) {
         const existingOperation = chunkUploadQuota?.operationsForSession(sessionKey)[0];
-        sessions.set(sessionKey, existingOperation?.accountKey || CHUNK_UPLOAD_UNATTRIBUTED_ACCOUNT_KEY);
+        sessions.set(sessionKey, {
+          accountKey: existingOperation?.accountKey || CHUNK_UPLOAD_UNATTRIBUTED_ACCOUNT_KEY,
+          accountKeyIsQuotaKey: Boolean(existingOperation),
+          allowLegacySession: false,
+        });
         if (!chunkSessionEntriesAreSafe(entries)) throw new Error("Unsafe expired chunk tombstone contents");
         for (const part of entries) {
           if (part.name === "metadata.json") continue;
@@ -8548,10 +8967,10 @@ function readLegacyChunkQuotaOperations({ includeOperations = true, applyDeferre
       const valid = isValidChunkSessionMetadata(metadata, sessionEntry.name, entry.name) || isValidLegacyChunkSessionMetadata(metadata, sessionEntry.name, entry.name);
       const safeEntries = includeOperations
         ? chunkSessionEntriesAreSafe(entries, metadata.totalChunks)
-        : readyLedgerSessionEntriesAreSafe(entries, sessionPath, sessionKey, metadata.totalChunks);
+        : readyLedgerSessionEntriesAreSafe(entries, sessionPath, sessionKey, metadata.totalChunks, metadata);
       if (!valid || !safeEntries) throw new Error("Unattributable legacy chunk session");
       if (!metadata.uploadedBy || typeof metadata.uploadedBy !== "string") throw new Error("Unattributable legacy chunk owner");
-      sessions.set(sessionKey, metadata.uploadedBy);
+      sessions.set(sessionKey, { accountKey: metadata.uploadedBy, allowLegacySession: true, allowLegacySessionCreation: true });
       if (!includeOperations) continue;
       for (const part of entries) {
         if (part.name === "metadata.json") continue;
@@ -8636,7 +9055,7 @@ function readLegacyChunkQuotaOperations({ includeOperations = true, applyDeferre
       }
     }
   }
-  return { operations: rows, sessions: [...sessions].map(([sessionKey, accountKey]) => ({ sessionKey, accountKey })) };
+  return { operations: rows, sessions: [...sessions].map(([sessionKey, owner]) => ({ sessionKey, ...owner })) };
 }
 
 function getChunkQuotaOperationFile(operation, { repairPermissions = true } = {}) {
@@ -8661,7 +9080,7 @@ function validateChunkQuotaOperationsBeforeRecovery(operations) {
   const sessionOperations = new Map();
   for (const operation of operations) {
     if (!operation || !/^[a-zA-Z0-9_-]{1,120}$/.test(operation.operationId || "") ||
-        typeof operation.accountKey !== "string" || operation.accountKey !== operation.accountKey.trim().toLowerCase() || !operation.accountKey ||
+        !isValidQuotaAccountKey(operation.accountKey) ||
         !Number.isSafeInteger(operation.chargeBytes) || operation.chargeBytes < 0 ||
         typeof operation.ownerInstanceId !== "string" || !operation.ownerInstanceId ||
         !Number.isSafeInteger(operation.ownerPid) || operation.ownerPid <= 0) {
@@ -8709,18 +9128,12 @@ function validateChunkQuotaOperationsBeforeRecovery(operations) {
         segments.length === 3 && segments[0] === "handoff" && segments[1] === sessionParts[0]) {
       const marker = segments[2].lastIndexOf("#");
       const encodedName = marker > 0 ? segments[2].slice(0, marker) : "";
-      const sizeText = marker > 0 ? segments[2].slice(marker + 1) : "";
-      if (!encodedName || encodedName.length > 1024 || !/^(0|[1-9]\d*)$/.test(sizeText)) throw new Error("Invalid chunk handoff quota path");
-      const expectedSize = Number(sizeText);
+      const parsed = parseChunkHandoffDestination(segments[2]);
+      if (!parsed || parsed.encodedName !== encodedName) throw new Error("Invalid chunk handoff quota path");
+      const expectedSize = parsed.expectedSize;
       if (!Number.isSafeInteger(expectedSize) ||
           (operation.state === "handed_off" ? operation.chargeBytes !== 0 : operation.chargeBytes !== expectedSize)) {
         throw new Error("Invalid chunk handoff quota charge");
-      }
-      let fileName;
-      try { fileName = decodeURIComponent(encodedName); }
-      catch { throw new Error("Invalid encoded chunk handoff filename"); }
-      if (!fileName || fileName === "." || fileName === ".." || path.basename(fileName) !== fileName || /[\\/]/.test(fileName) || encodeURIComponent(fileName) !== encodedName) {
-        throw new Error("Unsafe chunk handoff filename");
       }
     } else {
       throw new Error("Chunk quota operation state does not match its owned path");
@@ -8793,7 +9206,7 @@ function validateChunkQuotaOperationsBeforeRecovery(operations) {
         delete completedMetadata[CHUNK_UPLOAD_RESUME_BLOCKED_METADATA_KEY];
         delete completedMetadata.__chunkQuotaHandoffComplete;
         if (!(isValidChunkSessionMetadata(completedMetadata, uploadId, folderId) || isValidLegacyChunkSessionMetadata(completedMetadata, uploadId, folderId)) ||
-            typeof metadata.uploadedBy !== "string" || metadata.uploadedBy.trim().toLowerCase() !== sessionAccounts.get(sessionKey) ||
+            typeof metadata.uploadedBy !== "string" || !quotaAccountKeyMayBelongToUsername(sessionAccounts.get(sessionKey), metadata.uploadedBy) ||
             handoffRows.length !== 1 || handoffRows[0].state !== "handed_off" ||
             sessionRows.some((operation) => operation.state !== "part_committed" && operation.state !== "handed_off")) {
           throw new Error("Completed chunk handoff metadata does not match its quota owner");
@@ -8803,14 +9216,14 @@ function validateChunkQuotaOperationsBeforeRecovery(operations) {
       const unblockedMetadata = { ...metadata };
       delete unblockedMetadata[CHUNK_UPLOAD_RESUME_BLOCKED_METADATA_KEY];
       if (!(isValidChunkSessionMetadata(unblockedMetadata, uploadId, folderId) || isValidLegacyChunkSessionMetadata(unblockedMetadata, uploadId, folderId)) ||
-          typeof metadata.uploadedBy !== "string" || metadata.uploadedBy.trim().toLowerCase() !== sessionAccounts.get(sessionKey) ||
+          typeof metadata.uploadedBy !== "string" || !quotaAccountKeyMayBelongToUsername(sessionAccounts.get(sessionKey), metadata.uploadedBy) ||
           sessionRows.some((operation) => operation.state !== "part_committed")) {
         throw new Error("Blocked chunk session owner cannot be verified before quota recovery");
       }
       continue;
     }
     if (!(isValidChunkSessionMetadata(metadata, uploadId, folderId) || isValidLegacyChunkSessionMetadata(metadata, uploadId, folderId)) ||
-        typeof metadata.uploadedBy !== "string" || metadata.uploadedBy.trim().toLowerCase() !== sessionAccounts.get(sessionKey)) {
+        typeof metadata.uploadedBy !== "string" || !quotaAccountKeyMayBelongToUsername(sessionAccounts.get(sessionKey), metadata.uploadedBy)) {
       throw new Error("Chunk quota ledger ownership does not match session metadata");
     }
     if (handoffRows.length && !isValidChunkSessionMetadata(metadata, uploadId, folderId)) {
@@ -8897,15 +9310,9 @@ function recoverChunkUploadHandoff(operation) {
   const [folderId, uploadId] = String(operation.sessionKey || "").split("/");
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(folderId || "") || !/^[a-zA-Z0-9_-]{1,80}$/.test(uploadId || "")) throw new Error("Invalid handoff session identity");
   const handoffParts = operation.relativePath.split(/[\\/]/);
-  const destinationWithSize = handoffParts[2] || "";
-  const sizeSeparator = destinationWithSize.lastIndexOf("#");
-  const encodedName = sizeSeparator < 0 ? destinationWithSize : destinationWithSize.slice(0, sizeSeparator);
-  const expectedSizeText = sizeSeparator < 0 ? String(operation.chargeBytes) : destinationWithSize.slice(sizeSeparator + 1);
-  if (handoffParts.length !== 3 || handoffParts[0] !== "handoff" || handoffParts[1] !== folderId || !encodedName || encodedName.length > 1024 || !/^(0|[1-9]\d*)$/.test(expectedSizeText)) throw new Error("Invalid chunk handoff destination");
-  const expectedSize = Number(expectedSizeText);
-  if (!Number.isSafeInteger(expectedSize)) throw new Error("Invalid chunk handoff size");
-  const fileName = decodeURIComponent(encodedName);
-  if (!fileName || path.basename(fileName) !== fileName || /[\\/]/.test(fileName)) throw new Error("Unsafe chunk handoff filename");
+  const parsed = parseChunkHandoffDestination(handoffParts[2]);
+  if (!parsed || handoffParts.length !== 3 || handoffParts[0] !== "handoff" || handoffParts[1] !== folderId) throw new Error("Invalid chunk handoff destination");
+  const { fileName, expectedSize, ownerProof } = parsed;
   const sessionDir = getChunkSessionDir(folderId, uploadId);
   assertSafeChunkSessionDirectory(sessionDir, { allowMissing: true });
   let sessionExists = true;
@@ -8924,7 +9331,11 @@ function recoverChunkUploadHandoff(operation) {
     const completedDestination = path.join(completedPaths.tempDir, fileName);
     const completedStats = inspectChunkQuotaFile(completedDestination);
     const completedPending = loadPendingUploads()[getPendingKey(folderId, fileName)];
-    if (!completedStats || completedStats.size !== expectedSize || !completedPending || completedPending.folderId !== folderId || String(completedPending.uploadedBy || "").trim().toLowerCase() !== operation.accountKey) throw new Error("Completed chunk handoff cannot be confirmed");
+    // metadata.json can already be unlinked here. The normalized quota key
+    // alone cannot identify case-distinct SQLite principals, including legacy
+    // markers that never persisted the uploader's exact identity.
+    if (!completedStats || completedStats.size !== expectedSize || !completedPending || completedPending.folderId !== folderId ||
+      !matchesChunkHandoffOwnerProof(ownerProof, completedPending.uploadedBy) || !quotaAccountKeyMayBelongToUsername(operation.accountKey, completedPending.uploadedBy)) throw new Error("Completed chunk handoff cannot be confirmed");
     if (sessionExists) {
       fs.rmdirSync(sessionDir);
       if (fs.existsSync(sessionDir)) throw new Error("Empty chunk handoff session directory remains");
@@ -8937,6 +9348,7 @@ function recoverChunkUploadHandoff(operation) {
   if (!metadataFile || metadataFile.links !== 1n) throw new Error("Chunk handoff metadata is missing or unsafe");
   const metadata = JSON.parse(metadataFile.contents);
   if (!isValidChunkSessionMetadata(metadata, uploadId, folderId)) throw new Error("Chunk handoff metadata is invalid");
+  if (ownerProof !== null && !matchesChunkHandoffOwnerProof(ownerProof, metadata.uploadedBy)) throw new Error("Chunk handoff owner proof mismatches metadata");
   const parts = chunkUploadQuota.operations().filter((item) => item.sessionKey === operation.sessionKey && item.state === "part_committed");
   if (operation.state !== "handed_off" && parts.length !== metadata.totalChunks) throw new Error("Chunk handoff source parts are unavailable");
   for (const part of parts) {
@@ -8966,7 +9378,10 @@ function recoverChunkUploadHandoff(operation) {
   const sourceStats = inspectChunkQuotaFile(sourcePath);
   if (destinationStats && sourceStats) throw new Error("Chunk handoff has both source and destination files");
   const pending = loadPendingUploads()[getPendingKey(folderId, fileName)];
-  const pendingConfirmed = Boolean(pending && pending.folderId === folderId && sameUsername(pending.uploadedBy, metadata.uploadedBy));
+  // Legacy v4 quota buckets deliberately remain shared across case aliases because
+  // their original username casing was irreversibly lost. The pending handoff must
+  // still match the session metadata's exact authenticated owner before recovery.
+  const pendingConfirmed = Boolean(pending && pending.folderId === folderId && pending.uploadedBy === metadata.uploadedBy);
   const encrypted = metadata.encryptionLevel && metadata.encryptionLevel !== "none";
   const encryptedIntent = loadEncryptedFiles()[getEncryptedFileKey(folderId, fileName)];
   const cloudIntent = cloudTempMutationQueue.getRecord(folderId, fileName);
@@ -9778,21 +10193,19 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
   }
 
   try {
-    chunkUploadQuota.registerSession({ sessionKey: `${folderId}/${uploadId}`, accountKey: req.user.username });
-  } catch (error) {
-    removeAndReleaseChunkUploadIncoming(req);
-    if (error.code === "CHUNK_QUOTA_EXCEEDED") {
-      return res.status(507).json({ error: "Espaco temporario de upload insuficiente. Tente novamente depois que outros envios forem concluídos.", code: "CHUNK_QUOTA_EXCEEDED" });
+    let sessionDirExists = true;
+    try { fs.lstatSync(sessionDir); }
+    catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      sessionDirExists = false;
     }
-    if (error.code === "CHUNK_QUOTA_SESSION_OWNER_MISMATCH") return res.status(409).json({ error: "Sessao de upload indisponivel; inicie um novo envio" });
-    console.error("[chunk-upload] session reservation failed:", error.code || error.name || "operation_failed");
-    return res.status(503).json({ error: "O armazenamento temporario de blocos esta indisponivel.", code: "CHUNK_QUOTA_UNAVAILABLE" });
-  }
-
-  try {
-    fs.mkdirSync(sessionDir, { recursive: true });
-    assertSafeChunkSessionDirectory(sessionDir);
-    let metadata = loadChunkMetadata(sessionDir, uploadId, folderId);
+    let metadata = null;
+    let existingEntries = [];
+    if (sessionDirExists) {
+      assertSafeChunkSessionDirectory(sessionDir);
+      metadata = loadChunkMetadata(sessionDir, uploadId, folderId);
+      existingEntries = fs.readdirSync(sessionDir, { withFileTypes: true });
+    }
 
     if (metadata?.[CHUNK_UPLOAD_RESUME_BLOCKED_METADATA_KEY] === true) {
       removeAndReleaseChunkUploadIncoming(req);
@@ -9816,13 +10229,40 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
       return res.status(409).json({ error: "Sessao de upload indisponivel; inicie um novo envio" });
     }
 
-    if (!metadata) {
-      const existingEntries = fs.readdirSync(sessionDir, { withFileTypes: true });
-      if (existingEntries.length) {
-        blockChunkSessionResume(sessionDir);
-        removeAndReleaseChunkUploadIncoming(req);
-        return res.status(409).json({ error: "Sessao de upload indisponivel; inicie um novo envio" });
+    if (!metadata && existingEntries.length) {
+      blockChunkSessionResume(sessionDir);
+      removeAndReleaseChunkUploadIncoming(req);
+      return res.status(409).json({ error: "Sessao de upload indisponivel; inicie um novo envio" });
+    }
+
+    try {
+      chunkUploadQuota.registerSession({
+        sessionKey: `${folderId}/${uploadId}`,
+        accountKey: req.user.username,
+        allowLegacySession: metadata !== null && req[CHUNK_UPLOAD_LEGACY_SESSION_AUTHORIZED] === true,
+      });
+    } catch (error) {
+      removeAndReleaseChunkUploadIncoming(req);
+      if (sessionDirExists && !metadata && !existingEntries.length) {
+        try { fs.rmdirSync(sessionDir); } catch {}
       }
+      if (error.code === "CHUNK_QUOTA_EXCEEDED") {
+        return res.status(507).json({ error: "Espaco temporario de upload insuficiente. Tente novamente depois que outros envios forem concluídos.", code: "CHUNK_QUOTA_EXCEEDED" });
+      }
+      if (error.code === "CHUNK_QUOTA_SESSION_OWNER_MISMATCH") return res.status(409).json({ error: "Sessao de upload indisponivel; inicie um novo envio" });
+      if (error.code === "CHUNK_QUOTA_LEGACY_ACCOUNT_QUARANTINED") {
+        return res.status(409).json({ error: "Conclua ou remova as sessões antigas de upload antes de iniciar um novo envio.", code: error.code });
+      }
+      console.error("[chunk-upload] session reservation failed:", error.code || error.name || "operation_failed");
+      return res.status(503).json({ error: "O armazenamento temporario de blocos esta indisponivel.", code: "CHUNK_QUOTA_UNAVAILABLE" });
+    }
+
+    if (!sessionDirExists) {
+      fs.mkdirSync(sessionDir, { recursive: true });
+      assertSafeChunkSessionDirectory(sessionDir);
+    }
+
+    if (!metadata) {
       const fileName = getAvailableUploadFileName(originalName, folderId, true);
       const createdAt = new Date().toISOString();
       metadata = {
@@ -9868,7 +10308,7 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
     }
     if (previousPartStats) {
       const previousOperation = chunkUploadQuota.operationForPath(path.relative(CHUNK_UPLOAD_DIR, chunkPath));
-      if (!previousOperation || previousOperation.accountKey !== req.user.username.trim().toLowerCase() || previousOperation.chargeBytes !== previousPartStats.size) {
+      if (!previousOperation || !quotaAccountKeyMayBelongToUsername(previousOperation.accountKey, req.user.username) || previousOperation.chargeBytes !== previousPartStats.size) {
         removeAndReleaseChunkAssembly(req, sessionDir);
         removeAndReleaseChunkUploadIncoming(req);
         return res.status(503).json({ error: "O armazenamento temporario de blocos esta indisponivel.", code: "CHUNK_QUOTA_UNAVAILABLE" });
@@ -9886,6 +10326,7 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
           operationId: assemblyOperationId,
           accountKey: req.user.username,
           sessionKey: `${folderId}/${uploadId}`,
+          allowLegacySession: req[CHUNK_UPLOAD_LEGACY_SESSION_AUTHORIZED] === true,
           relativePath: path.relative(CHUNK_UPLOAD_DIR, path.join(sessionDir, "assembled.upload")),
           reservedBytes: assemblyChargeBytes,
           allowZeroBytes: assemblyChargeBytes === 0,
@@ -9895,6 +10336,9 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
         removeAndReleaseChunkUploadIncoming(req);
         if (error.code === "CHUNK_QUOTA_EXCEEDED") {
           return res.status(507).json({ error: "Espaco temporario de upload insuficiente. Tente novamente depois que outros envios forem concluídos.", code: "CHUNK_QUOTA_EXCEEDED" });
+        }
+        if (error.code === "CHUNK_QUOTA_LEGACY_ACCOUNT_QUARANTINED") {
+          return res.status(409).json({ error: "Conclua ou remova as sessões antigas de upload antes de iniciar um novo envio.", code: error.code });
         }
         throw error;
       }
@@ -10052,11 +10496,15 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
         handoffChargeBytes = encryptedStats.size;
         chunkUploadQuota.transition({ operationId: req[CHUNK_UPLOAD_QUOTA_ASSEMBLY_ID], state: "encrypting", chargeBytes: encryptedStats.size });
         const finalPath = path.join(req.uploadFolder.tempDir, finalFileName);
+        // Persist the exact case-sensitive uploader identity before the first
+        // crash boundary that can unlink metadata.json, independently of any
+        // ambiguous v4 legacy quota bucket shared by case aliases.
+        const handoffOwnerProof = crypto.createHash("sha256").update(metadata.uploadedBy, "utf8").digest("hex");
         chunkUploadQuota.transition({
           operationId: req[CHUNK_UPLOAD_QUOTA_ASSEMBLY_ID],
           state: "handoff_pending",
           chargeBytes: encryptedStats.size,
-          relativePath: `handoff/${folderId}/${encodeURIComponent(finalFileName)}#${encryptedStats.size}`,
+          relativePath: `handoff/${folderId}/${encodeURIComponent(finalFileName)}#${encryptedStats.size}@${handoffOwnerProof}`,
         });
         fs.linkSync(stagedPath, finalPath);
         chunkHandoffPublished = true;
@@ -10723,7 +11171,7 @@ async function handleWebDavPut(req, res, segments) {
         size: written,
         mimeType: getMimeType(target.fileName),
       });
-    }, res);
+    }, res, () => fs.rmSync(incomingPath, { force: true }));
     if (res.headersSent) {
       fs.rmSync(incomingPath, { force: true });
       return;
@@ -12302,6 +12750,15 @@ registerTrashRoutes(app, {
 
 const createPublicShare = async (req, res) => {
   const isCapability = req.route.path === "/share/capabilities";
+  if (isCapability && !capabilityStoreAvailable()) {
+    return res.status(503).json({ error: "Capacidades exigem armazenamento transacional" });
+  }
+  if (isCapability && !capabilityPublicOrigin(req)) {
+    return res.status(503).json({ error: "Origem publica HTTPS de capacidades nao configurada" });
+  }
+  if (isCapability && !req.secure && !isDirectLoopbackShareRequest(req)) {
+    return res.status(403).json({ error: "HTTPS obrigatorio para capacidades" });
+  }
   // A capability must never silently ignore a requested broader operation,
   // recipient restriction, or client-provided decryption material.
   if (isCapability && (!req.body || typeof req.body !== "object" || Array.isArray(req.body)
@@ -12397,18 +12854,36 @@ const createPublicShare = async (req, res) => {
   if (getEncryptedFileMetadata(finalFolder.id, name)) {
     return res.status(403).json({ error: "Links publicos nao estao disponiveis para arquivos criptografados" });
   }
-  const resourceBinding = isCapability ? (() => {
+  const capabilityInfo = isCapability ? (() => {
     const info = getShareFileInfo({ folderId: finalFolder.id, fileName: name });
-    const identity = info && shareFileIdentity(info.filePath);
-    return identity ? { version: 1, folderId: finalFolder.id, fileName: name, identity } : null;
+    if (!info) return null;
+    let handle;
+    try {
+      handle = openReadHandle(info.filePath);
+      const identity = shareFileIdentity(info.filePath, handle.stats);
+      return identity ? {
+        size: handle.stats.size,
+        resourceBinding: { version: 2, folderId: finalFolder.id, fileName: name, identity },
+      } : null;
+    } catch {
+      return null;
+    } finally {
+      cleanupReadHandle(handle);
+    }
   })() : null;
-  if (isCapability && !resourceBinding) return res.status(404).json({ error: "Arquivo nao encontrado" });
-  const links = cleanupExpiredPublicLinks();
+  if (isCapability && !capabilityInfo) return res.status(404).json({ error: "Arquivo nao encontrado" });
+  if (isCapability && capabilityInfo.size > PRIVATE_SHARE_SNAPSHOT_MAX_BYTES) {
+    return res.status(413).json({
+      error: `Arquivo excede o limite de snapshot para capacidade (${PRIVATE_SHARE_SNAPSHOT_MAX_BYTES} bytes)`,
+    });
+  }
+  const resourceBinding = capabilityInfo ? capabilityInfo.resourceBinding : null;
+  const links = isCapability && shouldUseDatabase() ? null : cleanupExpiredPublicLinks();
   const shareToken = isCapability
     ? `C${crypto.randomBytes(24).toString("hex").slice(1)}`
     : crypto.randomBytes(24).toString("hex");
   const expiresAt = new Date(Date.now() + expiresInMinutes * 60 * 1000).toISOString();
-  links[shareToken] = {
+  const newLink = {
     fileName: name,
     folderId: finalFolder.id,
     createdAt: new Date().toISOString(),
@@ -12423,7 +12898,18 @@ const createPublicShare = async (req, res) => {
     ...(isCapability ? { shareKind: "capability-v1", resourceBinding } : {}),
     activeViewers: {},
   };
-  savePublicLinks(links);
+  if (isCapability && shouldUseDatabase()) {
+    // Capability creation is one INSERT under SQLite's writer transaction.
+    // Do not reconcile (and inadvertently revoke) other processes' links.
+    const inserted = publicLinksRepository.createCapability(shareToken, newLink);
+    if (inserted.status !== "ok") {
+      return res.status(503).json({ error: "Criacao de capacidade indisponivel" });
+    }
+    broadcastDataChanged("shares");
+  } else {
+    links[shareToken] = newLink;
+    savePublicLinks(links);
+  }
   addActionHistory(isCapability ? "share_capability_created" : "share_created",
     isCapability ? "" : name, req.user.username, {
     expiresAt,
@@ -12445,7 +12931,8 @@ const createPublicShare = async (req, res) => {
   });
   res.status(201).json({
     token: shareToken,
-    url: buildPublicShareUrl(req, shareToken),
+    url: isCapability ? buildPublicCapabilityUrl(req, shareToken)
+      : buildPublicShareUrl(req, shareToken),
     fileName: name,
     expiresAt,
     views: 0,
@@ -12461,18 +12948,188 @@ const createPublicShare = async (req, res) => {
   }, res);
 };
 
+app.use("/share", (req, res, next) => {
+  // Neither an access-URL fragment nor a resulting session/preview may be
+  // cached or sent as a referrer. Apply before all share endpoints, including
+  // streamed bytes and unsuccessful responses.
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+  next();
+});
+
+app.get("/share/c", shareRateLimit, (req, res) => {
+  if (!capabilityStoreAvailable()) return res.status(503).send("Capacidade indisponivel");
+  if (!capabilityPublicOrigin(req)
+    || capabilityPublicOrigin(req) !== getExpectedOrigin(req, app.get("trust proxy fn"))) {
+    return res.status(403).type("text/plain").send("Origem de capacidade negada");
+  }
+  if (!req.secure && !isDirectLoopbackShareRequest(req)) {
+    return res.status(403).type("text/plain").send("HTTPS obrigatorio");
+  }
+  const nonce = crypto.randomBytes(16).toString("base64");
+  res.setHeader("Content-Security-Policy", APP_CONTENT_SECURITY_POLICY.replace(
+    "script-src 'self'", `script-src 'self' 'nonce-${nonce}'`));
+  res.type("html").send(renderPublicSharePage("", nonce, true));
+});
+
+app.post("/share/c/exchange", shareRateLimit, requireSameOriginPublicShareMutation,
+  async (req, res) => {
+    if (!capabilityStoreAvailable()) {
+      return res.status(503).json({ error: "Capacidades exigem armazenamento transacional" });
+    }
+    if (!capabilityPublicOrigin(req)
+      || capabilityPublicOrigin(req) !== getExpectedOrigin(req, app.get("trust proxy fn"))) {
+      return res.status(403).json({ error: "Origem de capacidade negada" });
+    }
+    // The bearer is accepted *only* as a JSON body on this exchange endpoint;
+    // it never becomes a request target, response URL, Cookie key or log field.
+    if (!req.is("application/json") || !req.body
+      || typeof req.body !== "object" || Array.isArray(req.body)
+      || Object.keys(req.body).length !== 1
+      || !/^C[a-f0-9]{47}$/.test(req.body.token || "")) {
+      return res.status(404).json({ error: "Capacidade indisponivel" });
+    }
+    const fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+    if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+      return res.status(403).json({ error: "Origem negada" });
+    }
+    if (!req.secure && !isDirectLoopbackShareRequest(req)) {
+      return res.status(403).json({ error: "HTTPS obrigatorio" });
+    }
+    const token = req.body.token;
+    const databaseBacked = shouldUseDatabase();
+    let links = databaseBacked ? null : loadPublicLinks();
+    let link = databaseBacked
+      ? loadPublicLinkByToken(token)
+      : (Object.hasOwn(links, token) ? links[token] : null);
+    if (!link || link.shareKind !== "capability-v1"
+      || new Date(link.expiresAt).getTime() <= Date.now()
+      || !shareCapabilityPageAvailable(link, token)) {
+      return res.status(404).json({ error: "Capacidade indisponivel" });
+    }
+    // File/provider checks can await; re-read the authoritative capability
+    // and inode binding immediately before persisting the session.
+    if (!await ensureShareFileAvailable(link)) {
+      return res.status(404).json({ error: "Capacidade indisponivel" });
+    }
+    links = databaseBacked ? null : loadPublicLinks();
+    link = databaseBacked
+      ? loadPublicLinkByToken(token)
+      : (Object.hasOwn(links, token) ? links[token] : null);
+    const linkExpiry = new Date(link?.expiresAt).getTime();
+    if (!link || link.shareKind !== "capability-v1"
+      || !Number.isFinite(linkExpiry) || linkExpiry <= Date.now()
+      || !shareCapabilityPageAvailable(link, token)) {
+      return res.status(404).json({ error: "Capacidade indisponivel" });
+    }
+    const until = Math.min(Date.now() + CAPABILITY_SESSION_MS, linkExpiry);
+    const alias = crypto.randomBytes(16).toString("hex");
+    const cookie = crypto.randomBytes(32).toString("hex");
+    // Deliberately pause after the authoritative token lookup in disposable
+    // test mode, so another process can create/revoke a link before admission.
+    await pauseShareAccessForTest("exchange-commit");
+    const expiresAt = new Date(until).toISOString();
+    if (databaseBacked) {
+      const admission = publicLinksRepository.addCapabilitySession(token, {
+        alias, hash: capabilitySessionHash(alias, cookie), expiresAt,
+        expectedResourceBinding: link.resourceBinding,
+        expectedFileName: link.fileName,
+        expectedFolderId: link.folderId || ROOT_FOLDER_ID,
+        maxSessions: MAX_CAPABILITY_SESSIONS,
+      });
+      if (admission.status !== "ok") {
+        return res.status(404).json({ error: "Capacidade indisponivel" });
+      }
+    } else {
+      // Isolated NODE_ENV=test JSON compatibility fixtures only. Production
+      // never uses unversioned whole-map writes for capability sessions.
+      const previous = Object.entries(link.capabilitySessions || {})
+        .filter(([id, item]) => /^[a-f0-9]{32}$/.test(id)
+          && /^[a-f0-9]{64}$/.test(item?.hash || "")
+          && new Date(item.expiresAt).getTime() > Date.now())
+        .sort((a, b) => new Date(b[1].expiresAt).getTime() - new Date(a[1].expiresAt).getTime())
+        .slice(0, MAX_CAPABILITY_SESSIONS - 1);
+      // Construct an own-property-only, prototype-less session dictionary.
+      // Even legacy JSON with hostile keys must never turn a dynamic key into
+      // a prototype setter; persisted session IDs are independently checked.
+      // Object.fromEntries defines own data properties without interpreting
+      // "__proto__" as a setter. Detach the resulting dictionary prototype
+      // before persistence; no untrusted key is ever dynamically assigned.
+      const sessions = Object.fromEntries([...previous, [
+        alias, { hash: capabilitySessionHash(alias, cookie), expiresAt },
+      ]]);
+      Object.setPrototypeOf(sessions, null);
+      // Never mutate an object selected through a bearer-controlled property
+      // lookup. Build an independent own-property map for the JSON fallback.
+      savePublicLinks(Object.fromEntries([...Object.entries(links), [token, {
+        ...link, capabilitySessions: sessions,
+      }]]));
+    }
+    res.cookie(`rootark_cap_${alias}`, cookie, {
+      httpOnly: true, sameSite: "strict", secure: req.secure,
+      path: "/share", expires: new Date(until),
+    });
+    return res.status(200).json({ handle: alias });
+  });
+
+app.post("/share/c/qr", shareRateLimit, requireSameOriginPublicShareMutation,
+  async (req, res) => {
+    if (!capabilityStoreAvailable()) return res.status(503).send("Capacidade indisponivel");
+    // A short-lived alias+cookie must NEVER be able to recover the original
+    // long-lived bearer. Rendering a QR requires the raw fragment still kept
+    // in the browser's volatile memory, transmitted only in a POST body.
+    const token = req.body?.token;
+    const link = /^C[a-f0-9]{47}$/.test(token || "")
+      && req.is("application/json") && Object.keys(req.body).length === 1
+      ? loadPublicLinkByToken(token) : null;
+    if (!link || link.shareKind !== "capability-v1"
+      || !Number.isFinite(new Date(link.expiresAt).getTime())
+      || new Date(link.expiresAt).getTime() <= Date.now()
+      || !shareCapabilityPageAvailable(link, token)
+      || capabilityPublicOrigin(req) !== getExpectedOrigin(req, app.get("trust proxy fn"))) {
+      return res.status(404).send("Capacidade indisponivel");
+    }
+    try {
+      const png = await QRCode.toBuffer(buildPublicCapabilityUrl(req, token), {
+        type: "png", margin: 1, width: 320,
+        color: { dark: "#044879", light: "#ffffff" },
+      });
+      res.setHeader("Content-Type", "image/png");
+      return res.status(200).send(png);
+    } catch {
+      return res.status(503).send("QR indisponivel");
+    }
+  });
+
 app.post("/share", shareRateLimit, authenticate, requirePermission("listFiles"), createPublicShare);
 app.post("/share/capabilities", shareRateLimit, authenticate, requirePermission("listFiles"), createPublicShare);
 
-app.delete("/share/capabilities/:token", shareRateLimit, authenticate, requirePermission("listFiles"), (req, res) => {
-  const token = validateShareToken(req.params.token);
+app.delete("/share/capabilities/revoke", shareRateLimit, authenticate, requirePermission("listFiles"), (req, res) => {
+  const token = typeof req.body?.token === "string" && /^C[a-f0-9]{47}$/.test(req.body.token)
+    && Object.keys(req.body).length === 1 ? req.body.token : "";
   if (!token) return res.status(404).json({ error: "Capacidade indisponivel" });
+  if (shouldUseDatabase()) {
+    // A transaction checks ownership and tombstones this ONE token. Neither
+    // its read nor its write may revoke another concurrently inserted grant.
+    const revoked = publicLinksRepository.revokeCapability(token, req.user.username);
+    if (revoked.status === "forbidden") return res.status(403).json({ error: "Acesso negado" });
+    if (revoked.status !== "ok") return res.status(404).json({ error: "Capacidade indisponivel" });
+    broadcastDataChanged("shares");
+    auditLog("share.capability_revoked", getAuditActor(req),
+      { type: "public_link", id: crypto.createHash("sha256").update(token).digest("hex") },
+      "revoked", "success", { scope: "file" });
+    return res.status(204).end();
+  }
   const links = loadPublicLinks();
   const link = links[token];
   if (!link || link.shareKind !== "capability-v1") {
     return res.status(404).json({ error: "Capacidade indisponivel" });
   }
-  if (!sameUsername(link.createdBy, req.user.username)) {
+  // The issuer must be the exact authenticated account. Case-folding here
+  // lets a distinct case-colliding recipient revoke someone else's bearer.
+  if (link.createdBy !== req.user.username) {
     return res.status(403).json({ error: "Acesso negado" });
   }
   delete links[token];
@@ -12483,14 +13140,16 @@ app.delete("/share/capabilities/:token", shareRateLimit, authenticate, requirePe
   return res.status(204).end();
 });
 
+app.delete("/share/capabilities/:token", shareRateLimit, (_req, res) =>
+  res.status(404).json({ error: "Capacidade indisponivel" }));
+
 app.get("/share/:token", shareRateLimit, (req, res) => {
   const shareToken = String(req.params.token || "");
-  if (!/^[a-f0-9]{48}$/i.test(shareToken)) {
+  if (!/^[a-f0-9]{48}$/.test(shareToken)) {
     return res.status(404).type("html").send(getShareFailurePage("Este link nao esta disponivel."));
   }
 
-  const links = loadPublicLinks();
-  const link = links[shareToken];
+  const link = loadPublicLinkByToken(shareToken);
   if (!link || !shareCapabilityPageAvailable(link, shareToken)) {
     return res.status(404).type("html").send(getShareFailurePage("Este link nao esta disponivel."));
   }
@@ -12506,7 +13165,7 @@ app.get("/share/:token", shareRateLimit, (req, res) => {
 });
 
 app.post("/share/:token/password", shareRateLimit, requireSameOriginPublicShareMutation, async (req, res) => {
-  const shareToken = validateShareToken(req.params.token);
+  const shareToken = validateShareToken(req.params.token, req);
   if (!shareToken) return res.status(404).json({ error: "Link indisponivel." });
 
   const access = await resolveShareAccess(req, res, shareToken, {
@@ -12528,10 +13187,10 @@ app.post("/share/:token/password", shareRateLimit, requireSameOriginPublicShareM
 app.get("/share/:token/status", shareRateLimit, (_req, res) => res.setHeader("Allow", "POST").status(405).type("text/plain").send("Metodo nao permitido"));
 
 app.post("/share/:token/status", shareRateLimit, requireSameOriginPublicShareMutation, (req, res) => {
-  const shareToken = validateShareToken(req.params.token);
+  const shareToken = validateShareToken(req.params.token, req);
   if (!shareToken) return res.status(404).json({ error: "Link indisponivel." });
 
-  const link = loadPublicLinks()[shareToken];
+  const link = loadPublicLinkByToken(shareToken);
   if (!link || !shareCapabilityPageAvailable(link, shareToken)) return res.status(404).json({ error: "Link indisponivel." });
 
   const expiresAt = new Date(link.expiresAt).getTime();
@@ -12553,7 +13212,7 @@ app.post("/share/:token/status", shareRateLimit, requireSameOriginPublicShareMut
 });
 
 app.post("/share/:token/view", shareRateLimit, requireSameOriginPublicShareMutation, async (req, res) => {
-  const shareToken = validateShareToken(req.params.token);
+  const shareToken = validateShareToken(req.params.token, req);
   if (!shareToken) return res.status(404).json({ error: "Link indisponivel." });
 
   const access = await resolveShareAccess(req, res, shareToken, { countView: true, requireAnyOperation: true });
@@ -12565,7 +13224,7 @@ app.post("/share/:token/view", shareRateLimit, requireSameOriginPublicShareMutat
 
   res.json({
     ...getSharePublicPayload(access.link, access.fileInfo, access.limits),
-    url: `/share/${shareToken}/file`,
+    url: `/share/${shareCookieId(req, shareToken)}/file`,
     urlMethod: "POST",
   });
 });
@@ -12573,7 +13232,7 @@ app.post("/share/:token/view", shareRateLimit, requireSameOriginPublicShareMutat
 app.get("/share/:token/download", shareRateLimit, (_req, res) => res.setHeader("Allow", "POST").status(405).type("text/plain").send("Metodo nao permitido"));
 
 app.post("/share/:token/download", shareRateLimit, requireSameOriginPublicShareMutation, async (req, res) => {
-  const shareToken = validateShareToken(req.params.token);
+  const shareToken = validateShareToken(req.params.token, req);
   if (!shareToken) return res.status(404).type("html").send(getShareFailurePage("Este link nao esta disponivel."));
 
   const access = await resolveShareAccess(req, res, shareToken, {
@@ -12584,8 +13243,9 @@ app.post("/share/:token/download", shareRateLimit, requireSameOriginPublicShareM
   });
   if (access.error) return res.status(access.status || 400).type("html").send(getShareFailurePage(access.error));
 
-  sendOptimizedFile(req, res, access.fileInfo.filePath, access.fileInfo.fileName, "attachment", {
-    cacheControl: "private, max-age=600",
+  await sendOptimizedFile(req, res, access.fileInfo.filePath, access.fileInfo.fileName, "attachment", {
+    cacheControl: "no-store",
+    snapshotBeforeSend: access.link?.shareKind === "capability-v1",
     beforeSend: (readHandle) => {
       const rejection = access.reserveDownload(readHandle);
       if (!rejection) setShareDownloadReceiptCookie(req, res, shareToken);
@@ -12596,7 +13256,7 @@ app.post("/share/:token/download", shareRateLimit, requireSameOriginPublicShareM
 });
 
 app.get("/share/:token/preview", shareRateLimit, requireSameOriginPublicSharePreview, async (req, res) => {
-  const shareToken = validateShareToken(req.params.token);
+  const shareToken = validateShareToken(req.params.token, req);
   if (!shareToken) return res.status(404).send("Link indisponivel.");
   if (req.method === "HEAD") return res.setHeader("Allow", "GET, POST").status(405).type("text/plain").send("Metodo nao permitido");
 
@@ -12609,14 +13269,15 @@ app.get("/share/:token/preview", shareRateLimit, requireSameOriginPublicSharePre
   });
   if (access.error) return res.status(access.status || 400).send(access.error);
 
-  sendOptimizedFile(req, res, access.fileInfo.filePath, access.fileInfo.fileName, "inline", {
-    cacheControl: "private, max-age=600",
+  await sendOptimizedFile(req, res, access.fileInfo.filePath, access.fileInfo.fileName, "inline", {
+    cacheControl: "no-store",
+    snapshotBeforeSend: access.link?.shareKind === "capability-v1",
     beforeSend: access.revalidateStreamAccess,
   });
 });
 
 app.post("/share/:token/preview", shareRateLimit, requireSameOriginPublicShareMutation, async (req, res) => {
-  const shareToken = validateShareToken(req.params.token);
+  const shareToken = validateShareToken(req.params.token, req);
   if (!shareToken) return res.status(404).send("Link indisponivel.");
 
   const access = await resolveShareAccess(req, res, shareToken, {
@@ -12629,25 +13290,30 @@ app.post("/share/:token/preview", shareRateLimit, requireSameOriginPublicShareMu
   });
   if (access.error) return res.status(access.status || 400).send(access.error);
 
-  sendOptimizedFile(req, res, access.fileInfo.filePath, access.fileInfo.fileName, "inline", {
-    cacheControl: "private, max-age=600",
+  await sendOptimizedFile(req, res, access.fileInfo.filePath, access.fileInfo.fileName, "inline", {
+    cacheControl: "no-store",
+    snapshotBeforeSend: access.link?.shareKind === "capability-v1",
     beforeSend: access.reserveDownload,
   });
 });
 
 app.get("/share/:token/qr", shareRateLimit, async (req, res) => {
-  const shareToken = validateShareToken(req.params.token);
+  const shareToken = validateShareToken(req.params.token, req);
   if (!shareToken) return res.status(404).send("Link indisponivel.");
+  if (req.capabilityAlias) {
+    return res.status(404).send("QR de capacidade requer fragmento original");
+  }
 
   try {
-    const png = await QRCode.toBuffer(buildPublicShareUrl(req, shareToken), {
+    const png = await QRCode.toBuffer(req.capabilityAlias
+      ? buildPublicCapabilityUrl(req, shareToken) : buildPublicShareUrl(req, shareToken), {
       type: "png",
       margin: 1,
       width: 320,
       color: { dark: "#044879", light: "#ffffff" },
     });
     res.setHeader("Content-Type", "image/png");
-    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.setHeader("Cache-Control", "no-store");
     res.send(png);
   } catch (error) {
     res.status(500).send("Nao foi possivel gerar QR Code");
@@ -12657,7 +13323,7 @@ app.get("/share/:token/qr", shareRateLimit, async (req, res) => {
 app.get("/share/:token/file", shareRateLimit, (_req, res) => res.setHeader("Allow", "POST").status(405).type("text/plain").send("Metodo nao permitido"));
 
 app.post("/share/:token/file", shareRateLimit, requireSameOriginPublicShareMutation, async (req, res) => {
-  const shareToken = validateShareToken(req.params.token);
+  const shareToken = validateShareToken(req.params.token, req);
   if (!shareToken) return res.status(404).send("Link indisponivel.");
 
   const access = await resolveShareAccess(req, res, shareToken, {
@@ -12668,8 +13334,9 @@ app.post("/share/:token/file", shareRateLimit, requireSameOriginPublicShareMutat
   });
   if (access.error) return res.status(access.status || 400).send(access.error);
 
-  sendOptimizedFile(req, res, access.fileInfo.filePath, access.fileInfo.fileName, "inline", {
-    cacheControl: "private, max-age=600",
+  await sendOptimizedFile(req, res, access.fileInfo.filePath, access.fileInfo.fileName, "inline", {
+    cacheControl: "no-store",
+    snapshotBeforeSend: access.link?.shareKind === "capability-v1",
     beforeSend: access.reserveDownload,
     onBeforeSendReject: (failure) => res.status(failure.status || 400).send(failure.error),
   });
@@ -12975,13 +13642,25 @@ app.post("/reject/:name", rejectRateLimit, authenticate, requirePermission("appr
 app.get("/delete/:name", deleteRateLimit, (_req, res) => res.setHeader("Allow", "POST").status(405).json({ error: "Metodo nao permitido" }));
 app.post("/delete/:name", deleteRateLimit, authenticate, async (req, res) => {
   if (!isTrashEnabled()) return res.status(503).json({ error: "Lixeira desativada" });
-  const name = path.basename(req.params.name);
+  const requestedName = path.basename(req.params.name);
   const folder = getAccessibleFolderOrRespond(req, res, req.query.folderId);
   if (!folder) return;
-
   if (!canMoveToTrash(req)) {
     return res.status(403).json({ error: "Permissao negada: delete" });
   }
+  // Resolve the physical case before file-permission checks and lifecycle
+  // locking: an NTFS URL alias must not bypass the protected metadata key.
+  let name;
+  try {
+    name = trashService.resolvePhysicalFileName(
+      ensureFolderDirectories(folder.id).uploadDir, requestedName);
+  } catch (_error) {
+    return res.status(409).json({ error: "Nome fisico ambiguo para exclusao" });
+  }
+  const physicalNameIsStable = (directory) => {
+    try { return trashService.resolvePhysicalFileName(directory, name) === name; }
+    catch (_error) { return false; }
+  };
 
   if (!hasFileEditAccess(req, folder, name)) {
     return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
@@ -12996,6 +13675,9 @@ app.post("/delete/:name", deleteRateLimit, authenticate, async (req, res) => {
     if (!hasFileEditAccess(req, currentFolderRecord, name)) return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
     if (isFileInTrash(currentFolderRecord.id, name)) return res.status(404).json({ error: "Arquivo nao encontrado" });
     const currentFolder = { ...currentFolderRecord, ...ensureFolderDirectories(currentFolderRecord.id) };
+    if (!physicalNameIsStable(currentFolder.uploadDir)) {
+      return res.status(409).json({ error: "Arquivo mudou durante a exclusao" });
+    }
     const filePath = path.join(currentFolder.uploadDir, name);
     await ensureCloudFileCached(folder.id, name, filePath, "uploads");
     if (!refreshAuthenticatedUser(req, res)) return;
@@ -13003,15 +13685,18 @@ app.post("/delete/:name", deleteRateLimit, authenticate, async (req, res) => {
     if (!publishFolder || !isFolderAvailable(publishFolder.id)) return res.status(404).json({ error: "Pasta nao encontrada" });
     if (!hasFolderAccess(req, publishFolder) || !canMoveToTrash(req) || !hasFileEditAccess(req, publishFolder, name)) return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
     if (isFileInTrash(publishFolder.id, name)) return res.status(404).json({ error: "Arquivo nao encontrado" });
-    const fileSize = isExistingFile(filePath) ? fs.statSync(filePath).size : 0;
-
+    if (!physicalNameIsStable(currentFolder.uploadDir)) {
+      return res.status(409).json({ error: "Arquivo mudou durante a exclusao" });
+    }
     try {
     const trashItem = trashService.moveFileToTrash({
       folder: currentFolder,
       fileName: name,
+      expectedCanonicalName: name,
       deletedBy: req.user.username,
       loaders: getTrashLoaders(),
     });
+    const fileSize = trashItem.sizeBytes;
     logAnalyticsEvent("deletion", {
       filename: name,
       deletedBy: req.user.username,
@@ -13030,6 +13715,9 @@ app.post("/delete/:name", deleteRateLimit, authenticate, async (req, res) => {
     broadcastDataChanged("trash", { folderId: folder.id, fileName: name, itemType: "file" });
     res.json({ message: "Movido para lixeira", trashItem: serializeTrashItemForUser(trashItem) });
     } catch (error) {
+      if (error.code === "TRASH_SOURCE_MISSING") {
+        return res.status(404).json({ error: "Arquivo nao encontrado" });
+      }
       auditLog("trash.delete.failed", getAuditActor(req), { type: "file", id: name }, "move_to_trash", "failure", {
         folderId: folder.id,
         error: error.message,
@@ -13259,6 +13947,36 @@ if (!startupRestoreCoordinator) {
   cleanupOrphanTempUploads();
   cleanupIncomingUploads();
 }
+// A crashed process can leave private egress snapshots in the service-owned
+// directory. The process-instance component also distinguishes stale files
+// when the operating system reuses a PID.
+const orphanedPrivateShareSnapshotsRemoved = cleanupOrphanPrivateShareSnapshots();
+if (orphanedPrivateShareSnapshotsRemoved > 0) {
+  console.info("Snapshots privados órfãos removidos na inicialização:", orphanedPrivateShareSnapshotsRemoved);
+}
+let lastPrivateShareSnapshotCleanupTelemetry = "";
+let lastPrivateShareSnapshotCleanupTelemetryAt = 0;
+const privateShareSnapshotCleanupRetryInterval = setInterval(() => {
+  retryPendingPrivateShareSnapshotCleanup();
+  const state = { ...getPrivateShareSnapshotCleanupState(), budget: privateShareSnapshotBudget.getState() };
+  const signature = JSON.stringify(state);
+  const now = Date.now();
+  if (state.pending > 0 && (signature !== lastPrivateShareSnapshotCleanupTelemetry
+    || now - lastPrivateShareSnapshotCleanupTelemetryAt >= 5 * 60_000)) {
+    const message = state.identityUnrecoverable > 0
+      ? "Limpeza de snapshots privados exige reinício controlado para recuperar identidades não comprováveis:"
+      : "Limpeza de snapshots privados pendente:";
+    console.warn(message, state);
+    lastPrivateShareSnapshotCleanupTelemetryAt = now;
+  }
+  lastPrivateShareSnapshotCleanupTelemetry = state.pending > 0 ? signature : "";
+  if (state.pending === 0) lastPrivateShareSnapshotCleanupTelemetryAt = 0;
+}, 30_000);
+privateShareSnapshotCleanupRetryInterval.unref();
+// Build the SQLite capability alias index once during startup. Subsequent
+// unauthenticated handle probes use the alias map and token primary-key read,
+// never a full scan of every public_links row.
+if (shouldUseDatabase()) publicLinksRepository.initializeCapabilitySessionIndex();
 scheduleAutomaticBackups({
   cron,
   createBackup: (...args) => {

@@ -4,7 +4,9 @@ const { spawn } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
+const path = require("node:path");
 const { StringDecoder } = require("node:string_decoder");
+const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
 const { getNpmInvocation } = require("./release-gate-environment");
 const { parseAclFailureDiagnostic } = require("./acl-test-failure-diagnostic");
 const { parseEdgeFailureDiagnostic } = require("./edge-test-failure-diagnostic");
@@ -14,7 +16,8 @@ const { parseEdgeFailureDiagnostic } = require("./edge-test-failure-diagnostic")
 // observed state even when the final TAP summary cannot be emitted.
 const HEARTBEAT_MS = 15_000;
 const IDLE_LIMIT_MS = 15 * 60_000;
-const TOTAL_LIMIT_MS = 55 * 60_000;
+// Stay below the 90-minute Actions job limit so setup and final reporting fit.
+const TOTAL_LIMIT_MS = 80 * 60_000;
 const SAFE_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY",
   "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "EADDRINUSE", "ETIMEDOUT",
   "ECONNRESET", "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND"]);
@@ -62,11 +65,16 @@ function createTapProgressRecorder(write) {
   const categories = { assertion: 0, sqlite_busy: 0, filesystem: 0,
     network_timeout: 0, dependency: 0, runtime: 0, unknown: 0 };
   const failurePaths = new Map();
+  const moduleExits = new Map();
+  let moduleExitTotal = 0;
   const nestedFailurePaths = new Map();
   const nestedFailureDepths = { 2: 0, 4: 0, 6: 0, 8: 0, other: 0 };
   let pending = null;
   let nestedPending = null;
   let detailed = 0;
+  // Preserve one bounded diagnostic per failed top-level test. A single
+  // cascading fixture failure can exceed the old twelve-detail limit.
+  const MAX_FAILURE_DETAILS = 64;
   let nestedDetailed = 0;
   let verifiedAclOverflowDetails = 0;
   const fileLocation = (location) => {
@@ -100,7 +108,18 @@ function createTapProgressRecorder(write) {
     if (pending.pathHash !== "none") {
       failurePaths.set(pending.pathHash, (failurePaths.get(pending.pathHash) || 0) + 1);
     }
-    if (detailed < 12) {
+    // Retain aggregate process evidence even after the individual detail cap.
+    // Use the existing bounded module-exit contract, not arbitrary TAP text.
+    const hasModuleExit = pending.fileProcessFailed && pending.failureType === "testCodeFailure"
+      && pending.code === "ERR_TEST_FAILURE" && pending.moduleExitCode !== null;
+    const hasVerifiedModuleExit = hasModuleExit && pending.moduleYamlComplete && !pending.moduleYamlAmbiguous
+      && pending.modulePathHash !== "none" && pending.modulePathHash === pending.pathHash;
+    if (hasModuleExit) {
+      const exit = pending.moduleExitCode;
+      moduleExits.set(exit, (moduleExits.get(exit) || 0) + 1);
+      moduleExitTotal++;
+    }
+    if (detailed < MAX_FAILURE_DETAILS) {
       const acl = pending.acl
         ? ` aclStage=${pending.acl.stage} aclError=${pending.acl.code} aclTrust=${pending.acl.trust}` : "";
       const edge = pending.edge
@@ -108,14 +127,13 @@ function createTapProgressRecorder(write) {
       // Node 22 reports a failed test-file process as an ERR_TEST_FAILURE
       // under the file's escaped TAP label. Its numeric exit status is the
       // only safe additional clue about this aggregate failure.
-      const moduleExit = pending.fileProcessFailed && pending.failureType === "testCodeFailure"
-        && pending.code === "ERR_TEST_FAILURE" && pending.moduleYamlComplete && !pending.moduleYamlAmbiguous
-        && pending.modulePathHash !== "none" && pending.modulePathHash === pending.pathHash
-        && pending.moduleExitCode !== null
+      const moduleExit = hasVerifiedModuleExit
         ? ` moduleExitCode=${pending.moduleExitCode}` : "";
       const location = pending.locationLine === null ? "" : ` locationLine=${pending.locationLine}`;
       const assertion = pending.assertionLine === null ? "" : ` assertionLine=${pending.assertionLine}`;
-      write(`FAIL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} failureType=${pending.failureType} code=${pending.code} category=${category}${moduleExit}${location}${assertion}${acl}${edge}`);
+      const message = pending.messageHash ? ` errorSha256=${pending.messageHash}` : "";
+      const operator = pending.operator ? ` operator=${pending.operator}` : "";
+      write(`FAIL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} failureType=${pending.failureType} code=${pending.code} category=${category}${moduleExit}${location}${assertion}${message}${operator}${acl}${edge}`);
       detailed++;
     } else if (pending.acl && verifiedAclOverflowDetails < 4) {
       // Numerous unrelated failed tests must not suppress the bounded, strictly
@@ -136,7 +154,10 @@ function createTapProgressRecorder(write) {
       const topNestedFailurePaths = [...nestedFailurePaths].sort((a, b) => b[1] - a[1]
         || a[0].localeCompare(b[0])).slice(0, 4)
         .map(([pathHash, count]) => `${pathHash}:${count}`).join(",") || "none";
-      return `failureCategories=${Object.entries(categories).map(([name, count]) => `${name}=${count}`).join(",")} pending=${pending ? 1 : 0} details=${detailed} failurePathGroups=${failurePaths.size} topFailurePaths=${topFailurePaths} subtests=${state.subtests} lastSubtestSha256=${state.lastSubtestHash} lastResultSha256=${state.lastResultHash} observedFailures=${state.observedFailures} topLevelTodos=${state.topLevelTodos} topLevelSkips=${state.topLevelSkips} nestedResults=${state.nestedResults} nestedObservedFailures=${state.nestedObservedFailures} nestedFailures=${state.nestedFailures} nestedTodos=${state.nestedTodos} nestedSkips=${state.nestedSkips} nestedPending=${nestedPending ? 1 : 0} nestedFailureDepths=${Object.entries(nestedFailureDepths).map(([depth, count]) => `${depth}:${count}`).join(",")} nestedDetails=${nestedDetailed} nestedFailurePathGroups=${nestedFailurePaths.size} topNestedFailurePaths=${topNestedFailurePaths} lastNestedFailureSha256=${state.lastNestedFailureHash} fileBoundaries=${state.fileBoundaries} lastFileSha256=${state.lastFileHash}`;
+      const topModuleExits = [...moduleExits].sort((a, b) => b[1] - a[1]
+        || a[0] - b[0]).slice(0, 4)
+        .map(([code, count]) => `${code}:${count}`).join(",") || "none";
+      return `failureCategories=${Object.entries(categories).map(([name, count]) => `${name}=${count}`).join(",")} pending=${pending ? 1 : 0} details=${detailed} failurePathGroups=${failurePaths.size} topFailurePaths=${topFailurePaths} subtests=${state.subtests} lastSubtestSha256=${state.lastSubtestHash} lastResultSha256=${state.lastResultHash} observedFailures=${state.observedFailures} topLevelTodos=${state.topLevelTodos} topLevelSkips=${state.topLevelSkips} nestedResults=${state.nestedResults} nestedObservedFailures=${state.nestedObservedFailures} nestedFailures=${state.nestedFailures} nestedTodos=${state.nestedTodos} nestedSkips=${state.nestedSkips} nestedPending=${nestedPending ? 1 : 0} nestedFailureDepths=${Object.entries(nestedFailureDepths).map(([depth, count]) => `${depth}:${count}`).join(",")} nestedDetails=${nestedDetailed} nestedFailurePathGroups=${nestedFailurePaths.size} topNestedFailurePaths=${topNestedFailurePaths} lastNestedFailureSha256=${state.lastNestedFailureHash} fileBoundaries=${state.fileBoundaries} lastFileSha256=${state.lastFileHash} moduleExitGroups=${moduleExits.size} moduleExitTotal=${moduleExitTotal} moduleExitTop=${topModuleExits}`;
     },
     accept(line) {
       const subtest = /^\s{0,8}# Subtest: (.{1,4096})$/.exec(line);
@@ -190,7 +211,7 @@ function createTapProgressRecorder(write) {
               fileProcessFailed: false, moduleYamlSeen: false, moduleYamlOpen: false,
               moduleYamlComplete: false, moduleYamlAmbiguous: false, moduleFields: new Set(),
               modulePathHash: fileBoundary ? hash(`test/${fileBoundary[1]}`) : "none",
-              locationLine: null, assertionLine: null, stackOpen: false, sourceHash: null };
+              locationLine: null, assertionLine: null, stackOpen: false, sourceHash: null, messageHash: null, operator: null };
           }
         } else if (state.results % 25 === 0) {
           write(`Windows canonical progress: ${state.results} TAP results, ${state.failures} failed`);
@@ -251,8 +272,19 @@ function createTapProgressRecorder(write) {
           if (kind && SAFE_FAILURE_TYPES.has(kind[1])) pending.failureType = kind[1];
           const code = /^  code: '([A-Z0-9_]{1,40})'$/.exec(line);
           if (code && SAFE_CODES.has(code[1])) pending.code = code[1];
-          // Node TAP strips the leading "at " from stack frames. Read only
-          // the failed result's stack block, never multiline error text.
+          const error = /^  error: '(.{0,2048})'$/.exec(line);
+          if (error && pending.pathHash !== "none") pending.messageHash = hash(error[1]);
+          const operator = /^  operator: '([a-zA-Z]{1,40})'$/.exec(line);
+          if (operator && ["strictEqual", "deepStrictEqual", "throws", "rejects", "match", "ok", "notStrictEqual"].includes(operator[1])) pending.operator = operator[1];
+          // Never log or retain a stack trace. Only its first numeric line
+          // in the already verified test file is actionable and non-secret.
+          // The YAML `location:` field identifies the test declaration, not
+          // the assertion that failed. Only a verified stack frame may supply
+          // assertionLine; otherwise a genuine later frame is shadowed by
+          // the earlier location (and the hosted diagnostic points to the
+          // wrong statement).
+          // Node's TAP serializer strips the leading "at " from frames.
+          // Scope these hints to stack YAML, not multiline error text.
           if (/^  stack: \|[-+]?$/.test(line)) pending.stackOpen = true;
           else if (!/^ {4}\S/.test(line)) pending.stackOpen = false;
           if (pending.stackOpen && pending.sourceHash !== null && pending.assertionLine === null
@@ -282,7 +314,8 @@ function createTapProgressRecorder(write) {
         const acl = parseAclFailureDiagnostic(line, pending);
         if (acl) pending.acl = acl;
         const edge = parseEdgeFailureDiagnostic(line, pending);
-        if (edge) pending.edge = edge;
+        if (edge && !(pending.edge?.caseId === "REPLACEMENT_CONSENT"
+          && edge.caseId === "ISSUE63_REPLACEMENT")) pending.edge = edge;
       }
       if (/^1\.\.\d+$/.test(line)) state.plan = true;
       const tests = /^# tests (\d+)$/.exec(line);
@@ -359,10 +392,41 @@ function canonicalTestArgs(argv) {
   return [...args, `--test-shard=${argv[0].slice("--shard=".length)}`];
 }
 
+function resolveWindowsTempRoot(environment = process.env, platform = process.platform) {
+  if (platform !== "win32") return { tempDir: os.tmpdir(), cleanup: () => {} };
+  const probeParent = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "rootark-acl-probe-"));
+  let tempOk = false;
+  try {
+    ensureWindowsChunkUploadRoot(path.join(probeParent, "uploads"));
+    tempOk = true;
+  } catch {
+    tempOk = false;
+  } finally {
+    fs.rmSync(probeParent, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+  if (tempOk || !environment.LOCALAPPDATA) return { tempDir: os.tmpdir(), cleanup: () => {} };
+  const isolated = fs.mkdtempSync(path.join(fs.realpathSync.native(environment.LOCALAPPDATA), "rootark-canonical-tmp-"));
+  ensureWindowsChunkUploadRoot(isolated);
+  return {
+    tempDir: isolated,
+    cleanup: () => fs.rmSync(isolated, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+  };
+}
+
+function canonicalTestArgs(argv) {
+  const args = ["test", "--", "--test-reporter=tap", "--test-concurrency=2"];
+  if (argv.length === 0) return args;
+  if (argv.length !== 1 || !["--shard=1/2", "--shard=2/2"].includes(argv[0])) {
+    throw new Error("Invalid canonical test shard");
+  }
+  return [...args, `--test-shard=${argv[0].slice("--shard=".length)}`];
+}
+
 function run() {
-  // Without a shard, run the full suite exactly as before. The separate CI
-  // matrix requires both disjoint Node shards on the same immutable SHA.
+  // Without a shard, run the full suite exactly as before. Each CI matrix job
+  // passes one validated shard; both cover the same immutable SHA.
   const invocation = getNpmInvocation(canonicalTestArgs(process.argv.slice(2)));
+  const tempRoot = resolveWindowsTempRoot();
   const started = Date.now();
   let lastOutput = started;
   let timedOut = false;
@@ -381,10 +445,10 @@ function run() {
     catch { console.error(message); }
   }
   const child = spawn(invocation.executable, invocation.args, {
-    cwd: require("node:path").resolve(__dirname, ".."),
+    cwd: path.resolve(__dirname, ".."),
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
-    env: canonicalWindowsTestEnvironment(),
+    env: canonicalWindowsTestEnvironment(process.env, process.platform, tempRoot.tempDir),
   });
 
   function consume(stream, streamName) {
@@ -445,7 +509,7 @@ function run() {
     const idle = Math.floor((Date.now() - lastOutput) / 1000);
     writeProgressDiagnostic(`Windows canonical heartbeat: elapsedSeconds=${elapsed} idleSeconds=${idle} TAPresults=${tracker.state.results} failures=${tracker.state.failures} ${tracker.safeSummary()} ${childProgress.safeSummary()}`);
     if (idle * 1000 >= IDLE_LIMIT_MS) terminate("idle timeout (15 minutes without child output)");
-    else if (elapsed * 1000 >= TOTAL_LIMIT_MS) terminate("total timeout (55 minutes)");
+    else if (elapsed * 1000 >= TOTAL_LIMIT_MS) terminate("total timeout (80 minutes)");
   }, HEARTBEAT_MS);
 
   child.on("error", (error) => {
@@ -459,6 +523,7 @@ function run() {
   child.on("close", (code, signal) => {
     childProgress.finished(code, signal);
     clearInterval(heartbeat);
+    tempRoot.cleanup();
     tracker.finish();
     const { results, failures, plan, tests, reportedFailures, reportedPasses } = tracker.state;
     // A child that exits 0 with TAP "1..0 / # tests 0 / # fail 0", or only

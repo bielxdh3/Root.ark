@@ -1,6 +1,10 @@
 "use strict";
 
 const crypto = require("node:crypto");
+// Snapshot this at first load, not after a caller-owned KeyObject callback.
+const { randomBytes: NATIVE_RANDOM_BYTES,
+  bufferFrom: NATIVE_BUFFER_FROM, dateNow: NATIVE_DATE_NOW } =
+  require("../src/crypto/rootark-zk10-native-intrinsics-v1");
 const path = require("node:path");
 const { types: nodeUtilTypes } = require("node:util");
 const protocol = require("./rootark-sync-protocol");
@@ -160,22 +164,70 @@ function normalizeTrustedDevicePolicy(config) {
 
 function args(argv, strict = false) {
   const result = nativeObjectCreate(null);
+  if (strict) {
+    // Resume accepts only its three explicit options; no secret argv transport.
+    for (let index = 0; index < argv.length; index += 1) {
+      const item = argv[index];
+      if (!stringStartsWith(item, "--")) throw new Error("Unsupported resume option or argument");
+      const key = stringSlice(item, 2);
+      if ((key !== "config" && key !== "device-id" && key !== "credentials-stdin")
+        || nativeObjectHasOwn(result, key)) {
+        throw new Error("Unsupported resume option or argument");
+      }
+      const value = argv[index + 1];
+      result[key] = value && !stringStartsWith(value, "--") ? value : true;
+      if (result[key] !== true) index += 1;
+    }
+    return result;
+  }
+  const valuedOptions = new Set(["config", "path", "limit", "cursor", "object-id", "version-id", "device-id"]);
   for (let index = 0; index < argv.length; index += 1) {
     const item = argv[index];
-    if (!stringStartsWith(item, "--")) {
-      if (strict) throw new Error("Unsupported resume option or argument");
-      continue;
+    if (!item.startsWith("--")) throw new Error("Invalid Sync v2 option");
+    const separator = item.indexOf("=");
+    const key = item.slice(2, separator < 0 ? undefined : separator);
+    if (nativeObjectHasOwn(result, key)) throw new Error(`Invalid Sync v2 duplicate --${key}`);
+    if (key === "plan-stdin" || key === "credentials-stdin") {
+      if (separator >= 0) throw new Error(`Invalid Sync v2 --${key} value`);
+      result[key] = true;
+    } else if (key === "once") {
+      if (separator < 0) {
+        const next = argv[index + 1];
+        result.once = next === "true" || next === "false" ? (index++, next === "true") : true;
+      } else {
+        const value = item.slice(separator + 1);
+        if (value !== "true" && value !== "false") throw new Error("Invalid Sync v2 --once value");
+        result.once = value === "true";
+      }
+    } else if (valuedOptions.has(key)) {
+      const value = separator < 0 ? argv[index + 1] : item.slice(separator + 1);
+      if (!value || (separator < 0 && value.startsWith("--"))) {
+        throw new Error(`Invalid Sync v2 --${key} value`);
+      }
+      result[key] = value;
+      if (separator < 0) index += 1;
+    } else {
+      throw new Error(`Invalid Sync v2 option --${key}`);
     }
-    const key = stringSlice(item, 2);
-    if (strict && ((key !== "config" && key !== "device-id" && key !== "credentials-stdin")
-      || nativeObjectHasOwn(result, key))) {
-      throw new Error("Unsupported resume option or argument");
-    }
-    const value = argv[index + 1];
-    result[key] = value && !stringStartsWith(value, "--") ? value : true;
-    if (result[key] !== true) index += 1;
   }
   return result;
+}
+
+function syncCycleReport(summary, filesOnDemand) {
+  return { pushed: summary.pushed, pulled: summary.pulled,
+    // Retain the existing available:0 contract on ordinary offline cycles.
+    // Only an unresolved 409 defers the inventory and makes zero misleading.
+    ...(filesOnDemand && (!summary.indeterminate || summary.available !== undefined)
+      ? { available: summary.available || 0 } : {}),
+    conflicts: summary.conflicts.length, offline: summary.offline,
+    ...(summary.indeterminate ? { indeterminate: summary.indeterminate } : {}) };
+}
+
+function assertOneShotSyncComplete(report) {
+  if (report.indeterminate) {
+    throw Object.assign(new Error("Sync has unresolved signed remote admission; pending outbox requires independent CURRENT/CAS reconciliation"),
+      { code: "remote_admission_unproven" });
+  }
 }
 
 async function readConfig(filePath) {
@@ -192,7 +244,7 @@ async function readConfig(filePath) {
   const publicKey = process.env.ROOTARK_SYNC_DEVICE_PUBLIC_KEY || "";
   if (!privateKeyBytes || !publicKey) throw new Error("Sync v2 requires device signing keys held only in memory");
   return nativeObjectAssign(nativeObjectCreate(null), config, policy, {
-    serverUrl: normalizeTrustedSyncServerUrl(config.serverUrl), localFolder: path.resolve(config.localFolder),
+    serverUrl: normalizeTrustedSyncServerUrl(config.serverUrl), localFolder: path.resolve(path.dirname(filePath), config.localFolder),
     fileKey, privateKey: nativeCryptoCreatePrivateKey({ key: privateKeyBytes, format: "der", type: "pkcs8" }), publicKey,
   });
 }
@@ -287,6 +339,9 @@ async function start(options = {}) {
   }
   const configPath = path.resolve(options.config || DEFAULT_CONFIG);
   const config = await readConfig(configPath);
+  if (config.filesOnDemand !== undefined && typeof config.filesOnDemand !== "boolean") {
+    throw new Error("Sync v2 filesOnDemand must be a boolean");
+  }
   // The historical witness mode requires pins provisioned by the embedding
   // trusted process, outside the mutable sync config and local JSON journal.
   // The standalone CLI deliberately fails closed until a real independent
@@ -377,6 +432,8 @@ async function start(options = {}) {
     adapter,
     selectedPaths: config.selectedPaths,
     excludedPaths: config.excludedPaths,
+    filesOnDemand: config.filesOnDemand === true,
+    nativeRootSession: config.filesOnDemand === true,
     deviceId: config.deviceId,
     keyEpoch: config.keyEpoch,
     compartmentId: config.compartmentId || "private",
@@ -401,10 +458,10 @@ async function start(options = {}) {
       const expected = independentlyPinnedDevicePolicy || { username: config.username,
         trustedDevicePublicKeys: config.trustedDevicePublicKeys,
         revokedDeviceIds: config.revokedDeviceIds };
-      if (operation.authorization.expiresAt > nativeDateNow()) {
+      if (operation.authorization.expiresAt > NATIVE_DATE_NOW()) {
         const verified = await verifyAuthorizationProof(operation.authorization, operation, expected);
         return verified === true && (!strictHistorical
-          || (operation.authorization.expiresAt > nativeDateNow()
+          || (operation.authorization.expiresAt > NATIVE_DATE_NOW()
             && currentlyAuthorized(operation)));
       }
       // A signed but expired record does not prove that the remote server
@@ -418,10 +475,10 @@ async function start(options = {}) {
         // was lost, recover with yet another fresh challenge; no nonce or
         // authority claim is accepted from the untrusted response.
         for (const recovery of [true, false, true]) {
-          const nonce = nativeCryptoRandomBytes(32);
+          const nonce = NATIVE_RANDOM_BYTES(32);
           try {
             const proof = await options.historicalEvidenceProvider(operation,
-              { nonce: nativeBufferFrom(nonce), recovery });
+              { nonce: NATIVE_BUFFER_FROM(nonce), recovery });
             if (!proof || typeof proof !== "object" || nativeArrayIsArray(proof)) continue;
             const verified = await strictVerifier({
               envelope: operation, scope: proof.scope,
@@ -473,11 +530,31 @@ async function start(options = {}) {
     console.log(nativeCanonicalJson(outcome));
     return engine;
   }
+  if (options.action === "browse") {
+    const page = await engine.browseRemoteInventory({
+      limit: options.limit === undefined ? 64 : Number(options.limit),
+      cursor: options.cursor === undefined ? null : options.cursor,
+    });
+    console.log(JSON.stringify(page));
+    return engine;
+  }
+  if (["hydrate", "evict", "pin", "unpin", "status"].includes(options.action)) {
+    if (config.filesOnDemand !== true) throw new Error("Enable filesOnDemand in the private sync config");
+    if (options.action !== "status" && typeof options.path !== "string") throw new Error("Files On-Demand requires --path");
+    const result = options.action === "hydrate" ? await engine.materializeRemote(options.path)
+      : options.action === "evict" ? await engine.evictLocal(options.path)
+        : options.action === "pin" ? await engine.pinLocal(options.path)
+          : options.action === "unpin" ? await engine.unpinLocal(options.path)
+            : await engine.pinStatus(typeof options.path === "string" ? options.path : null);
+    console.log(JSON.stringify({ path: options.path || null, action: options.action, result }));
+    return engine;
+  }
   const once = options.once === true || options.once === "true";
   do {
     const summary = await engine.syncOnce();
-  console.log(nativeCanonicalJson({ pushed: summary.pushed, pulled: summary.pulled,
-    conflicts: summary.conflicts.length, offline: summary.offline }));
+    const report = syncCycleReport(summary, config.filesOnDemand);
+    console.log(nativeCanonicalJson(report));
+    if (once) assertOneShotSyncComplete(report);
     if (!once) await new Promise((resolve) => setTimeout(resolve, Number(config.scanIntervalMs) || 5000));
   } while (!once);
   return engine;
@@ -503,24 +580,24 @@ async function history(options = {}) {
       headers: { ...request.headers, Authorization: `Bearer ${config.token}` },
     }),
   });
-  const response = await adapter.history(objectId);
-  assertPlainDataObject(response, "Sync history response");
-  const versions = snapshotArrayOfData(ownDataValue(response, "versions"), "Sync history versions");
   const versionSummaries = [];
-  for (let index = 0; index < versions.length; index += 1) {
-    const record = versions[index];
-    assertPlainDataObject(record, "Sync history version");
-    const metadata = ownDataValue(record, "metadata");
-    assertPlainDataObject(metadata, "Sync history metadata");
-    versionSummaries[index] = {
-      versionId: ownDataValue(record, "versionId"),
-      operation: ownDataValue(record, "operation"),
-      revision: ownDataValue(record, "revision"),
-      deviceId: ownDataValue(record, "deviceId"),
-      keyEpoch: ownDataValue(record, "keyEpoch"),
-      path: ownDataValue(metadata, "path"),
-      tombstone: ownDataValue(record, "tombstone"),
-    };
+  for await (const page of adapter.historyPages(objectId)) {
+    const versions = snapshotArrayOfData(page, "Sync history versions");
+    for (let index = 0; index < versions.length; index += 1) {
+      const record = versions[index];
+      assertPlainDataObject(record, "Sync history version");
+      const metadata = ownDataValue(record, "metadata");
+      assertPlainDataObject(metadata, "Sync history metadata");
+      versionSummaries[versionSummaries.length] = {
+        versionId: ownDataValue(record, "versionId"),
+        operation: ownDataValue(record, "operation"),
+        revision: ownDataValue(record, "revision"),
+        deviceId: ownDataValue(record, "deviceId"),
+        keyEpoch: ownDataValue(record, "keyEpoch"),
+        path: ownDataValue(metadata, "path"),
+        tombstone: ownDataValue(record, "tombstone"),
+      };
+    }
   }
   // Display only owner-readable metadata; ciphertext, proofs and credentials
   // never enter stdout. These are remote claims, not independently verified
@@ -666,8 +743,12 @@ if (require.main === module) {
   for (let index = 1; index < argv.length; index += 1) {
     nativeReflectApply(nativeArrayPush, rest, [argv[index]]);
   }
-  if (command === "start") nativeReflectApply(nativePromiseCatch, start(args(rest)),
-    [(error) => { console.error(`Sync v2 failed: ${error.message}`); process.exitCode = 1; }]);
+  if (command === "start" || command === "browse" || command === "hydrate" || command === "evict"
+    || command === "pin" || command === "unpin" || command === "status") {
+    nativeReflectApply(nativePromiseCatch,
+      start(nativeObjectAssign(args(rest), command === "start" ? {} : { action: command })),
+      [(error) => { console.error(`Sync v2 failed: ${error.message}`); process.exitCode = 1; }]);
+  }
   else if (command === "history") nativeReflectApply(nativePromiseCatch, history(args(rest)),
     [(error) => { console.error(`Sync history failed: ${error.message}`); process.exitCode = 1; }]);
   else if (command === "preview") nativeReflectApply(nativePromiseCatch,
@@ -681,9 +762,17 @@ if (require.main === module) {
     [(error) => { console.error(`Sync restore failed: ${error.message}`); process.exitCode = 1; }]);
   else if (command === "resume") nativeReflectApply(nativePromiseCatch, resumeFromCli(rest),
     [(error) => { console.error(`Sync resume failed: ${error.message}`); process.exitCode = 1; }]);
-  else console.log("Root.ark Sync v2\n\nUse: npm run sync:start -- --config .rootark-sync.json --once\nOr: node sync-client/rootark-sync-v2.js history --config <private-config> --object-id <id>\nOr: node sync-client/rootark-sync-v2.js preview --config <private-config> --object-id <id> --version-id <id> (requires independently injected custody and current grant; never mutates files)\nOr: node sync-client/rootark-sync-v2.js preview-plan --config <private-config> --plan-stdin (JSON array of up to 32 {objectId,versionId}; independent custody required; never mutates)\nOr: node sync-client/rootark-sync-v2.js restore --config <private-config> --object-id <id> --version-id <id> (requires signing keys and authorized historical evidence)\nOr: node sync-client/rootark-sync-v2.js resume --config <private-config> --device-id <paused-device-id> --credentials-stdin (pipe private JSON {password,code?} from a separate trusted device)");
+  else console.log("Root.ark Sync v2\n\nUse: npm run sync:start -- --config .rootark-sync.json --once\nOr: node sync-client/rootark-sync-v2.js history --config <private-config> --object-id <id>\nOr: node sync-client/rootark-sync-v2.js preview --config <private-config> --object-id <id> --version-id <id> (requires independently injected custody and current grant; never mutates files)\nOr: node sync-client/rootark-sync-v2.js preview-plan --config <private-config> --plan-stdin (JSON array of up to 32 {objectId,versionId}; independent custody required; never mutates)\nOr: node sync-client/rootark-sync-v2.js restore --config <private-config> --object-id <id> --version-id <id> (requires signing keys and authorized historical evidence)\nOr: node sync-client/rootark-sync-v2.js resume --config <private-config> --device-id <paused-device-id> --credentials-stdin (pipe private JSON {password,code?} from a separate trusted device)"
+    + "\nFiles On-Demand:\n"
+    + "  node sync-client/rootark-sync-v2.js browse --config <private-config> [--limit 64] [--cursor <nextCursor>]\n"
+    + "  node sync-client/rootark-sync-v2.js hydrate --config <private-config> --path relative/file\n"
+    + "  node sync-client/rootark-sync-v2.js evict --config <private-config> --path relative/file\n"
+    + "  node sync-client/rootark-sync-v2.js pin --config <private-config> --path relative/file\n"
+    + "  node sync-client/rootark-sync-v2.js unpin --config <private-config> --path relative/file\n"
+    + "  node sync-client/rootark-sync-v2.js status --config <private-config> [--path relative/file]");
 }
 
-module.exports = { fileKeyResolver, normalizeTrustedDevicePolicy,
+module.exports = { args, fileKeyResolver, normalizeTrustedDevicePolicy,
   trustedAtomicBatchWitnessOptions, assertPinnedStrictLocalDeviceIdentity,
+  syncCycleReport, assertOneShotSyncComplete,
   start, history, resume, readResumeCredentials, previewPlan, readHistoricalRestorePlanInput };

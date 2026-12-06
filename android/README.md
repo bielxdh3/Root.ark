@@ -131,7 +131,7 @@ Then:
 
 ```
 ./gradlew :core:test          # pure JVM path-validator and contract tests
-./gradlew :app:testDebugUnitTest # HTTPS transport and trust-gated fetch tests against real Node response fixtures
+./gradlew :app:testDebugUnitTest # HTTPS, enrollment, protected-viewer and offline-session tests
 ./gradlew :app:assembleDebug  # Android launcher build (requires the Android SDK)
 ```
 

@@ -8,6 +8,7 @@ on:
       - '.github/workflows/zk65-provider-android-focused.yml'
       - 'src/services/zk1MultiproviderCiphertextRestore.js'
       - 'src/services/zk1WebdavCiphertextAdapter.js'
+      - 'src/services/zk1ContentInventoryHttpsClient.js'
       - 'sync-client/rootark-sync-protocol.js'
       - 'sync-client/rootark-sync-paths.js'
       - 'sync-client/rootark-sync-authorization.js'
@@ -17,6 +18,7 @@ on:
       - 'src/routes/auth.js'
       - 'scripts/issue-64-android-fixtures.js'
       - 'test/issue-65-full-multiprovider-http-restore.test.js'
+      - 'test/issue-65-content-inventory-mtls.test.js'
       - 'test/issue-64-android-contract.test.js'
       - 'test/issue-64-android-entry.test.js'
       - 'test/issue-64-android-filelist.test.js'
@@ -81,9 +83,12 @@ jobs:
         run: npm ci
       - name: Real signed remote-provider TLS, Android routes and atomic CAS floor negatives
         run: node --test --test-reporter=tap test/issue-65-full-multiprovider-http-restore.test.js test/issue-64-android-contract.test.js test/issue-64-android-entry.test.js test/issue-65-cos-pr235-engine-atomic-batch-queue.test.js test/issue-65-cos-pr235-sync-v2-atomic-witness-options.test.js test/issue-65-sync-atomic-cas-floor-ledger-dev-off.test.js test/issue-65-sync-atomic-retained-anchor-dev-off.test.js test/issue-65-sync-atomic-retained-anchor-mtls-dev-off.test.js test/issue-65-sync-atomic-retained-anchor-operator-dev-off.test.js test/issue-65-sync-atomic-pg-physical-fence-dev-off.test.js test/issue-65-sync-atomic-signed-owner-bindings-dev-off.test.js test/issue-65-private-fifo-open-nonblock.test.js
-      - name: Verify native read-only file-list authorization and wire shape
+      - name: Reject pre-verification inventory TLS input hooks (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: node --test --test-reporter=tap test/issue-65-content-inventory-mtls.test.js
+      - name: Verify native read-only file-list authorization, protected viewer and paginated metadata
         run: node --test --test-reporter=tap test/issue-64-android-filelist.test.js test/issue-64-android-verified-viewer.test.js test/issue-64-android-pagination.test.js test/issue-64-android-paged-protected-integration.test.js
-      - name: Checkout exact PR #255 metadata inventory server outside the working tree
+      - name: Checkout exact pinned paginated metadata server outside the working tree
         shell: bash
         run: |
           git fetch --no-tags origin 3ccf955874271546b61ecac09d77227612d330fe
@@ -122,7 +127,7 @@ jobs:
           packages: 'platform-tools'
       - name: Install pinned Android platform for native app compile
         run: sdkmanager 'platforms;android-35' 'build-tools;34.0.0' 'build-tools;35.0.0'
-      - name: Compile Kotlin core, Android app JVM transport tests and real launcher
+      - name: Run Kotlin core and Android app JVM tests and compile launcher
         working-directory: android
         run: gradle --no-daemon :core:test :app:testDebugUnitTest :app:assembleDebug
       - name: Verify Kotlin tests did not change tracked files

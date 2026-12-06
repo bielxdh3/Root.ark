@@ -9,6 +9,7 @@
     "validate:dependencies": "npm audit --package-lock-only --audit-level=high",
     "validate:artifacts": "node scripts/validate-runtime-artifacts.js",
     "validate:release-gate": "node scripts/validate-release-gate.js",
+    "build:native": "node scripts/build-root-session-addon.js",
     "validate": "npm run validate:syntax && npm test && npm run validate:dependencies",
     "db:migrate": "node db/migrations.js",
     "db:migrate-json": "node db/migrate-json-to-sqlite.js",
@@ -18,8 +19,8 @@
     "sync:start:legacy-dev": "node sync-client/rootark-sync.js start --legacy-development-opt-in"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1173.0",
-    "@aws-sdk/client-sts": "^3.1173.0",
+    "@aws-sdk/client-s3": "^3.1178.0",
+    "@aws-sdk/client-sts": "^3.1178.0",
     "@hpke/core": "1.10.1",
     "@hpke/dhkem-x25519": "1.8.1",
     "archiver": "^8.0.0",

@@ -273,6 +273,166 @@ test("issue 67 route: recoverable ciphertext history is readable by its owner on
   assert.equal((await fetch(`http://127.0.0.1:${forbiddenPort}/sync/v1/objects/object-1/history`)).status, 403);
 });
 
+test("issue 67 route: oversized history rejects unpaginated reads with 413 and paginates safely with cursor", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-history-page-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const storagePath = path.join(dir, "objects.json");
+  const key = crypto.randomBytes(32);
+  const bigPlaintext = Buffer.alloc(6 * 1024 * 1024, "A");
+  const versions = [1, 2, 3].map((n) => protocol.createOperation({
+    operation: n === 1 ? "create" : "update",
+    objectId: "object-big",
+    fileId: "file-big",
+    versionId: n === 2 ? "ver-1" : `ver-${n}`,
+    operationId: `op-${n}`,
+    deviceId: "device-a",
+    keyEpoch: "epoch-1",
+    compartmentId: "private",
+    revision: { counter: n, deviceId: "device-a" },
+    ...(n > 1 ? { baseRevision: { counter: n - 1, deviceId: "device-a" } } : {}),
+    metadata: { path: "big.bin", name: "big.bin", size: bigPlaintext.length },
+    plaintext: bigPlaintext,
+    fileKey: key,
+  }));
+  // Legacy stores can contain repeated versionIds. The opaque cursor must
+  // identify the exact position rather than findIndex()'s first match.
+  await fsp.writeFile(storagePath, JSON.stringify({
+    version: 1,
+    users: { alice: { objects: { "object-big": versions[2] }, versions: { "object-big": versions } } },
+  }), "utf8");
+  const { port, route } = await startServer(t, { storagePath });
+  let snapshotReads = 0;
+  const readSnapshot = route.store.readSnapshot.bind(route.store);
+  route.store.readSnapshot = () => { snapshotReads += 1; return readSnapshot(); };
+
+  const unpaginated = await fetch(`http://127.0.0.1:${port}/sync/v1/objects/object-big/history`);
+  assert.equal(unpaginated.status, 413);
+  assert.equal((await unpaginated.json()).code, "SYNC_HISTORY_TOO_LARGE");
+  snapshotReads = 0;
+
+  const page1Res = await fetch(`http://127.0.0.1:${port}/sync/v1/objects/object-big/history?limit=1`);
+  assert.equal(page1Res.status, 200);
+  const page1 = await page1Res.json();
+  assert.deepEqual(page1.versions.map((v) => v.versionId), ["ver-1"]);
+  assert.equal(typeof page1.nextCursor, "string");
+  const page1Cursor = JSON.parse(Buffer.from(page1.nextCursor, "base64url").toString("utf8"));
+  assert.equal(page1Cursor.version, 3);
+  assert.equal(page1Cursor.after, "ver-1");
+  assert.equal(page1Cursor.index, 0);
+  assert.match(page1Cursor.snapshot, /^[a-f0-9]{32}$/);
+  const historyCacheEntry = route.store.historySnapshotCache.get("alice\0object-big");
+  assert.ok(historyCacheEntry, "the first page caches its snapshot digest");
+
+  const page2Res = await fetch(`http://127.0.0.1:${port}/sync/v1/objects/object-big/history?limit=5&cursor=${encodeURIComponent(page1.nextCursor)}`);
+  assert.equal(page2Res.status, 200);
+  const page2 = await page2Res.json();
+  // Each 6 MiB plaintext expands to ~8 MiB base64 JSON, so the 16 MiB cap admits one entry despite limit=5.
+  assert.deepEqual(page2.versions.map((v) => v.versionId), ["ver-1"]);
+  assert.equal(typeof page2.nextCursor, "string");
+
+  const page3Res = await fetch(`http://127.0.0.1:${port}/sync/v1/objects/object-big/history?cursor=${encodeURIComponent(page2.nextCursor)}`);
+  assert.equal(page3Res.status, 200);
+  const page3 = await page3Res.json();
+  assert.deepEqual(page3.versions.map((v) => v.versionId), ["ver-3"]);
+  assert.equal(page3.nextCursor, null);
+  assert.equal(snapshotReads, 1, "the history snapshot is read/hashed once, not once per page");
+  assert.equal(route.store.historySnapshotCache.get("alice\0object-big"), historyCacheEntry,
+    "subsequent pages reuse the same bounded digest cache entry");
+
+  assert.equal((await fetch(`http://127.0.0.1:${port}/sync/v1/objects/object-big/history?limit=0`)).status, 400);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/sync/v1/objects/object-big/history?cursor=bad`)).status, 400);
+
+  assert.deepEqual(page1.versionRetention, [{
+    nominalExpiresAt: null,
+    retainedByPausedDevice: false,
+  }]);
+  assert.equal(page2.versionRetention.length, page2.versions.length);
+  assert.equal(page3.versionRetention.length, page3.versions.length);
+});
+
+test("issue 67 history route: reports nominal expiry without implying a hard expiry", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-expiry-metadata-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const { port, route } = await startServer(t, { storagePath: path.join(dir, "objects.json") });
+  let now = 10000;
+  route.store.now = () => now;
+  route.store.retentionMs = 1000;
+  const key = crypto.randomBytes(32);
+  const created = createFor(8, key);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", created)).status, 201);
+
+  now = 12000;
+  const response = await fetch(`http://127.0.0.1:${port}/sync/v1/objects/object-8/history`);
+  assert.equal(response.status, 200);
+  const history = await response.json();
+  assert.equal(history.versions.length, 1, "the nominal time does not promise server-side deletion");
+  assert.ok(Array.isArray(history.versionRetention), "the route provides per-version retention metadata");
+  assert.equal(history.versions[0].ciphertext, created.ciphertext, "the existing response boundary remains intact");
+  assert.deepEqual(history.versionRetention, [{
+    nominalExpiresAt: 11000,
+    retainedByPausedDevice: false,
+  }]);
+  assert.equal(history.versions[0].retention, undefined, "metadata stays outside attested version records");
+  assert.deepEqual(Object.keys(history.versionRetention[0]).sort(), ["nominalExpiresAt", "retainedByPausedDevice"]);
+  assert.equal(typeof history.versionRetention[0].nominalExpiresAt, "number");
+  assert.equal(typeof history.versionRetention[0].retainedByPausedDevice, "boolean");
+});
+
+test("issue 67 history route: reports paused-device retention beyond nominal expiry", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-paused-expiry-metadata-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const burstGuard = createSyncBurstGuard({ maxDestructive: 31, maxPerObject: 31, windowMs: 600000, env: {} });
+  const { port, route } = await startServer(t, { storagePath: path.join(dir, "objects.json"), burstGuard });
+  let now = 10000;
+  route.store.now = () => now;
+  route.store.retentionMs = 1000;
+  const key = crypto.randomBytes(32);
+
+  const first = createFor(1, key);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", first)).status, 201);
+  let previous = first;
+  for (let counter = 2; counter <= 32; counter += 1) {
+    const update = protocol.createOperation({
+      operation: "update", objectId: "object-1", fileId: "file-1", versionId: `version-1-${counter}`,
+      operationId: `expiry-update-${counter}`, deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision: previous.revision,
+      metadata: { path: "f1.txt", name: "f1.txt", size: 4 }, plaintext: Buffer.from("updated"), fileKey: key,
+    });
+    assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", update)).status, 201);
+    previous = update;
+  }
+
+  const pauseTrigger = createFor(2, key);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", pauseTrigger)).status, 201);
+  now = 13000;
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-2", "DELETE", deleteFor(2, pauseTrigger, key))).status, 423);
+
+  now = 13001;
+  const otherDeviceUpdate = protocol.createOperation({
+    operation: "update", objectId: "object-1", fileId: "file-1", versionId: "version-1-33",
+    operationId: "expiry-update-device-b", deviceId: "device-b", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 33, deviceId: "device-b" }, baseRevision: previous.revision,
+    metadata: { path: "f1.txt", name: "f1.txt", size: 7 }, plaintext: Buffer.from("updated"), fileKey: key,
+  });
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", otherDeviceUpdate)).status, 201);
+
+  const response = await fetch("http://127.0.0.1:" + port + "/sync/v1/objects/object-1/history");
+  assert.equal(response.status, 200);
+  const history = await response.json();
+  assert.equal(history.versions.length, 33, "a paused-device exception may exceed the nominal history cap");
+  assert.ok(Array.isArray(history.versionRetention), "the route provides per-version retention metadata");
+  assert.equal(history.versions[0].versionId, first.versionId);
+  assert.deepEqual(history.versionRetention[0], {
+    nominalExpiresAt: 11000,
+    retainedByPausedDevice: true,
+  });
+  assert.deepEqual(Object.keys(history.versionRetention[0]).sort(), ["nominalExpiresAt", "retainedByPausedDevice"]);
+  assert.deepEqual(history.versionRetention.at(-1), {
+    nominalExpiresAt: 14001,
+    retainedByPausedDevice: false,
+  });
+});
+
 test("issue 67 route: pause survives restart and resume lifts it without touching data", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-resume-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
@@ -280,16 +440,25 @@ test("issue 67 route: pause survives restart and resume lifts it without touchin
   const key = crypto.randomBytes(32);
   const auditEvents = [];
   const created = [1, 2, 3].map((index) => createFor(index, key));
+  let preservedState;
   {
     const { port } = await startServer(t, { storagePath, burstGuard: createSyncBurstGuard({ maxDestructive: 1, windowMs: 600000, env: {} }), auditEvents });
     for (const operation of created) assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", operation)).status, 201);
+    const objectBeforePause = await request(port, "/sync/v1/objects/object-2", { method: "GET" });
+    assert.equal(objectBeforePause.status, 200);
     assert.equal((await jsonRequest(port, "/sync/v1/objects/object-1", "DELETE", deleteFor(1, created[0], key))).status, 200);
     assert.equal((await jsonRequest(port, "/sync/v1/objects/object-2", "DELETE", deleteFor(2, created[1], key))).status, 423);
+    const historyBeforeRestart = await request(port, "/sync/v1/objects/object-1/history", { method: "GET" });
+    assert.equal(historyBeforeRestart.status, 200);
+    preservedState = { object: objectBeforePause.body, versions: historyBeforeRestart.body.versions };
   }
   // Restart with a fresh in-memory guard: the persisted pause must still block.
   const restarted = await startServer(t, { storagePath, burstGuard: createSyncBurstGuard({ maxDestructive: 100, windowMs: 600000, env: {} }), auditEvents });
   assert.equal((await jsonRequest(restarted.port, "/sync/v1/objects/object-3", "DELETE", deleteFor(3, created[2], key))).status, 423);
-  assert.equal((await request(restarted.port, "/sync/v1/objects/object-2", { method: "GET" })).status, 200);
+  assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-2", { method: "GET" })).body, preservedState.object,
+    "the pause and restart leave the refused object unchanged");
+  assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-1/history", { method: "GET" })).body.versions, preservedState.versions,
+    "the recoverable history remains unchanged across the pause and restart");
 
   // Resume needs re-authentication and leaves current data untouched.
   const resumed = await resumeRequest(restarted.port);
@@ -297,7 +466,10 @@ test("issue 67 route: pause survives restart and resume lifts it without touchin
   assert.equal(resumed.body.paused, false);
   assert.equal(resumed.body.wasPaused, true);
   assert.equal(auditEvents.some((event) => event.eventType === "sync.device.resumed"), true);
-  assert.equal((await request(restarted.port, "/sync/v1/objects/object-2", { method: "GET" })).status, 200);
+  assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-2", { method: "GET" })).body, preservedState.object,
+    "resume changes pause state without changing the refused object's data");
+  assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-1/history", { method: "GET" })).body.versions, preservedState.versions,
+    "resume leaves the recoverable history unchanged");
   // Resume is idempotent.
   assert.equal((await resumeRequest(restarted.port)).body.wasPaused, false);
   // After resume the device can perform destructive operations again.

@@ -10,6 +10,7 @@ const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
+const os = require("node:os");
 const path = require("node:path");
 const protocol = require("../sync-client/rootark-sync-protocol");
 const { createAuthorizationProof, verifyAuthorizationProof } =
@@ -89,7 +90,7 @@ async function fixture(t, { batchResponse, witnessResponse, casResponse,
   missingCapability = false, interleaved = false,
   missingWitnessReadback = false, missingCasReadback = false,
   onWitnessChallenge = null,
-  deleteExpiresInMs = 120000, clock } = {}) {
+  deleteExpiresInMs = 120000, filesOnDemand = false, clock } = {}) {
   const root = createPrivateAuthorityFixture("cos-pr235-engine-batch-");
   t.after(async () => {
     await fsp.rm(root, { recursive: true, force: true, maxRetries: 5 });
@@ -237,10 +238,18 @@ async function fixture(t, { batchResponse, witnessResponse, casResponse,
   };
   const adapter = { list: async () => ({ objects: [] }), push };
   if (!missingCapability) adapter.pushBatch = pushBatch;
+  if (filesOnDemand) {
+    // This test opens an isolated *real* FOD root but never uses unsigned
+    // inventory as proof of historical batch admission.
+    adapter.listInventory = async () => ({
+      protocolVersion: 2, view: "metadata", objects: [], nextCursor: null,
+    });
+  }
   const journal = await new SyncJournal(journalPath).open();
   let lastWitnessReceipt;
   const engine = new SyncEngine({
     rootDir: root, snapshotPath, journal, adapter, clock,
+    filesOnDemand,
     deviceId: DEVICE, keyEpoch: "epoch-1", compartmentId: "private",
     fileKeyResolver: async () => fileKey,
     requireAuthorization: true,
@@ -345,6 +354,67 @@ test("an async witness cannot repin the CAS signer, owner scope or readback call
   assert.deepEqual(await (await f.reread()).recover(), []);
 });
 
+test("P2: late native KeyObject getter cannot replay a pre-signed witness and CAS nonce through Buffer.toString", {
+  timeout: 120000,
+}, async (t) => {
+  const attackerOwned = crypto.generateKeyPairSync("ed25519");
+  const handle = Object.getOwnPropertySymbols(attackerOwned.publicKey)
+    .find((s) => s.description === "kHandle");
+  assert.ok(handle, "Node22 native handle required");
+  const root = Object.create(attackerOwned.publicKey);
+  const nativeExport = Object.getOwnPropertyDescriptor(
+    Object.getPrototypeOf(attackerOwned.publicKey), "export").value;
+  const realToString = Buffer.prototype.toString;
+  const oldNonce = Buffer.alloc(32, 99).toString("base64url");
+  let getterReads = 0, interceptedNonces = 0;
+  Object.defineProperty(root, handle, { get() {
+    getterReads++;
+    Buffer.prototype.toString = function(encoding, ...rest) {
+      if (Buffer.isBuffer(this) && this.length === 32 && encoding === "base64url") {
+        interceptedNonces++;
+        return oldNonce;
+      }
+      return Reflect.apply(realToString, this, [encoding, ...rest]);
+    };
+    return attackerOwned.publicKey[handle];
+  } });
+  let staleCas, observedWitnessNonce, observedFloorNonce;
+  const f = await fixture(t, {
+    onWitnessChallenge: (challenge) => { observedWitnessNonce = challenge.nonce; },
+    witnessResponse: (challenge, ctx) => {
+      const signedWitness = ctx.receiptFor([ctx.deleted, ctx.moved],
+        { nonce: challenge.nonce });
+      // Make an OLD, independently signed CAS response *before* arming the
+      // adversarial native getter. No fake signature or synthetic digest.
+      staleCas = f.casFloorFor(signedWitness, oldNonce);
+      const der = nativeExport.call(root, { type: "spki", format: "der" });
+      assert.equal(der.length, 44, "native inherited getter must execute");
+      return signedWitness;
+    },
+    casResponse: (challenge) => {
+      observedFloorNonce = challenge.nonce;
+      return staleCas;
+    },
+  });
+  let denialReason;
+  try {
+    await assert.rejects(f.engine._pushPending(f.summary()), (error) => {
+      denialReason = error.message;
+      return error.code === "sync_atomic_batch_indeterminate";
+    },
+      "previously signed witness+CAS attestations cannot satisfy a new fresh nonce");
+  } finally { Buffer.prototype.toString = realToString; }
+  assert.deepEqual(f.events.map((entry) => entry.kind), ["batch"],
+    "nonce check must be reached after the real atomic batch transport");
+  assert.ok(getterReads > 0);
+  assert.equal(interceptedNonces, 0,
+    "fresh CAS floor challenge must bypass the attacker-rebound Buffer.toString");
+  assert.ok(observedWitnessNonce, `must reach witness challenge; stopped: ${denialReason}`);
+  assert.ok(observedFloorNonce, `must reach CAS floor challenge; stopped: ${denialReason}`);
+  assert.notEqual(observedFloorNonce, oldNonce);
+  await f.assertBothPending();
+});
+
 test("signed pair plus separate pinned synthetic admission witness ACKs both in one transaction", {
   timeout: 120000,
 }, async (t) => {
@@ -391,6 +461,98 @@ test("signed pair plus separate pinned synthetic admission witness ACKs both in 
   assert.deepEqual(summary.conflicts, []);
 });
 
+test("issue 66 strict FOD: expired DELETE historical batch cannot release lock after real journal observation and EIO", {
+  timeout: 120000,
+}, async (t) => {
+  // The fixture's signed synthetic witness is test-only; it does NOT grant
+  // native RootSession or authenticate production root custody.
+  let simulatedNow = Date.now();
+  const f = await fixture(t, { deleteExpiresInMs: 30000, filesOnDemand: true,
+    clock: () => simulatedNow });
+  const originalObserve = f.journal.observeAdmission.bind(f.journal);
+  let observed = false;
+  f.journal.observeAdmission = async (...args) => {
+    const result = await originalObserve(...args);
+    observed = true;
+    throw Object.assign(new Error("historical observed journal fsynced, then EIO"), { code: "EIO" });
+  };
+  try {
+    simulatedNow = f.deleted.authorization.expiresAt + 1;
+    assert.ok(simulatedNow < f.moved.authorization.expiresAt,
+      "MOVE remains fresh even when the DELETE has expired");
+    await assert.rejects(f.engine.withMutationLock(() =>
+      f.engine.pushAtomicSignedOverwritePair([f.deleted, f.moved], f.summary())),
+    { code: "EIO" });
+  } finally {
+    f.journal.observeAdmission = originalObserve;
+  }
+  assert.equal(observed, true, "a real local journal commit must precede the injected EIO");
+  assert.deepEqual(f.events, [], "historical admission cannot send a new remote POST");
+  assert.equal(fs.existsSync(path.join(f.root, ".rootark-sync.lock")), true,
+    "an indeterminate durable journal observation must retain the native-required root lock");
+  await f.assertBothPending();
+});
+
+for (const witnessFailure of ["null-receipt", "transport-error"]) {
+  test("issue 66 strict FOD: JS-overridden authorization cannot dispatch fresh signed batch with "
+    + witnessFailure, { timeout: 120000 }, async (t) => {
+    // A disposable physical file would prove that an untrusted JS override
+    // reached the outbound batch transport. This is never root authority.
+    const remoteRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-batch-server-"));
+    t.after(() => fsp.rm(remoteRoot, { recursive: true, force: true }));
+    const remoteCommit = path.join(remoteRoot, "durable-atomic-commit.bin");
+    let completedPhysicalWrite = false;
+    const f = await fixture(t, {
+      filesOnDemand: true,
+      batchResponse: (pair) => {
+        const data = Buffer.from(protocol.canonicalJson(pair));
+        const fd = fs.openSync(remoteCommit,
+          fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+        try {
+          let written = 0;
+          while (written < data.length) {
+            written += fs.writeSync(fd, data, written, data.length - written);
+          }
+          fs.fsyncSync(fd);
+          completedPhysicalWrite = true;
+        } finally {
+          fs.closeSync(fd);
+        }
+        throw Object.assign(new Error("server fsync completed, HTTP ACK lost"),
+          { code: "ETIMEDOUT" });
+      },
+      witnessResponse: () => {
+        if (witnessFailure === "transport-error") {
+          throw Object.assign(new Error("independent witness unavailable"),
+            { code: "offline" });
+        }
+        return null;
+      },
+    });
+    // Adversarial in-process override: a writable JS method is NOT an
+    // independent native RootSession capability or trusted device grant.
+    // The module-owned negative custody fence must remain effective.
+    // The engine's trusted methods are immutable own data properties, so the
+    // replacement itself is rejected. If an embedder could still swap it, the
+    // module-owned negative custody fence below must remain effective.
+    assert.throws(() => {
+      f.engine.assertOutgoingAuthorized = async (_operation, authorizedAction = null) =>
+        authorizedAction ? authorizedAction() : true;
+    }, TypeError);
+    const summary = f.summary();
+    await assert.rejects(f.engine.withMutationLock(() =>
+      f.engine.pushAtomicSignedOverwritePair([f.deleted, f.moved], summary)),
+    { code: "sync_atomic_batch_indeterminate" },
+    "JS method replacement must not authorize a signed DELETE/MOVE batch");
+    assert.equal(completedPhysicalWrite, false,
+      "the forged JS authorization must never reach even a disposable remote writer");
+    assert.equal(fs.existsSync(remoteCommit), false);
+    assert.deepEqual(f.events, [], "no outbound batch transport may run");
+    assert.equal(fs.existsSync(path.join(f.root, ".rootark-sync.lock")), false,
+      "a pre-dispatch rejection without side effects must not poison the root lock");
+    await f.assertBothPending();
+  });
+}
 for (const mode of ["only-signed-echo", "forged-witness", "other-operation-witness",
   "other-account-witness", "other-immutable-account-id", "other-immutable-store-id",
   "other-username-witness", "other-compartment-witness", "legacy-v1-witness",
