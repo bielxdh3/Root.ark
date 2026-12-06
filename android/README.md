@@ -7,6 +7,8 @@
 
 Status: **native launcher with online login, 2FA, bounded authenticated read-only metadata pagination, plus an internal gated HTTPS ciphertext fetch/verification adapter.** The app-internal adapter calls the pure-JVM cryptographic core only when an external source supplies current independently pinned trust and a one-shot file CEK. No such trusted provider is installed; the native UI remains metadata-only. The app does not implement Keystore enrollment, device enrollment, recovery or a sync engine. Physical-device networking remains unvalidated; the design gates in `docs/architecture/android-client-architecture.md` remain open.
 
+The original Kotlin/JVM scaffold was compiled and tested in hosted Ubuntu CI before the native login screen was added. Those results do not validate the newer Android application or an installed APK. The app now includes an HTTPS authentication screen, but no protected-file access or synchronization implementation.
+
 ## Layout
 
 | Path | Purpose |

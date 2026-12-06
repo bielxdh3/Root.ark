@@ -3,7 +3,6 @@ const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
-const net = require("node:net");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
@@ -18,15 +17,10 @@ const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4
 const DENIED = "Operacao nao permitida por este link.";
 const ALL_OPERATIONS = ["view", "preview", "download"];
 
-function getUnusedPort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address();
-      probe.close((error) => error ? reject(error) : resolve(port));
-    });
-  });
+function getReportedPort(output) {
+  const match = output.match(/Servidor rodando em http:\/\/(?:\[[^\]]+\]|[^/\s:]+):(\d+)/);
+  const port = Number(match?.[1]);
+  return Number.isInteger(port) && port > 0 && port <= 65_535 ? port : null;
 }
 
 function request(port, requestPath, { method = "GET", headers = {}, body = "" } = {}) {
@@ -92,8 +86,15 @@ async function startFixture(t, mode, extraEnv = {}) {
   const env = { ...process.env, ...dbEnv, ...extraEnv, NODE_ENV: "test", CLOUD_STORAGE_PROVIDER: "local", ROOTARK_DEV_BOOTSTRAP_DEFAULTS: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") };
   for (const key of Object.keys(env)) if (/^(AWS_|GOOGLE_DRIVE_)/.test(key)) delete env[key];
   delete env.TRUSTED_PROXIES;
-  const port = await getUnusedPort();
-  const child = spawn(process.execPath, [SERVER], { cwd: sandbox, env: { ...env, PORT: String(port) }, stdio: "ignore", windowsHide: true });
+  // Let the OS reserve this child's port atomically, then use its startup log.
+  const child = spawn(process.execPath, [SERVER], { cwd: sandbox, env: { ...env, PORT: "0" }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  let startupLog = "";
+  let port = null;
+  child.stdout.on("data", (chunk) => {
+    const output = startupLog + chunk.toString();
+    port ??= getReportedPort(output);
+    startupLog = output.slice(-4_000);
+  });
 
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) {
@@ -107,13 +108,13 @@ async function startFixture(t, mode, extraEnv = {}) {
   while (Date.now() < deadline) {
     if (child.exitCode !== null) throw new Error(`disposable server exited (${child.exitCode})`);
     try {
-      ready = await request(port, "/login.html");
-      if (ready.status === 200) break;
-    } catch { /* A port probe may precede the actual child listener. */ }
+      if (port !== null) ready = await request(port, "/login.html");
+      if (ready?.status === 200) break;
+    } catch { /* Wait for the child's own listener to become reachable. */ }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   assert.equal(ready?.status, 200,
-    `disposable server must serve its public login page (last status: ${ready?.status ?? "none"})`);
+    `disposable server must serve its public login page (bound port: ${port ?? "not reported"}; last status: ${ready?.status ?? "none"})`);
 
   // SQLite mode stores users in the database, so it uses the non-production bootstrap admin (NODE_ENV=test).
   const credentials = mode === "sqlite" ? { username: "admin", password: "admin123" } : { username: "tester", password };
