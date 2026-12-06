@@ -1214,8 +1214,23 @@ test("issue 66 #292 P2 POSIX: realpath delay cannot hide a late hardlink swap", 
   assert.deepEqual((await client.journal.recover()).map((item) => item.operationId),
     [pendingA.operationId, pendingB.operationId]);
   assert.equal(client.journal.hasSeen(signedCurrent.operationId), false);
-  assert.equal(await fsp.readFile(aPath, "utf8"), "authenticated remote bytes");
-  assert.equal(await fsp.readFile(bPath, "utf8"), "authenticated remote bytes");
+  const aFd = fs.openSync(aPath, "r");
+  try {
+    const bFd = fs.openSync(bPath, "r");
+    try {
+      const aStat = fs.fstatSync(aFd, { bigint: true });
+      const bStat = fs.fstatSync(bFd, { bigint: true });
+      assert.equal(bStat.dev, aStat.dev);
+      assert.equal(bStat.ino, aStat.ino,
+        "B must still resolve to the same physical file as A");
+      assert.equal(fs.readFileSync(aFd, "utf8"), "authenticated remote bytes");
+      assert.equal(fs.readFileSync(bFd, "utf8"), "authenticated remote bytes");
+    } finally {
+      fs.closeSync(bFd);
+    }
+  } finally {
+    fs.closeSync(aFd);
+  }
 });
 
 for (const aliasType of ["hardlink", "symlink"]) {
@@ -1454,8 +1469,17 @@ test("issue 66 #292 P2 Windows: real NTFS 8.3 alias cannot escape an unresolved 
   assert.equal(client.journal.hasSeen(signedCurrent.operationId), false,
     "signed CURRENT alone cannot become an admission receipt");
   assert.equal(client.journal.hasSeen(incomingAlias.operationId), false);
-  assert.equal(await fsp.readFile(longAbsolute, "utf8"), "signed original bytes",
-    "neither the disputed CURRENT nor the alias must overwrite the verified local file");
+  const longFd = fs.openSync(longAbsolute, "r");
+  try {
+    const currentLongStat = fs.fstatSync(longFd, { bigint: true });
+    assert.equal(currentLongStat.dev, longStat.dev);
+    assert.equal(currentLongStat.ino, longStat.ino,
+      "the verified local pathname must still identify the original file");
+    assert.equal(fs.readFileSync(longFd, "utf8"), "signed original bytes",
+      "neither the disputed CURRENT nor the alias must overwrite the verified local file");
+  } finally {
+    fs.closeSync(longFd);
+  }
   assert.equal(fs.existsSync(path.join(rootDir, ".rootark-conflicts")), false);
 });
 
