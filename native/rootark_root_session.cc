@@ -286,7 +286,11 @@ struct NativeSession {
   void close_all() {
     if (closed) return;
     closed = true;
-    for (OpenedFile* file : opened_files) file->close();
+    for (OpenedFile* file : opened_files) {
+      file->close();
+      // Environment-shutdown finalizers can run independently.
+      file->session = nullptr;
+    }
     opened_files.clear();
     if (cf_connected) {
       CfDisconnectSyncRoot(cf_conn);
@@ -402,7 +406,11 @@ struct NativeSession {
   void close_all() {
     if (closed) return;
     closed = true;
-    for (OpenedFile* file : opened_files) file->close();
+    for (OpenedFile* file : opened_files) {
+      file->close();
+      // Environment-shutdown finalizers can run independently.
+      file->session = nullptr;
+    }
     opened_files.clear();
     if (root_fd >= 0) { close(root_fd); root_fd = -1; }
     ancestors.clear();
@@ -536,6 +544,7 @@ OpenedFile* unwrap_opened_file(napi_env env, NativeSession* s, napi_value value)
 
 void release_opened_file(NativeSession* s, OpenedFile* file) {
   file->close();
+  file->session = nullptr; // The session will no longer visit it during shutdown.
   auto& files = s->opened_files;
   files.erase(std::remove(files.begin(), files.end(), file), files.end());
 }
@@ -725,9 +734,9 @@ napi_value fn_read_opened_file(napi_env env, napi_callback_info info) {
   OpenedFile* file = unwrap_opened_file(env, s, argv[0]);
   if (!file) return nullptr;
   if (!s->verify_custody()) return throw_err(env, "root_session_root_identity_changed", "Root identity changed");
+#ifdef _WIN32
   uint64_t size = file->size;
   if (size > 64ULL * 1024 * 1024) return throw_err(env, "root_session_native_unavailable", "File too large");
-#ifdef _WIN32
   void* data = nullptr; napi_value buf{};
   napi_create_buffer(env, static_cast<size_t>(size), &data, &buf);
   LARGE_INTEGER start{};
@@ -737,15 +746,8 @@ napi_value fn_read_opened_file(napi_env env, napi_callback_info info) {
   if (!ok) return throw_err(env, "root_session_native_unavailable", "ReadFile failed");
   return buf;
 #else
-  void* data = nullptr; napi_value buf{};
-  napi_create_buffer(env, static_cast<size_t>(size), &data, &buf);
-  size_t off = 0;
-  while (off < static_cast<size_t>(size)) {
-    ssize_t r = pread(file->fd, static_cast<char*>(data) + off, static_cast<size_t>(size) - off, static_cast<off_t>(off));
-    if (r <= 0) return throw_err(env, "root_session_native_unavailable", "read failed");
-    off += static_cast<size_t>(r);
-  }
-  return buf;
+  // This backend has neither enforced writer exclusion nor an immutable snapshot.
+  return throw_err(env, "root_session_native_unavailable", "POSIX reads require writer isolation or a stable snapshot");
 #endif
 }
 
