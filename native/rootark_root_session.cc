@@ -286,7 +286,11 @@ struct NativeSession {
   void close_all() {
     if (closed) return;
     closed = true;
-    for (OpenedFile* file : opened_files) file->close();
+    for (OpenedFile* file : opened_files) {
+      file->close();
+      // Environment-shutdown finalizers can run independently.
+      file->session = nullptr;
+    }
     opened_files.clear();
     if (cf_connected) {
       CfDisconnectSyncRoot(cf_conn);
@@ -402,7 +406,11 @@ struct NativeSession {
   void close_all() {
     if (closed) return;
     closed = true;
-    for (OpenedFile* file : opened_files) file->close();
+    for (OpenedFile* file : opened_files) {
+      file->close();
+      // Environment-shutdown finalizers can run independently.
+      file->session = nullptr;
+    }
     opened_files.clear();
     if (root_fd >= 0) { close(root_fd); root_fd = -1; }
     ancestors.clear();
