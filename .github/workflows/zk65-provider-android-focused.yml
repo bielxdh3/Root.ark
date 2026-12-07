@@ -22,8 +22,10 @@ on:
       - 'test/issue-64-android-contract.test.js'
       - 'test/issue-64-android-entry.test.js'
       - 'test/issue-64-android-filelist.test.js'
+      - 'test/issue-64-android-verified-viewer.test.js'
       - 'test/issue-64-android-pagination.test.js'
       - 'test/issue-64-android-pagination-real-http.test.js'
+      - 'test/issue-64-android-paged-protected-integration.test.js'
       - 'test/issue-65-cos-pr235-engine-atomic-batch-queue.test.js'
       - 'test/issue-65-cos-pr235-sync-v2-atomic-witness-options.test.js'
       - 'src/services/zk1SyncAtomicCasFloorLedgerDevOff.js'
@@ -84,14 +86,14 @@ jobs:
       - name: Reject pre-verification inventory TLS input hooks (Ubuntu)
         if: matrix.os == 'ubuntu-latest'
         run: node --test --test-reporter=tap test/issue-65-content-inventory-mtls.test.js
-      - name: Verify native read-only file-list authorization and paginated metadata wire shape
-        run: node --test --test-reporter=tap test/issue-64-android-filelist.test.js test/issue-64-android-pagination.test.js
-      - name: Checkout exact issue #66 paginated server dependency outside working tree
+      - name: Verify native read-only file-list authorization, protected viewer and paginated metadata
+        run: node --test --test-reporter=tap test/issue-64-android-filelist.test.js test/issue-64-android-verified-viewer.test.js test/issue-64-android-pagination.test.js test/issue-64-android-paged-protected-integration.test.js
+      - name: Checkout exact pinned paginated metadata server outside the working tree
         shell: bash
         run: |
           git fetch --no-tags origin 3ccf955874271546b61ecac09d77227612d330fe
           git worktree add --detach "$RUNNER_TEMP/rootark-issue66-paged-server" FETCH_HEAD
-      - name: Exercise signed >128-object HTTP pagination and authorization on pinned #255
+      - name: Verify signed 130-object HTTP pagination, authorization and stale cursor
         env:
           ROOTARK_PAGED_SERVER_ROOT: ${{ runner.temp }}/rootark-issue66-paged-server
           NODE_PATH: ${{ github.workspace }}/node_modules
