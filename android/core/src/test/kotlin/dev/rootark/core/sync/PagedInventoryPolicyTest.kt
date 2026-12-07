@@ -1,11 +1,20 @@
 package dev.rootark.core.sync
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class PagedInventoryPolicyTest {
+    @Test
+    fun finalAllowedPageIsDisplayedWithoutOfferingAnOutOfRangeNextPage() {
+        assertTrue(PagedInventoryPolicy.hasNextPage(PagedInventoryPolicy.MAX_PAGES - 1, "next"))
+        assertFalse(PagedInventoryPolicy.hasNextPage(PagedInventoryPolicy.MAX_PAGES, "next"))
+        assertFalse(PagedInventoryPolicy.hasNextPage(PagedInventoryPolicy.MAX_PAGES, null))
+        assertFalse(PagedInventoryPolicy.hasNextPage(0, "next"))
+    }
+
     @Test
     fun `a library larger than 128 entries can be browsed in bounded pages`() {
         val seen = mutableSetOf<String>()
@@ -29,6 +38,10 @@ class PagedInventoryPolicyTest {
         assertThrows(IllegalArgumentException::class.java) { PagedInventoryPolicy.checkEnvelope(2, "metadata", 1, "a&x=1") }
         assertThrows(IllegalArgumentException::class.java) { PagedInventoryPolicy.checkEnvelope(2, "metadata", 1, "c".repeat(1025)) }
         assertThrows(IllegalArgumentException::class.java) { PagedInventoryPolicy.checkCursor("cursor", setOf("cursor")) }
+        assertThrows(IllegalArgumentException::class.java) {
+            PagedInventoryPolicy.checkEnvelope(2, "metadata", 1, "repeated_cursor", setOf("repeated_cursor"))
+        }
+        PagedInventoryPolicy.checkEnvelope(2, "metadata", 1, "new_cursor", setOf("old_cursor"))
         assertTrue(PagedInventoryPolicy.checkCursor("fresh", setOf("old")))
     }
 }
