@@ -1,0 +1,65 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+
+const root = path.resolve(__dirname, "..");
+const heavyWorkflows = ["security-regression.yml", "codeql.yml"];
+
+function eventBlock(workflow, event) {
+  const source = fs.readFileSync(path.join(root, ".github", "workflows", workflow), "utf8").replace(/\r\n/g, "\n");
+  const match = source.match(new RegExp(`\\n  ${event}:\\n([\\s\\S]*?)(?=\\n  [a-z_]+:|\\n\\S|$)`));
+  assert.ok(match, `${workflow} must declare ${event}`);
+  return match[1];
+}
+
+function pathFilters(workflow) {
+  const list = eventBlock(workflow, "pull_request").match(/(?:^|\n)    paths:\n((?:      - [^\n]+\n?)+)/);
+  assert.ok(list, `${workflow} must filter pull requests by path`);
+  return list[1].trim().split("\n").map((line) => line.replace(/^\s*- /, "").replace(/^'|'$/g, ""));
+}
+
+// GitHub applies the patterns in order and the last one that matches decides.
+// Only the pattern shapes used by these workflows are supported on purpose.
+function triggers(filters, changedFiles) {
+  return changedFiles.some((file) => filters.reduce((included, filter) => {
+    const negated = filter.startsWith("!");
+    const pattern = negated ? filter.slice(1) : filter;
+    assert.ok(pattern === "**" || pattern === "**/*.md" || !pattern.includes("*"), `unsupported pattern ${filter}`);
+    const matches = pattern === "**" || (pattern === "**/*.md" ? file.endsWith(".md") : file === pattern);
+    return matches ? !negated : included;
+  }, false));
+}
+
+// Markdown files that a test reads from the repository: editing one can break the suite.
+function documentsReadByTests() {
+  const joined = /path\.join\(\s*(?:root|__dirname,\s*"\.\.")\s*,\s*((?:"[^"]+"\s*,?\s*)+)\)/g;
+  return fs.readdirSync(__dirname)
+    .filter((name) => name.endsWith(".js"))
+    .flatMap((name) => Array.from(fs.readFileSync(path.join(__dirname, name), "utf8").matchAll(joined),
+      (match) => Array.from(match[1].matchAll(/"([^"]+)"/g), (part) => part[1]).join("/")))
+    .filter((file) => file.endsWith(".md"));
+}
+
+for (const workflow of heavyWorkflows) {
+  test(`${workflow} skips pull requests that only change prose`, () => {
+    const filters = pathFilters(workflow);
+    assert.equal(triggers(filters, ["README.md", "docs/plan-tree.md"]), false);
+    assert.equal(triggers(filters, ["README.md", "server.js"]), true);
+    assert.equal(triggers(filters, [".github/workflows/codeql.yml"]), true);
+    assert.equal(triggers(filters, ["android/app/build.gradle.kts"]), true);
+  });
+
+  test(`${workflow} still runs when a pull request changes a document read by tests`, () => {
+    const documents = documentsReadByTests();
+    assert.ok(documents.includes("BACKUP.md"), "the scan must find the known documentation contract");
+    const filters = pathFilters(workflow);
+    for (const document of documents) assert.equal(triggers(filters, [document]), true, document);
+  });
+
+  test(`${workflow} validates every push without a path filter`, () => {
+    assert.doesNotMatch(eventBlock(workflow, "push"), /\bpaths(?:-ignore)?:/);
+  });
+}
