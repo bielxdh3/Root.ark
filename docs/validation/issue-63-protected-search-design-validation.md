@@ -8,6 +8,12 @@ Date: 2026-12-07
 - Validation checkout: branch `bielxdh3/gptelson-63-validation-owner-1207`, HEAD `3f6382baac2aad0c056d30e8040676e9cfd4d1cb`. Current `origin/Root/main` was `d19617615e92dc3c2a6ada24736fbf63cb28d8b6`; the reviewed search implementation, security contract, and selected tests were byte-identical between these SHAs.
 - No changes were made to PR #353 or existing architecture/acceptance-criteria files. This report is evidence only; it does not approve implementation or satisfy Issue #63's owner decisions.
 
+## PR #365 publication snapshot
+
+- At PR #365 HEAD `fad642f382db6e509fb5f563d7c5f7cb1e99941a`, GitHub reported base `Root/main` at `9d1f9a6b90748a665b25dd2370eea75030e3e823`; the live remote branch and assigned worktree head matched those refs when checked. The commit adds only this report, and the reviewed search source and focused-test files are unchanged from its parent `3f6382baa2c2aad0c056d30e8040676e9cfd4d1cb`.
+- No formal PR reviews or inline review threads were recorded at that check. Exact-head hosted `CodeQL` (run `47893726102`) and `Dependency Review` (run `47893726081`) succeeded. `Security Regression` (run `47893726336`) was still in progress, including Windows mandatory release gates, Ubuntu full validation, and both Windows canonical shards; hosted validation was therefore incomplete.
+- This publication check does not satisfy the owner decisions or manual and operational gates listed below. Issue #63 remains open, and implementation remains deferred pending the required product decisions.
+
 ## Verdict
 
 **Approved with reservations** as a proposal for continued owner review. The proposal keeps protected search client-side, treats resource values as candidates, records missing owner choices, and explicitly grants no implementation authority. The open reservations below must be resolved before an implementation issue or a broader product claim.
