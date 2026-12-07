@@ -212,7 +212,12 @@ test("issue 67 route: destructive burst pauses the device with 423 while reads a
   assert.equal(tripped.body.code, "sync_burst_paused");
   assert.equal(auditEvents.length, 1);
   assert.equal(auditEvents[0].eventType, "sync.burst.paused");
+  assert.equal(auditEvents[0].actor.username, "alice");
+  assert.equal(auditEvents[0].actor.role, "user");
+  assert.equal(auditEvents[0].target.type, "sync_device");
   assert.equal(auditEvents[0].target.id, "device-a");
+  assert.equal(auditEvents[0].action, "paused");
+  assert.equal(auditEvents[0].result, "partial");
   assert.equal(JSON.stringify(auditEvents[0]).includes("data"), false);
 
   // Further destructive operations from the paused device are rejected.
@@ -465,7 +470,14 @@ test("issue 67 route: pause survives restart and resume lifts it without touchin
   assert.equal(resumed.status, 200);
   assert.equal(resumed.body.paused, false);
   assert.equal(resumed.body.wasPaused, true);
-  assert.equal(auditEvents.some((event) => event.eventType === "sync.device.resumed"), true);
+  const resumedAudit = auditEvents.find((event) => event.eventType === "sync.device.resumed");
+  assert.ok(resumedAudit);
+  assert.equal(resumedAudit.actor.username, "alice");
+  assert.equal(resumedAudit.actor.role, "user");
+  assert.equal(resumedAudit.target.type, "sync_device");
+  assert.equal(resumedAudit.target.id, "device-a");
+  assert.equal(resumedAudit.action, "resumed");
+  assert.equal(resumedAudit.result, "success");
   assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-2", { method: "GET" })).body, preservedState.object,
     "resume changes pause state without changing the refused object's data");
   assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-1/history", { method: "GET" })).body.versions, preservedState.versions,
@@ -493,6 +505,14 @@ test("issue 67 resume: re-authentication is required and the paused device canno
   // Wrong password is rejected.
   const wrong = await resumeRequest(port, { password: "not-the-password" });
   assert.equal(wrong.status, 401);
+  const failedReauthAudit = auditEvents.find((event) => event.eventType === "sync.device.resume.failed");
+  assert.ok(failedReauthAudit);
+  assert.equal(failedReauthAudit.actor.username, "alice");
+  assert.equal(failedReauthAudit.actor.role, "user");
+  assert.equal(failedReauthAudit.target.type, "sync_device");
+  assert.equal(failedReauthAudit.target.id, "device-a");
+  assert.equal(failedReauthAudit.action, "resume");
+  assert.equal(failedReauthAudit.result, "failure");
   // The paused device cannot resume itself, even with the correct password.
   const self = await resumeRequest(port, { password: PASSWORD, deviceId: "device-a" });
   assert.equal(self.status, 403);
