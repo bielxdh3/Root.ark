@@ -44,6 +44,12 @@ on:
       - 'cdx/rootark-roadmap-operational-20261105'
       - 'feature/issue66-inventory-20261106'
       - 'issue67-restore-preview-w25-20261106'
+    # Prose-only pull requests skip this heavy workflow. Pushes are never filtered.
+    # BACKUP.md is read by a test, so it stays included.
+    paths:
+      - '**'
+      - '!**/*.md'
+      - 'BACKUP.md'
   workflow_dispatch:
 
 permissions:
