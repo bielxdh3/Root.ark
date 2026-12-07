@@ -118,7 +118,7 @@ async function fixture(t, strict) {
   return { dir, port, headers };
 }
 
-function storedSnapshot(dir) {
+function storedSnapshot(dir, onMissingFileEntry) {
   const result = {};
   const directory = (folder) => {
     const stat = fs.lstatSync(folder, { bigint: true });
@@ -171,8 +171,14 @@ function storedSnapshot(dir) {
         // Open first, then inspect both the path and the same descriptor
         // before reading any bytes. A stat(path) followed by open(path) can
         // otherwise race even in a single-use disposable regression fixture.
-        const fd = fs.openSync(absolute,
-          fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+        let fd;
+        try {
+          fd = fs.openSync(absolute,
+            fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+        } catch (error) {
+          if (error?.code === "ENOENT") onMissingFileEntry?.(relative);
+          throw error;
+        }
         try {
           const opened = fs.fstatSync(fd, { bigint: true });
           const before = fs.lstatSync(absolute, { bigint: true });
@@ -293,7 +299,7 @@ async function submit(f, method, route, parts, authenticated = true) {
 // per-request lease. Require bounded quiescence before asserting that the
 // ENTIRE private storage tree matches its pre-request snapshot; never hide
 // an unexpected upload, pending record, or a lease that fails to drain.
-async function storedSnapshotAfterLeaseDrain(dir) {
+async function storedSnapshotAfterLeaseDrain(dir, onMissingFileEntry) {
   const leases = path.join(dir, "data", ".rootark-active-requests");
   const deadline = Date.now() + 3000;
   while (fs.existsSync(leases)) {
@@ -304,16 +310,22 @@ async function storedSnapshotAfterLeaseDrain(dir) {
     assert.ok(Date.now() < deadline, "active-request lease failed to drain after HTTP response");
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  return storedSnapshot(dir);
+  return storedSnapshot(dir, onMissingFileEntry);
 }
 
 test("strict ZK10 rejects authenticated legacy POST, PUT and chunk multipart before any disk or cloud intent", {
   timeout: 90000,
 }, async (t) => {
   const f = await fixture(t, true);
+  const reportMissingFileEntry = (relative) => {
+    if (process.platform === "win32") {
+      const fixtureId = crypto.createHash("sha256").update(relative).digest("hex").slice(0, 16);
+      t.diagnostic(`ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_FILE_OPEN code=ENOENT fixtureId=${fixtureId}`);
+    }
+  };
   const anonymous = await submit(f, "POST", "/upload?folderId=root", uploadParts("anonymous.txt"), false);
   assert.equal(anonymous.status, 401, "strict cannot bypass JWT authentication");
-  const before = await storedSnapshotAfterLeaseDrain(f.dir);
+  const before = await storedSnapshotAfterLeaseDrain(f.dir, reportMissingFileEntry);
   const paths = [
     ["POST", "/upload?folderId=root", uploadParts("simple.txt")],
     ["PUT", "/upload?folderId=root", [...uploadParts("strict-put.txt", true),
@@ -333,7 +345,7 @@ test("strict ZK10 rejects authenticated legacy POST, PUT and chunk multipart bef
     assert.equal(response.status, 503, `${method} ${route}: ${response.status} ${response.body.slice(0, 150)}`);
     assert.equal(response.headers["cache-control"], "no-store");
     assert.equal(JSON.parse(response.body).code, "ZK10_EXTERNAL_AUTHORITY_UNAVAILABLE");
-    assert.deepEqual(await storedSnapshotAfterLeaseDrain(f.dir), before,
+    assert.deepEqual(await storedSnapshotAfterLeaseDrain(f.dir, reportMissingFileEntry), before,
       `${method} ${route} must not open incoming bytes or write pending, version or cloud records`);
   }
   let throttled = false;
@@ -344,7 +356,7 @@ test("strict ZK10 rejects authenticated legacy POST, PUT and chunk multipart bef
     assert.equal(response.status, 503, response.body);
   }
   assert.equal(throttled, true, "the existing peer limiter must still bound strict ingress before JWT work");
-  assert.deepEqual(await storedSnapshotAfterLeaseDrain(f.dir), before, "strict rate limiting cannot create chunk SQLite or upload files");
+  assert.deepEqual(await storedSnapshotAfterLeaseDrain(f.dir, reportMissingFileEntry), before, "strict rate limiting cannot create chunk SQLite or upload files");
 });
 
 test("strict OFF preserves real authenticated POST, PUT and chunk uploads", {

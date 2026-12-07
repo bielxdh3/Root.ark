@@ -24,6 +24,19 @@ const SAFE_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY",
 const SAFE_FAILURE_TYPES = new Set(["testCodeFailure", "hookFailed", "cancelledByParent",
   "uncaughtException", "unhandledRejection", "subtestsFailed"]);
 const hash = (value) => createHash("sha256").update(value).digest("hex").slice(0, 24);
+const ISSUE65_FIXTURE_TITLE = "strict ZK10 rejects authenticated legacy POST, PUT and chunk multipart before any disk or cloud intent";
+const ISSUE65_FIXTURE_PATH = "test/issue-65-zk10-strict-legacy-upload-ingress.test.js";
+const ISSUE65_FIXTURE_TITLE_HASH = hash(ISSUE65_FIXTURE_TITLE);
+const ISSUE65_FIXTURE_PATH_HASH = hash(ISSUE65_FIXTURE_PATH);
+const ISSUE65_FIXTURE_DIAGNOSTIC = /^# ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_FILE_OPEN code=ENOENT fixtureId=([a-f0-9]{16})$/;
+
+function parseIssue65FixtureEntryDiagnostic(line, pending) {
+  if (!pending || pending.nameHash !== ISSUE65_FIXTURE_TITLE_HASH
+    || pending.pathHash !== ISSUE65_FIXTURE_PATH_HASH) return null;
+  const match = typeof line === "string" && line.length <= 150
+    ? ISSUE65_FIXTURE_DIAGNOSTIC.exec(line) : null;
+  return match ? { stage: "SNAPSHOT_FILE_OPEN", code: "ENOENT", fixtureId: match[1] } : null;
+}
 // Only a complete, trailing TAP directive token excuses "not ok". Node's
 // TAP emitter preserves whitespace-only reasons (todo: " " -> "# TODO  ").
 // Keep rejecting a single stray trailing blank and malformed tokens.
@@ -124,6 +137,8 @@ function createTapProgressRecorder(write) {
         ? ` aclStage=${pending.acl.stage} aclError=${pending.acl.code} aclTrust=${pending.acl.trust}` : "";
       const edge = pending.edge
         ? ` edgeStage=${pending.edge.stage} edgeError=${pending.edge.code}` : "";
+      const fixture = pending.fixtureEntry
+        ? ` fixtureStage=${pending.fixtureEntry.stage} fixtureError=${pending.fixtureEntry.code} fixtureId=${pending.fixtureEntry.fixtureId}` : "";
       // Node 22 reports a failed test-file process as an ERR_TEST_FAILURE
       // under the file's escaped TAP label. Its numeric exit status is the
       // only safe additional clue about this aggregate failure.
@@ -133,7 +148,7 @@ function createTapProgressRecorder(write) {
       const assertion = pending.assertionLine === null ? "" : ` assertionLine=${pending.assertionLine}`;
       const message = pending.messageHash ? ` errorSha256=${pending.messageHash}` : "";
       const operator = pending.operator ? ` operator=${pending.operator}` : "";
-      write(`FAIL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} failureType=${pending.failureType} code=${pending.code} category=${category}${moduleExit}${location}${assertion}${message}${operator}${acl}${edge}`);
+      write(`FAIL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} failureType=${pending.failureType} code=${pending.code} category=${category}${moduleExit}${location}${assertion}${message}${operator}${acl}${edge}${fixture}`);
       detailed++;
     } else if (pending.acl && verifiedAclOverflowDetails < 4) {
       // Numerous unrelated failed tests must not suppress the bounded, strictly
@@ -316,6 +331,8 @@ function createTapProgressRecorder(write) {
         const edge = parseEdgeFailureDiagnostic(line, pending);
         if (edge && !(pending.edge?.caseId === "REPLACEMENT_CONSENT"
           && edge.caseId === "ISSUE63_REPLACEMENT")) pending.edge = edge;
+        const fixtureEntry = parseIssue65FixtureEntryDiagnostic(line, pending);
+        if (fixtureEntry) pending.fixtureEntry = fixtureEntry;
       }
       if (/^1\.\.\d+$/.test(line)) state.plan = true;
       const tests = /^# tests (\d+)$/.exec(line);
