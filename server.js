@@ -72,6 +72,7 @@ const { createRestoreRequestGate } = require("./services/restoreRequestGate");
 const trashRepository = require("./repositories/trashRepository");
 const fileSearchIndexRepository = require("./repositories/fileSearchIndexRepository");
 const trashService = require("./services/trashService");
+const { isTrashOwner } = require("./services/trashOwnerBinding");
 const { createCloudStorage } = require("./services/cloudStorage");
 const { createFileLifecycleLock } = require("./services/fileLifecycleLock");
 const { cleanupOrphanPrivateShareSnapshots, cleanupReadHandle, openReadHandle,
@@ -6147,7 +6148,7 @@ function serializeTrashItemForUser(item) {
 
 function canRestoreTrashItem(req, item) {
   if (canManageTrash(req)) return true;
-  if (item.deletedBy !== req.user?.username) return false;
+  if (!isTrashOwner(req.user, item)) return false;
   if (item.itemType === "folder") return true;
   const folder = getFolderById(item.originalFolderId);
   return item.itemType === "file" && folder && hasFolderAccess(req, folder);
@@ -8130,6 +8131,7 @@ app.delete("/folders/:id", authenticate, (req, res) => {
       const trashItem = trashService.moveFolderToTrash({
         folder: { ...currentFolder, ...paths },
         deletedBy: req.user.username,
+        deleterSessionVersion: req.user.sessionVersion,
         loaders: getTrashLoaders(),
       });
       auditLog("trash.folder.moved", getAuditActor(req), { type: "trash", id: trashItem.id }, "moved", "success", {
@@ -13699,6 +13701,7 @@ app.post("/delete/:name", deleteRateLimit, authenticate, async (req, res) => {
       fileName: name,
       expectedCanonicalName: name,
       deletedBy: req.user.username,
+        deleterSessionVersion: req.user.sessionVersion,
       loaders: getTrashLoaders(),
     });
     const fileSize = trashItem.sizeBytes;
