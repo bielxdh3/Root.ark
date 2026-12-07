@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -179,6 +180,53 @@ test("issue 68: migration preserves an issued v9 capability's quota, expiry, and
     "the original URL token still revokes its migrated capability");
   assert.equal(repository.getPublicLinkByToken(token), null);
   assert.equal(repository.consumePublicLinkQuota(token, { kind: "view" }).status, "missing");
+});
+
+test("issue 68: SQLite capability quota and revocation persist across a process restart", (t) => {
+  const { closeDb, getDb } = require("../db");
+  const { db } = openFixture(t);
+  const repository = require("../repositories/publicLinksRepository");
+  const token = `C${"f".repeat(47)}`;
+  assert.equal(repository.createCapability(token, capabilityLink({ maxDownloads: 1 })).status, "ok");
+
+  closeDb();
+  const childScript = `
+    const assert = require("node:assert/strict");
+    const { closeDb } = require("./db");
+    const repository = require("./repositories/publicLinksRepository");
+    const token = process.env.ROOTARK_TEST_CAPABILITY_TOKEN;
+    assert.equal(repository.getPublicLinkByToken(token)?.shareKind, "capability-v1");
+    assert.equal(repository.consumePublicLinkQuota(token, {
+      kind: "download", requiredOperation: "download",
+    }).status, "ok");
+    assert.equal(repository.revokeCapability(token, "owner").status, "ok");
+    closeDb();
+  `;
+  execFileSync(process.execPath, ["-e", childScript], {
+    cwd: path.resolve(__dirname, ".."),
+    env: {
+      DB_ENABLED: "true",
+      DATABASE_URL: process.env.DATABASE_URL,
+      NODE_ENV: "test",
+      ROOTARK_TEST_CAPABILITY_TOKEN: token,
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      TEMP: process.env.TEMP,
+      TMP: process.env.TMP,
+    },
+    timeout: 15_000,
+  });
+
+  const reopenedDb = getDb();
+  const persisted = reopenedDb.prepare(
+    "SELECT revoked_at, metadata_json FROM public_links WHERE token = ?",
+  ).get(storageKey(token));
+  assert.ok(persisted?.revoked_at, "revocation must survive a fresh process opening the SQLite file");
+  assert.equal(JSON.parse(persisted.metadata_json).downloads, 1,
+    "the download consumed by the fresh process must remain persisted");
+  assert.equal(repository.getPublicLinkByToken(token), null,
+    "the original capability URL must no longer resolve after restart");
+  assert.notEqual(db, reopenedDb, "the parent process must also verify against a newly opened connection");
 });
 
 test("issue 68: quota reservations, session admission, expiry, and revocation still use serialized SQLite rows", async (t) => {
