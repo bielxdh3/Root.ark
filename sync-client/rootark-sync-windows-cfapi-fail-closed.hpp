@@ -10,9 +10,15 @@
 namespace rootark_cfapi_fail_closed {
 constexpr NTSTATUS kDenied = static_cast<NTSTATUS>(0xC000CF12UL);
 using Execute = HRESULT(WINAPI *)(const CF_OPERATION_INFO*, CF_OPERATION_PARAMETERS*);
+using FailureReporter = void (*)(HRESULT);
+
+inline void reportExecuteFailure(HRESULT) {
+  OutputDebugStringW(L"Root.ark: CFAPI denial completion failed.\n");
+}
 
 struct CallbackContext {
   Execute execute = nullptr;
+  FailureReporter reportFailure = reportExecuteFailure;
 };
 
 inline void CALLBACK denyFetch(const CF_CALLBACK_INFO* info,
@@ -39,7 +45,8 @@ inline void CALLBACK denyFetch(const CF_CALLBACK_INFO* info,
     failure.TransferData.Offset = requested.RequiredFileOffset;
     failure.TransferData.Length = requested.RequiredLength;
   }
-  (void)context->execute(&op, &failure);
+  const HRESULT result = context->execute(&op, &failure);
+  if (FAILED(result) && context->reportFailure) context->reportFailure(result);
 }
 
 inline void CALLBACK cancelFetch(const CF_CALLBACK_INFO*, const CF_CALLBACK_PARAMETERS*) {
