@@ -140,6 +140,47 @@ test("issue 68: migration is transactional, idempotent, preserves old links, and
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM public_links").get().count, 3);
 });
 
+test("issue 68: migration preserves an issued v9 capability's quota, expiry, and revocation", (t) => {
+  const { db, runMigrations } = openFixture(t, { throughVersion: 9 });
+  const repository = require("../repositories/publicLinksRepository");
+  const token = `C${"e".repeat(47)}`;
+  const expiresAt = new Date(Date.now() + 60 * 60_000).toISOString();
+  seedLink(db, token, capabilityLink({ expiresAt, maxDownloads: 1, downloads: 0 }));
+  db.prepare("UPDATE public_links SET expires_at = ? WHERE token = ?").run(expiresAt, token);
+  const before = db.prepare("SELECT expires_at, revoked_at, metadata_json FROM public_links WHERE token = ?")
+    .get(token);
+  assert.equal(before.expires_at, expiresAt);
+  assert.equal(before.revoked_at, null);
+
+  assert.deepEqual(runMigrations({ backup: false }).applied, [10]);
+  const storageToken = storageKey(token);
+  const after = db.prepare("SELECT expires_at, revoked_at, metadata_json FROM public_links WHERE token = ?")
+    .get(storageToken);
+  assert.equal(after.expires_at, before.expires_at,
+    "migration must preserve the already-issued capability expiry");
+  assert.equal(after.revoked_at, before.revoked_at,
+    "migration must not revoke an active capability");
+  assert.equal(JSON.parse(after.metadata_json).maxDownloads, 1,
+    "migration must preserve the existing download quota");
+
+  assert.equal(repository.consumePublicLinkQuota(token, {
+    kind: "download", requiredOperation: "download",
+  }).status, "ok");
+  assert.equal(repository.consumePublicLinkQuota(token, {
+    kind: "download", requiredOperation: "download",
+  }).status, "limit",
+  "the pre-migration quota remains enforced against the original URL token");
+
+  db.prepare("UPDATE public_links SET expires_at = ? WHERE token = ?")
+    .run(new Date(Date.now() - 1000).toISOString(), storageToken);
+  assert.equal(repository.consumePublicLinkQuota(token, { kind: "view" }).status, "expired",
+    "the migrated capability still fails closed at its persisted expiry");
+  assert.equal(repository.revokeCapability(token, "owner").status, "ok",
+    "the original URL token still revokes its migrated capability");
+  assert.equal(repository.getPublicLinkByToken(token), null);
+  assert.equal(repository.consumePublicLinkQuota(token, { kind: "view" }).status, "missing");
+});
+
 test("issue 68: quota reservations, session admission, expiry, and revocation still use serialized SQLite rows", async (t) => {
   const { db } = openFixture(t);
   const repository = require("../repositories/publicLinksRepository");
