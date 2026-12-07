@@ -166,9 +166,17 @@ async function startServer(t, { storagePath, burstGuard, auditEvents = [], bcryp
     commitSyncResumeProof: atomicResumeAvailable ? commitSyncResumeProof : null, getTotpKey });
   route.accountState = accountState;
   const server = await new Promise((resolve) => { const value = app.listen(0, "127.0.0.1", () => resolve(value)); });
-  t.after(async () => { await new Promise((resolve) => server.close(resolve)); });
+  let closePromise;
+  const close = () => {
+    if (!closePromise) closePromise = new Promise((resolve, reject) => {
+      if (!server.listening) return resolve();
+      server.close((error) => error && error.code !== "ERR_SERVER_NOT_RUNNING" ? reject(error) : resolve());
+    });
+    return closePromise;
+  };
+  t.after(close);
   await route.ready;
-  return { port: server.address().port, route };
+  return { port: server.address().port, route, close };
 }
 
 function createFor(index, fileKey) {
@@ -457,12 +465,16 @@ test("issue 67 route: a pending destructive count survives restart and pauses be
     .body.versions.map((record) => record.versionId);
   assert.deepEqual(firstHistoryBeforeRestart, ["version-301-1", "version-301-2"]);
 
+  await opened.close();
   const restarted = await startServer(t, { storagePath, burstGuard: guard() });
   assert.equal(restarted.route.store.isDevicePaused("alice", "device-a"), false,
     "restart does not turn the pending count into an existing pause");
   assert.equal((await jsonRequest(restarted.port, "/sync/v1/objects/object-302", "DELETE", deleteFor(302, second, key))).status, 423,
     "the second delete must trip the persisted per-device limit");
   assert.equal(restarted.route.store.isDevicePaused("alice", "device-a"), true);
+  const refusedObject = await request(restarted.port, "/sync/v1/objects/object-302", { method: "GET" });
+  assert.equal(refusedObject.status, 200, "the refused delete leaves the object live");
+  assert.equal(refusedObject.body.tombstone, false, "the refused delete does not tombstone the object");
   assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-301/history", { method: "GET" }))
     .body.versions.map((record) => record.versionId), firstHistoryBeforeRestart,
   "the earlier recoverable history remains unchanged");
