@@ -40,12 +40,14 @@ Non-goals:
 
 Use two explicitly separate search scopes:
 
-- **Non-protected:** retain current SQLite FTS5 filename search only for data and fields already approved as server-readable. The server must remove stale entries when a file becomes protected, is renamed, moved, trashed, deleted, or otherwise leaves the searchable state.
-- **Protected:** one local index per compartment and authorized device. The initial general corpus is current, non-trashed file versions whose signed catalog identity, version, ciphertext digest, authorization epoch, and device grant have been freshly verified. Search filenames and explicitly approved protected metadata. Full-text fields may be added only for a documented allow-list of formats that the client can safely parse within the byte and time limits below.
+- **Non-protected:** retain current SQLite FTS5 filename search over file basenames in server-readable folders; do not add other fields. The server must remove stale entries when a file becomes protected, is renamed, moved, trashed, deleted, or otherwise leaves the searchable state.
+- **Protected:** one local index per compartment and authorized device. The initial general corpus is current, non-trashed file versions whose signed catalog identity, version, ciphertext digest, authorization epoch, and device grant have been freshly verified. The proposed initial field set is the filename only; exclude all other protected metadata and file content unless a later issue names each approved field and records the owner's decision. Full-text fields may be added only for a documented allow-list of formats that the client can safely parse within the byte and time limits below.
+
+The existing `rootark-protected-index.search` helper recursively searches string and number values in the metadata object it receives. A future caller must first construct the approved field projection and must not pass a raw catalog or metadata object to that helper. This proposal does not authorize changing or widening the current helper's behavior.
 
 Do not index historical versions, trash, quarantine, unknown formats, archives, executable content, or data from another compartment by default. A future request to search history or trash needs a separate retention and deletion decision. A client that has not downloaded or cannot decrypt a source version cannot claim it is indexed. A global UI must not send one ambiguous query to server FTS and protected local search; protected search is a distinct scope, or the client must prove that protected query text never enters a server request.
 
-The index payload may contain opaque object/version identifiers, normalized searchable fields or tokens, source digests, and the parser/normalizer version. Plaintext names and content must not appear in clear index keys, record identifiers, filenames, diagnostic events, or URLs.
+The encrypted index payload may contain opaque object/version identifiers, normalized values from the approved field projection or tokens derived from them, source digests, and the parser/normalizer version. Plaintext names and content must not appear in clear index keys, record identifiers, filenames, diagnostic events, or URLs.
 
 ## Index encryption, AAD, and versioning
 
