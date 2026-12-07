@@ -438,6 +438,39 @@ test("issue 67 history route: reports paused-device retention beyond nominal exp
   });
 });
 
+test("issue 67 route: a pending destructive count survives restart and pauses before a later delete", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-burst-restart-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const storagePath = path.join(dir, "objects.json");
+  const key = crypto.randomBytes(32);
+  const first = createFor(301, key);
+  const second = createFor(302, key);
+  const guard = () => createSyncBurstGuard({ maxDestructive: 1, windowMs: 600000, env: {} });
+
+  const opened = await startServer(t, { storagePath, burstGuard: guard() });
+  assert.equal((await jsonRequest(opened.port, "/sync/v1/objects", "POST", first)).status, 201);
+  assert.equal((await jsonRequest(opened.port, "/sync/v1/objects", "POST", second)).status, 201);
+  assert.equal((await jsonRequest(opened.port, "/sync/v1/objects/object-301", "DELETE", deleteFor(301, first, key))).status, 200);
+  assert.equal(opened.route.store.isDevicePaused("alice", "device-a"), false,
+    "one in-window delete is still below the configured limit");
+  const firstHistoryBeforeRestart = (await request(opened.port, "/sync/v1/objects/object-301/history", { method: "GET" }))
+    .body.versions.map((record) => record.versionId);
+  assert.deepEqual(firstHistoryBeforeRestart, ["version-301-1", "version-301-2"]);
+
+  const restarted = await startServer(t, { storagePath, burstGuard: guard() });
+  assert.equal(restarted.route.store.isDevicePaused("alice", "device-a"), false,
+    "restart does not turn the pending count into an existing pause");
+  assert.equal((await jsonRequest(restarted.port, "/sync/v1/objects/object-302", "DELETE", deleteFor(302, second, key))).status, 423,
+    "the second delete must trip the persisted per-device limit");
+  assert.equal(restarted.route.store.isDevicePaused("alice", "device-a"), true);
+  assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-301/history", { method: "GET" }))
+    .body.versions.map((record) => record.versionId), firstHistoryBeforeRestart,
+  "the earlier recoverable history remains unchanged");
+  assert.deepEqual((await request(restarted.port, "/sync/v1/objects/object-302/history", { method: "GET" }))
+    .body.versions.map((record) => record.versionId), ["version-302-1"],
+  "the refused delete does not add a tombstone to the second object's history");
+});
+
 test("issue 67 route: pause survives restart and resume lifts it without touching data", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-resume-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
