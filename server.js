@@ -13701,7 +13701,7 @@ app.post("/delete/:name", deleteRateLimit, authenticate, async (req, res) => {
       fileName: name,
       expectedCanonicalName: name,
       deletedBy: req.user.username,
-        deleterSessionVersion: req.user.sessionVersion,
+      deleterSessionVersion: req.user.sessionVersion,
       loaders: getTrashLoaders(),
     });
     const fileSize = trashItem.sizeBytes;
