@@ -148,6 +148,40 @@ Audit creation, permission changes, limit changes, revocation, denied operations
 - Threat-model tests cover token leakage, forwarding, replay, stale keys, revoked devices, brute force, metadata leakage, storage-provider state, and authenticated/account-sharing boundaries.
 - Link permission defaults, maximum lifetime/use limits, recipient restrictions, object-set semantics, recovery UX, migration treatment for existing links, and audit retention are approved before enabling the product path.
 
+## Remaining list/add/upload proposal — owner decision required
+
+This is a proposal against the open Issue #68 gap, not approved product behavior or a runtime change. The current local capability remains limited to one unencrypted local-file generation and `view`/`preview`/`download`; the separate protected ZK path remains an authenticated, pre-enrolled account/device grant for one signed ciphertext revision. Neither path currently grants `list`, `add`, or `upload`.
+
+### Proposed operation contract
+
+Keep the operations independent and explicit in every grant and route matrix:
+
+| Operation | Proposed meaning and boundary | Owner choice still required |
+| --- | --- | --- |
+| `list` | Reveal only the minimum metadata for the exact authorized object set. A list-only grant does not reveal parent folders, siblings, file bytes, previews, or download URLs. Prefer a fixed object snapshot; do not infer recursive or live-folder membership from a path. | Choose the allowed metadata fields, whether membership is a fixed snapshot or a separately designed live scope, and whether pagination/filtering may reveal counts or names. |
+| `add` | Change collection membership only through an owner-authorized reference to an already identified object. It does not upload bytes, replace a version, or let a recipient select arbitrary objects. Every added member must pass the same scope and crypto-binding checks as the original set. | Confirm whether this operation is needed at all and whether membership changes are owner-only or can be proposed by a recipient for owner approval. |
+| `upload` | Accept a new object into an explicitly selected destination. It grants no read/list/delete/replace/version rights. Follow D-009: unverified external uploads enter quarantine; release is an owner decision and is not a malware-clean claim. | Choose a dedicated inbox versus an existing destination, collision and retry behavior, size/object limits, and who may approve or reject quarantined content. |
+
+### Mandatory protected-resource scope and recipient constraints
+
+Protected operations must carry an exact cryptographic resource scope on every use. Reuse the already published ZK grant binding for existing ciphertext: owner/account, compartment, keyring, immutable object ID and revision, ciphertext digest, crypto epoch, manifest revision/digest, issuer, recipient account/device, and expiry. In the current grant, the owner-signed statement binds those fields while the companion device-signed authorization separately proves the `get` operation; do not imply the statement already grants an arbitrary operation set. A protected list must bind each returned member to its own authorized immutable identity, with its list right explicitly authorized; a mutable folder path is not a cryptographic scope. A future upload must bind the resulting ciphertext object and its key-envelope reference under an owner-approved format before any protected read or list is possible. This proposal does not define new keys, envelopes, primitives, or formats.
+
+The owner must select the permitted principal model per capability type: anonymous bearer, authenticated account, or account plus trusted device; email/password/one-time constraints are separate choices and must not be treated as proof of device trust. Recommendation for the current boundary: retain the existing unencrypted bearer behavior only for its implemented local operations, and keep protected sharing restricted to the exact already-enrolled account/device model. Anonymous protected links remain disabled until the owner approves external recipient trust and server-blind key-envelope delivery. Forwarding never adds operations or resources.
+
+### Fail-closed lifetime and quota proposal
+
+Every new grant should have an explicit finite expiry; missing, malformed, expired, or unverifiable lifetime state denies the operation, with `now >= expiresAt` treated as expired. Extending access requires a new owner-authorized grant. The owner still must approve maximum lifetime by mode and the time authority used for protected grants. Preserve current compatibility semantics for issued links: local `maxViews`/`maxDownloads` may be omitted and `0` currently means unlimited; protected ZK grants currently have a 24-hour maximum and no per-use quota.
+
+For any newly approved operation, specify an independent counter unit and charge point (`list` request or item, `add` member, `upload` object or bytes). Unlimited use must be an explicit approved policy, not a fallback for missing or malformed limits. Reserve the quota before revealing metadata, sending bytes, or committing an upload; if the authoritative quota store cannot validate or atomically reserve, deny before the protected effect. Reservations must survive restart and resist concurrent replay. The owner must decide whether failed, disconnected, or partial operations consume quota and whether multi-host exact counts are a requirement. The existing JSON counter limitation and protected ZK single-database lease boundary do not support a distributed exact-quota claim.
+
+### Independent custody and physical acceptance gate
+
+The current DEV-only flag, local authority callback, signed-history fixture, unit test, or application administrator's assertion does not prove independent key custody or physical acceptance. Before any protected sharing path is claimed ready, an independent custodian and verifier must demonstrate the real owner and recipient trust material is controlled outside the application host and that protected bytes traverse the intended physical storage/device path. Evidence must identify the exact code SHA, independent custodian and verifier roles, actual device/storage classes, the independent history/witness and physical-I/O admission sources, and observed positive and negative outcomes for recipient binding, revocation, expiry, and retrieval. Use controlled ciphertext and test identities; do not record secrets or private device identifiers.
+
+### Acceptance before implementation or closure
+
+Keep Issue #68 open until the owner resolves the choices above and the resulting route matrix proves that each grant can exercise only its named operation and fixed crypto scope. Validate denied cross-operation and out-of-scope cases, stale version/epoch, forwarded or mismatched recipient, exact expiry boundary, exhausted/concurrent/replayed quota, restart, and unavailable-authority/store cases; denial must happen before metadata, bytes, or storage mutation escapes. Separately record independent custody and physical acceptance against the exact candidate SHA. Local CI or DEV evidence may support engineering review but cannot substitute for those external gates or authorize production rollout.
+
 ## Explicit non-claims
 
 The two bounded APIs described above do not implement a complete protected public-link or anonymous recipient experience, key-envelope handoff, or link UI. Migration 10 covers active uppercase-`C` rows in the SQLite `public_links` table only; it does not scrub old backups, copies or JSON compatibility files, and older application binaries are not compatible with the migrated database without restoring a pre-migration backup. The APIs do not make legacy server-readable links Zero-Knowledge, guarantee retroactive revocation of recipient-held data, or prove global distributed device revocation, proxy log hygiene, provider parity, or production readiness. Those claims require separate implementation, decisions and exact-head validation.

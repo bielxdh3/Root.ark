@@ -276,6 +276,15 @@ invalidando ambos os indices; expiracao por terceira conta e limitada
 e documentada. Sem alterar a admissao criptografica nem o fluxo
 `syncOnce`.
 
+## 2026-12-07 Issue #67 sync persistence and retention reconciliation
+
+Reviewed against published `Root/main` `5e2a6542114ce9b0df77e822d1941a727a0cc7d3` and the sync route/tests. This documentation update does not change runtime behavior or issue policy.
+
+- Route burst counters (`users[username].burstCounters`) and sticky pauses (`users[username].pausedDevices`) are written through the durable sync-store transaction. `src/services/syncBurstGuard.js` also has Map-backed helper state, but the route does not call that helper's `recordDestructive` method. The existing restart test proves pause persistence with a fresh helper, not counter-window continuity directly.
+- Sync history uses a nominal 24-hour retention value and prunes when an object exceeds 32 versions, retaining the newest 31 plus one checkpoint. This can prune intermediate versions inside 24 hours; paused-device versions are exempt and can make history exceed 32. Nominal expiry metadata is not a hard deletion deadline.
+- Issue #67 remains open. Owner decisions for production thresholds/window/scope, minimum protected horizon, quota/capacity and hold/expiry behavior, recovery authority, audit fields and provider coverage remain open. No independently controlled off-host R1 custody, anti-rollback floor, or physical durability proof is established.
+- The signed client-side per-object restore flow exists, but it does not provide atomic batch/global rollback or independent off-host recovery custody.
+
 ## Current execution overlay — 2026-11-06 (unmerged drafts)
 
 The July–October closure history below is preserved for provenance, not as the active roadmap. The [ongoing main mission](rootark-main-execution-mission.md) and [exact-HEAD evidence matrix](validation/2026-11-06-rootark-wave-execution-status.md) now track the functional drafts and their remaining acceptance gates:
