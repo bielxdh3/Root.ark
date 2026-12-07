@@ -2,7 +2,7 @@
 
 **Status:** Proposal only. This document is not architecture approval, implementation authorization, or evidence that general protected search is complete. Issue #63 remains open until its owner approves the unresolved choices below and a separate implementation issue defines its scope and validation.
 
-**Review baseline:** published `Root/main` at `5e2a6542114ce9b0df77e822d1941a727a0cc7d3` (2026-12-07).
+**Review baseline:** published `Root/main` at `3f6382baac2aad0c056d30e8040676e9cfd4d1cb` (2026-12-07).
 
 ## Intent and boundaries
 
@@ -41,7 +41,7 @@ Non-goals:
 Use two explicitly separate search scopes:
 
 - **Non-protected:** retain current SQLite FTS5 filename search over file basenames in server-readable folders; do not add other fields. The server must remove stale entries when a file becomes protected, is renamed, moved, trashed, deleted, or otherwise leaves the searchable state.
-- **Protected:** one local index per compartment and authorized device. The initial general corpus is current, non-trashed file versions whose signed catalog identity, version, ciphertext digest, authorization epoch, and device grant have been freshly verified. The proposed initial field set is the filename only; exclude all other protected metadata and file content unless a later issue names each approved field and records the owner's decision. Full-text fields may be added only for a documented allow-list of formats that the client can safely parse within the byte and time limits below.
+- **Protected:** one local index per compartment and authorized device. The initial general corpus is current, non-trashed file versions whose signed catalog identity, version, ciphertext digest, authorization epoch, and device grant have been freshly verified. Filename-only is a candidate field projection, not an owner-approved decision; exclude all other protected metadata and file content unless a later issue names each approved field and records the owner's decision. Full-text fields may be added only for a documented allow-list of formats that the client can safely parse within owner-approved byte and time limits.
 
 The existing `rootark-protected-index.search` helper recursively searches string and number values in the metadata object it receives. A future caller must first construct the approved field projection and must not pass a raw catalog or metadata object to that helper. This proposal does not authorize changing or widening the current helper's behavior.
 
@@ -71,7 +71,7 @@ Rebuild or invalidate on source-version change, rename, move, trash/delete, rest
 
 ## Query privacy and leakage budget
 
-Protected queries are evaluated locally and must not appear in request paths, query parameters, request bodies, server logs, audit events, analytics, notifications, clipboard telemetry, crash reports, or serialized catalog/index snapshots. Do not use query text as an index identifier. Keep the existing bounded literal query model for the first release: NFC normalization, case-insensitive literal matching, a maximum of 120 UTF-16 code units, and no regex, SQL/FTS operators, or implicit fuzzy search. Any additional token mode must have explicit syntax and separate tests.
+Protected queries are evaluated locally and must not appear in request paths, query parameters, request bodies, server logs, audit events, analytics, notifications, clipboard telemetry, crash reports, or serialized catalog/index snapshots. Do not use query text as an index identifier. Candidate query policy for owner review: NFC normalization, case-insensitive literal matching, a maximum of 120 UTF-16 code units, and no regex, SQL/FTS operators, or implicit fuzzy search. These choices are not approved requirements for a general index. Any additional token mode must have explicit syntax and separate tests.
 
 The service may still observe ordinary authenticated source-catalog or ciphertext fetches, their timing and byte counts, device/session routing, and the minimum opaque operational metadata already allowed by the base protocol. If encrypted index upload is proposed later, its ciphertext size and update timing are additional leakage and require owner review. The service must never receive protected result identifiers or names merely to render a result list.
 
@@ -83,11 +83,11 @@ Do not convert the server's plaintext FTS rows into an encrypted index on the se
 
 Index entries follow the source version, trash, retention, backup, and deletion state; the index must not extend a source's approved retention. A trash operation removes the source from default search promptly; restore makes it eligible only after fresh verification and rebuild. Permanent deletion removes the active encrypted generation and makes its artifact key unusable where the approved key hierarchy supports it. It cannot promise physical erasure of flash cells, offline devices, recipient copies, prior backups, or plaintext already observed. Exact purge timing must follow the approved retention/deletion contract, not a new search-specific exception.
 
-## Proposed resource bounds
+## Candidate resource bounds and measurements
 
-For an initial implementation gate, retain the existing bounded local-operation ceilings until a representative-device benchmark approves a change: at most 128 selected revisions per batch, at most 64 KiB of extracted text per revision, at most 4 MiB serialized index state, and at most eight revisions per progress/cancellation window, with one active GET and one source CEK/plaintext at a time. Process one source at a time for plaintext and CEK lifetime; support cancellation between windows. Reject excess input before additional network or decryption work and report that the index is incomplete rather than silently dropping records.
+The following values are candidates from existing bounded local-operation slices, not approved limits or acceptance criteria for a general index: at most 128 selected revisions per batch, at most 64 KiB of extracted text per revision, at most 4 MiB serialized index state, at most eight revisions per progress/cancellation window, one active GET and one source CEK/plaintext at a time, and a 120 UTF-16 code-unit query limit. Before implementation, the owner must approve the searchable field projection, these limits, and the benchmark conditions for the minimum supported browser/device. If adopted, process one source at a time for plaintext and CEK lifetime; support cancellation between windows. Reject excess input before additional network or decryption work and report that the index is incomplete rather than silently dropping records.
 
-Treat these as provisional inherited caps, not proof that an all-files index will fit. Before widening the corpus, measure index-build time, query latency, peak plaintext memory, ciphertext/storage bytes, and cancellation latency on the minimum supported browser/device. Proposed acceptance target: p95 local query under 500 ms for the maximum admitted index on the published baseline device. Record p50/p95 rebuild duration, peak memory, and cancellation latency for the admitted batch; the owner must approve any wall-clock target after the baseline device and network conditions are selected. If a bound fails, reduce the admitted scope or defer the larger corpus; do not raise limits without evidence and approval. Record only aggregate counts and durations, never terms, filenames, excerpts, keys, or content.
+These candidates do not establish that an all-files index will fit. Before widening the corpus, measure index-build time, query latency, peak plaintext memory, ciphertext/storage bytes, and cancellation latency on the minimum supported browser/device. The proposed p95 local-query target of under 500 ms for the maximum admitted index is also unapproved until the owner selects the baseline device and network conditions. Record p50/p95 rebuild duration, peak memory, and cancellation latency for the admitted batch. If an approved bound fails, reduce the admitted scope or defer the larger corpus; do not raise limits without evidence and approval. Record only aggregate counts and durations, never terms, filenames, excerpts, keys, or content.
 
 ## Threat model and failure handling
 
@@ -103,14 +103,14 @@ Before implementation is authorized, an issue must map each test to a named crit
 2. Real AEAD/AAD tests for correct scope and version, plus wrong key, changed object/version/epoch/device/compartment, altered tag, unknown schema, downgrade, replay, rollback, and truncated snapshot; no partial results on any invalid member.
 3. Network capture proving protected query, result names/IDs, content, and keys never leave the client; log, analytics, notification, and crash-fixture scans for the same sensitive fields.
 4. Device lifecycle tests for new-device rebuild, expired/revoked grants, key rotation, logout, scope switch, offline lease expiry if approved, and the honest stale/offline result label.
-5. Rebuild and deletion regressions for update, rename, move, trash, restore, permanent delete, interrupted generation swap, concurrent clear, and migration from server-readable FTS; no stale protected name remains in the server index.
-6. Resource tests at each cap and one unit above it, parser-bomb/oversize rejection, cancellation, storage-quota failure, query bound, and the published p95 build/search/memory measurements.
+5. Rebuild and deletion regressions for update, rename, move, trash, restore, permanent delete, interrupted generation swap, concurrent clear, and migration from server-readable FTS. For a protection or unprotection transition on one file with same-folder siblings, verify reconciliation after success, restart, and failed or interrupted transitions: server FTS must match authoritative state, protected items must be absent, eligible unprotected siblings must remain searchable, and no partial protected generation may be published.
+6. Resource tests at each owner-approved cap and one unit above it, parser-bomb/oversize rejection, cancellation, storage-quota failure, query bound, and the accepted p95 build/search/memory measurements.
 7. Compatibility tests proving non-protected FTS behavior, authorization, audit, sync, backup/restore, and current bounded protected-search flows remain intact.
 
 Manual acceptance must use disposable accounts, compartments, devices, and data. A document, unit test, local emulator, or hosted CI run alone does not establish production key custody, offline revocation behavior, or physical secure deletion.
 
 ## Decisions required before implementation
 
-The owner must approve: the exact initial searchable fields and format allow-list; whether current-version-only search is sufficient; whether any offline search is permitted and its lease; whether any encrypted index may ever sync between devices; retention and purge timing for derived indexes; the minimum supported device/browser and benchmark fixture; the proposed resource caps and p95 targets; and the acceptable leakage from ordinary catalog fetches and encrypted artifact sizes/timing.
+The owner must approve: the exact initial searchable fields and format allow-list; query normalization, matching, and size limits; whether current-version-only search is sufficient; whether any offline search is permitted and its lease; whether any encrypted index may ever sync between devices; retention and purge timing for derived indexes; the minimum supported device/browser and benchmark fixture; resource caps and p95 targets; and the acceptable leakage from ordinary catalog fetches and encrypted artifact sizes/timing.
 
 Until those decisions are recorded and the acceptance issue is split into a bounded implementation task, Issue #63 remains an architecture/product gate. This proposal authorizes no product code, database change, migration, UI change, deployment, or issue closure.
