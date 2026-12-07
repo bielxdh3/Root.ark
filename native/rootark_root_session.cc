@@ -18,6 +18,7 @@
 #include <cfapi.h>
 #include <sddl.h>
 #include <aclapi.h>
+#include "../sync-client/rootark-sync-windows-cfapi-fail-closed.hpp"
 #pragma comment(lib, "cldapi.lib")
 #pragma comment(lib, "advapi32.lib")
 #else
@@ -277,6 +278,7 @@ struct NativeSession {
   std::vector<std::unique_ptr<AncestorHandle>> ancestors;
   std::vector<OpenedFile*> opened_files;
   CF_CONNECTION_KEY cf_conn{};
+  rootark_cfapi_fail_closed::CallbackContext cfapi_context{ &CfExecute };
   bool cf_connected = false;
   std::wstring cf_root;
   bool closed = false;
@@ -1128,8 +1130,8 @@ napi_value fn_cfapi_connect(napi_env env, napi_callback_info info) {
   pol.HardLink = CF_HARDLINK_POLICY_NONE;
   HRESULT hr = CfRegisterSyncRoot(s->root_path.c_str(), &reg, &pol, CF_REGISTER_FLAG_UPDATE);
   if (FAILED(hr)) return throw_err(env, "root_session_native_unavailable", "CfRegisterSyncRoot failed");
-  CF_CALLBACK_REGISTRATION cbs[] = { CF_CALLBACK_REGISTRATION_END };
-  hr = CfConnectSyncRoot(s->root_path.c_str(), cbs, s, CF_CONNECT_FLAG_NONE, &s->cf_conn);
+  hr = CfConnectSyncRoot(s->root_path.c_str(), rootark_cfapi_fail_closed::kCallbacks,
+    &s->cfapi_context, CF_CONNECT_FLAG_NONE, &s->cf_conn);
   if (FAILED(hr)) {
     CfUnregisterSyncRoot(s->root_path.c_str());
     return throw_err(env, "root_session_native_unavailable", "CfConnectSyncRoot failed");

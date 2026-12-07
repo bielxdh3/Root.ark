@@ -5,6 +5,12 @@ Latest application-code snapshot for this closure: 2026-10-16 after PR #201 merg
 
 Repository: bielxdh3/root.ark
 
+## 2026-12-06 Issue #66 CFAPI callback checkpoint
+
+- `cfapiConnect` now registers the shared `FETCH_DATA` and `CANCEL_FETCH_DATA` callbacks instead of an empty callback table. `FETCH_DATA` returns a failed `TRANSFER_DATA` completion with a null buffer; this is fail-closed wiring and does not implement hydration.
+- The disposable callback ABI fixture now exercises the same callback implementation. `git diff --check` passed. The C++ fixture was not run because the available Docker engine is Linux and no MSVC/Windows SDK is installed; no native sync root was registered.
+- Issue #66 remains incomplete. `cfapiConnect` still has no product runtime call site; Windows 10 CFAPI acceptance, independent operator/root enrollment and R1 custody, durable cold recovery, pin/eviction lifecycle, and physical power-loss validation remain open.
+
 PRs #195–#201 are merged. This milestone includes the aggregate chunk-upload quota follow-up test (#199), the Windows WebDAV journal rename retry (#200), and the closure ledger/evidence reconciliation (#201). The [pre-publication snapshot](validation/2026-10-16-rootark-prepublication-closure.md) contains exact branch-head release-gate results and the remote Windows-job outcomes for #199–#200; those results do not transfer to later SHAs. PR #97 is merged as partial selective-sync work; issue #66 remains open. Use the [final closure PR #202](https://github.com/bielxdh3/Root.ark/pull/202) as the durable record for the exact final default-branch SHA and local validation.
 
 Historical sections below preserve their original evidence and claims; they are not current live status. Validation statements are tied to their named SHA and do not transfer to later commits.
