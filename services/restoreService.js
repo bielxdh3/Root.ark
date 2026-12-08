@@ -3122,11 +3122,17 @@ async function restoreBackup(id, options = {}) {
   // single owner. Deny before entering a persistent whole-restore state.
   require("../src/services/zk10LegacyBackupDeny").assertZk10LegacyBackupNotStrict();
   if (String(options.confirmation || "") !== "RESTORE") {
-    throw new Error("Confirmacao invalida. Digite RESTORE para restaurar.");
+    throw Object.assign(new Error("Confirmacao invalida. Digite RESTORE para restaurar."), {
+      code: "RESTORE_CONFIRMATION_INVALID",
+    });
   }
 
   const pending = assertNoPendingWholeRestore();
-  if (pending.restartRequired) throw new Error("Reinicie todas as instancias do servidor antes de iniciar outro restore");
+  if (pending.restartRequired) {
+    throw Object.assign(new Error("Reinicie todas as instancias do servidor antes de iniciar outro restore"), {
+      code: "RESTORE_RESTART_REQUIRED",
+    });
+  }
   let providerInventoryContext = null;
   if (cloudStorage?.enabled?.() && typeof cloudStorage.resolveInventoryContext === "function") {
     const resolvedContext = await cloudStorage.resolveInventoryContext();

@@ -1761,11 +1761,15 @@ function listBackups() {
 function getBackupOrThrow(id) {
   // Includes direct service callers, not only HTTP GET/HEAD downloads.
   assertZk10LegacyBackupNotStrict();
-  if (!/^[a-f0-9-]{36}$/i.test(String(id || ""))) throw new Error("Backup invalido");
+  if (!/^[a-f0-9-]{36}$/i.test(String(id || ""))) {
+    throw Object.assign(new Error("Backup invalido"), { code: "BACKUP_ID_INVALID" });
+  }
   const backup = backupRepository.getBackup(id);
-  if (!backup) throw new Error("Backup nao encontrado");
+  if (!backup) throw Object.assign(new Error("Backup nao encontrado"), { code: "BACKUP_NOT_FOUND" });
   const archivePath = getArchivePath(backup.filename);
-  if (!archivePath || !fs.existsSync(archivePath)) throw new Error("Arquivo de backup nao encontrado");
+  if (!archivePath || !fs.existsSync(archivePath)) {
+    throw Object.assign(new Error("Arquivo de backup nao encontrado"), { code: "BACKUP_ARCHIVE_NOT_FOUND" });
+  }
   return { backup, archivePath };
 }
 
