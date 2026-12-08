@@ -326,6 +326,7 @@ test("trash ownership does not transfer to a same-name account after deletion an
   await stopServer();
   startServer();
   assert.equal((await waitForServer(port)).status, 200);
+  assert.equal(fs.existsSync(originalSource), false, "restart must leave the prior file in trash");
   assert.equal((await request(port, "/users", { headers: { cookie: admin.cookie } })).status, 200);
   assert.equal((await postJson(admin, "/users", {
     username: "reused-owner",
@@ -333,6 +334,7 @@ test("trash ownership does not transfer to a same-name account after deletion an
     role: "user",
     permissions: { delete: true, listFiles: true },
   })).status, 201);
+  assert.equal(fs.existsSync(originalSource), false, "recreating the username must not restore its prior file");
   const recreatedOwner = await login(port, "reused-owner", recreatedPassword);
 
   const recreatedList = await request(port, "/trash", { headers: { cookie: recreatedOwner.cookie } });
