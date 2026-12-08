@@ -229,6 +229,54 @@ test("issue 68: SQLite capability quota and revocation persist across a process 
   assert.notEqual(db, reopenedDb, "the parent process must also verify against a newly opened connection");
 });
 
+test("issue 68: an active SQLite capability keeps its exhausted quota after process restart", (t) => {
+  const { closeDb, getDb } = require("../db");
+  const { db } = openFixture(t);
+  const repository = require("../repositories/publicLinksRepository");
+  const token = `C${"9".repeat(47)}`;
+  assert.equal(repository.createCapability(token, capabilityLink({ maxDownloads: 1 })).status, "ok");
+  closeDb();
+
+  const childScript = `
+    const assert = require("node:assert/strict");
+    const { closeDb } = require("./db");
+    const repository = require("./repositories/publicLinksRepository");
+    const token = process.env.ROOTARK_TEST_CAPABILITY_TOKEN;
+    assert.equal(repository.getPublicLinkByToken(token)?.shareKind, "capability-v1");
+    assert.equal(repository.consumePublicLinkQuota(token, {
+      kind: "download", requiredOperation: "download",
+    }).status, process.env.ROOTARK_TEST_EXPECTED_QUOTA_STATUS);
+    closeDb();
+  `;
+  const runChild = (expectedStatus) => execFileSync(process.execPath, ["-e", childScript], {
+    cwd: path.resolve(__dirname, ".."),
+    env: {
+      DB_ENABLED: "true",
+      DATABASE_URL: process.env.DATABASE_URL,
+      NODE_ENV: "test",
+      ROOTARK_TEST_CAPABILITY_TOKEN: token,
+      ROOTARK_TEST_EXPECTED_QUOTA_STATUS: expectedStatus,
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      TEMP: process.env.TEMP,
+      TMP: process.env.TMP,
+    },
+    timeout: 15_000,
+  });
+
+  runChild("ok");
+  runChild("limit");
+
+  const persisted = getDb().prepare(
+    "SELECT revoked_at, metadata_json FROM public_links WHERE token = ?",
+  ).get(storageKey(token));
+  assert.ok(persisted, "the exhausted capability must remain stored");
+  assert.equal(persisted.revoked_at, null, "the quota check must not revoke the active capability");
+  assert.equal(JSON.parse(persisted.metadata_json).downloads, 1);
+  assert.equal(repository.getPublicLinkByToken(token)?.shareKind, "capability-v1");
+  assert.notEqual(db, getDb(), "the parent must verify the result on a newly opened connection");
+});
+
 test("issue 68: quota reservations, session admission, expiry, and revocation still use serialized SQLite rows", async (t) => {
   const { db } = openFixture(t);
   const repository = require("../repositories/publicLinksRepository");
