@@ -1232,8 +1232,11 @@ test("bounded request timeout removes PUT /upload staging after an incomplete bo
   const harness = await createHarness(t, {
     preloadSource: [
       'const http = require("node:http");',
-      "const listen = http.Server.prototype.listen;",
-      "http.Server.prototype.listen = function (...args) { this.requestTimeout = 1000; this.connectionsCheckingInterval = 100; return listen.apply(this, args); };",
+      "const createServer = http.createServer;",
+      "http.createServer = function (options, requestListener) {",
+      "  if (typeof options === \"function\") { requestListener = options; options = {}; }",
+      "  return createServer.call(this, { ...options, requestTimeout: 1000, connectionsCheckingInterval: 100 }, requestListener);",
+      "};",
     ].join("\n"),
   });
   const session = await login(harness.port, "uploader", harness.password);
