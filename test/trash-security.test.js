@@ -241,6 +241,7 @@ test("trash ownership does not transfer to a same-name account after deletion an
   const recreatedPassword = crypto.randomBytes(24).toString("base64url");
   const sandbox = createPrivateAuthorityFixture("rootark-trash-owner-lifecycle-");
   const dataDir = path.join(sandbox, "data");
+  const sandboxJson = path.join(dataDir, "trash-items.json");
   const uploadDir = path.join(sandbox, "uploads");
   const trashRoot = path.join(dataDir, "trash");
   fs.mkdirSync(dataDir, { recursive: true });
@@ -308,9 +309,11 @@ test("trash ownership does not transfer to a same-name account after deletion an
   });
   assert.equal(moved.status, 200, moved.body);
   const oldTrashItem = JSON.parse(moved.body).trashItem;
+  const oldTrashRecord = json(sandboxJson).find((entry) => entry.id === oldTrashItem.id);
+  assert.ok(oldTrashRecord);
   assert.equal(oldTrashItem.deletedBy, "reused-owner");
   assert.equal(fs.existsSync(originalSource), false);
-  const originalTrashPath = path.resolve(trashRoot, oldTrashItem.trashPath);
+  const originalTrashPath = path.resolve(trashRoot, oldTrashRecord.trashPath);
   assert.deepEqual(fs.readFileSync(originalTrashPath), originalBytes);
   assert.equal(JSON.parse((await request(port, "/trash", { headers: { cookie: originalOwner.cookie } })).body).items.some((item) => item.id === oldTrashItem.id), true);
 
