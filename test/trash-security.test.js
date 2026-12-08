@@ -241,7 +241,7 @@ test("trash ownership does not transfer to a same-name account after deletion an
   const recreatedPassword = crypto.randomBytes(24).toString("base64url");
   const sandbox = createPrivateAuthorityFixture("rootark-trash-owner-lifecycle-");
   const dataDir = path.join(sandbox, "data");
-  const uploadDir = path.join(sandbox, "uploads", "root");
+  const uploadDir = path.join(sandbox, "uploads");
   const trashRoot = path.join(dataDir, "trash");
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(uploadDir, { recursive: true });
