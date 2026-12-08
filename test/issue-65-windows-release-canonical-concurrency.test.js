@@ -81,3 +81,21 @@ test("Windows release canonical child uses and cleans up the ACL-selected temp r
     "only the canonical npm-test child should receive the canonicalized TEMP environment");
   assert.equal(resolverCalls, 1, "other release-gate commands must not allocate a canonical temp root");
 });
+
+test("Windows release gate logs the fixed phase name before waiting for each child", () => {
+  const source = fs.readFileSync(path.join(ROOT, "scripts", "validate-release-gate.js"), "utf8");
+  const commandSource = source.match(/function command\(name, executable, args, \{ blockedOnMissing = false, shell = false \} = \{\}\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(commandSource, "exercise the actual production child-spawning function");
+  const logs = [];
+  const command = vm.runInNewContext(`(()=>{${commandSource}\nreturn command;})()`, {
+    process: { platform: "linux" }, root: "E:\\repo", Buffer,
+    spawnSync() {
+      assert.deepEqual(logs, ["RUN: Phase 14 backup/restore evidence"],
+        "the in-progress phase must be visible before its synchronous child starts");
+      return { status: 0, stdout: "", stderr: "" };
+    },
+    record() {}, console: { log(message) { logs.push(message); } },
+  });
+  assert.equal(command("Phase 14 backup/restore evidence", "node", ["--test"]), true);
+  assert.deepEqual(logs, ["RUN: Phase 14 backup/restore evidence"]);
+});

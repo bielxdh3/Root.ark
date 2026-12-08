@@ -27,6 +27,7 @@ function failedTestDiagnostics(output, tapStdout) {
 }
 
 function command(name, executable, args, { blockedOnMissing = false, shell = false } = {}) {
+  console.log(`RUN: ${name}`);
   const options = { cwd: root, encoding: "utf8", windowsHide: true,
     shell, maxBuffer: 16 * 1024 * 1024 };
   let tempRoot = null;
