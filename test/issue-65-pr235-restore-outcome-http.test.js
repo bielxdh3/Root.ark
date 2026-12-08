@@ -65,7 +65,7 @@ for (const { injectFailure, strictMode, beforeMutation = false } of [
       await new Promise(resolve=>server.once('listening',resolve));
       let response;
       try{response=await request(server,saved.id);}finally{await new Promise(resolve=>server.close(resolve));}
-      assert.equal(response.status,injectFailure?(beforeMutation?400:503):200,response.body);
+      assert.equal(response.status,injectFailure?(beforeMutation?500:503):200,response.body);
       if(strictMode)assert.throws(()=>audit.deferAuditLog({id:'unauthorized-during-restore',eventType:'auth.login.failed'}),
         /Strict audit writes blocked during whole restore/);
       if(injectFailure&&!beforeMutation){

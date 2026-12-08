@@ -1849,7 +1849,9 @@ async function deleteBackup(id, options = {}) {
     inventoryLease = await restoreProviderOrphans.acquireInventoryLock();
     const inventory = restoreProviderOrphans.getInventoryStatus(cloudStorage);
     if (inventory.state === "unknown" && inventory.backupId === String(id)) {
-      throw new Error("Backup is the unresolved provider inventory baseline and cannot be deleted");
+      throw Object.assign(new Error("Backup is the unresolved provider inventory baseline and cannot be deleted"), {
+        code: "BACKUP_PROVIDER_BASELINE_UNRESOLVED",
+      });
     }
     const { backup, archivePath } = getBackupOrThrow(id);
     await deleteBackupTransaction(backup, archivePath, inventoryLease);

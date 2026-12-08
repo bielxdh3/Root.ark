@@ -275,9 +275,10 @@ test("backup route failures return generic server errors and retain sanitized di
   const handlers = new Map();
   const auditEvents = [];
   const diagnostics = [];
-  const internalPath = "C:\\fixture-root\\data\\backup.zip";
+  const internalPath = "C:\\Users\\Jane Doe\\Root.ark\\data\\backup.zip";
+  const internalUncPath = "\\\\fixture-host\\private-share\\Jane Doe\\Root.ark\\data\\backup.zip";
   let restoreFailure = null;
-  const fail = (statusCode) => Object.assign(new Error(`mocked EIO while reading ${internalPath}`), {
+  const fail = (statusCode) => Object.assign(new Error(`mocked EIO while reading ${internalPath} and ${internalUncPath}`), {
     code: "EIO",
     ...(statusCode ? { statusCode } : {}),
   });
@@ -350,7 +351,41 @@ test("backup route failures return generic server errors and retain sanitized di
   assert.equal(diagnostics.length, requests.length, "every internal failure must retain a server-side diagnostic");
   assert(diagnostics.every((entry) => entry.includes("EIO")), "diagnostics should retain the safe error code");
   assert.equal(diagnostics.join(" ").includes(internalPath), false, "diagnostics must redact private absolute paths");
+  assert.doesNotMatch(diagnostics.join(" "), /Jane Doe|Root\.ark|fixture-host|private-share/,
+    "diagnostics must not retain path fragments with spaces or UNC roots");
   assert.equal(JSON.stringify(auditEvents).includes(internalPath), false, "audit events must not retain private absolute paths");
+  assert.equal(JSON.stringify(auditEvents).includes(internalUncPath), false, "audit events must not retain UNC paths");
+});
+
+test("unresolved provider baseline deletion keeps its client error contract", async () => {
+  let deleteHandler;
+  const failure = Object.assign(new Error("Backup is the unresolved provider inventory baseline and cannot be deleted"), {
+    code: "BACKUP_PROVIDER_BASELINE_UNRESOLVED",
+  });
+  registerBackupRoutes({
+    get() {},
+    post() {},
+    delete(route, ...handlers) { if (route === "/backups/:id") deleteHandler = handlers.at(-1); },
+  }, {
+    auditLog() {},
+    authenticate() {},
+    backupService: { async deleteBackup() { throw failure; } },
+    getAuditActor() { return { username: "fixture-manager" }; },
+    requireBackupAccess() {},
+    restoreService: {},
+    waitForRequestQuiescence: async () => true,
+  });
+
+  const response = {
+    statusCode: null,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+  await deleteHandler({ params: { id: "fixture-id" } }, response);
+
+  assert.equal(response.statusCode, 400);
+  assert.deepEqual(response.body, { error: failure.message });
 });
 
 test("backup lookup client failures retain their existing route statuses", async () => {

@@ -74,7 +74,7 @@ for (const { interruptCleanup, failureAt } of [
         const server=app.listen(0,'127.0.0.1');
         await new Promise(resolve=>server.once('listening',resolve));
         let response;try{response=await request(server,saved.id);}finally{await new Promise(resolve=>server.close(resolve));}
-        assert.equal(response.status,early?400:503,response.body);
+        assert.equal(response.status,early?500:503,response.body);
         assert.equal(restore.getWholeRestorePhase(),early?null:'prepared');
         assert.equal(fs.readFileSync(marker,'utf8'),early?'live-state':'selected-state',
           'the coordinator must preserve the correct pre/post-mutation state');

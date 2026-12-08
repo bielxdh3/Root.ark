@@ -4,20 +4,8 @@ function safeBackupErrorCode(error, fallback = "BACKUP_OPERATION_FAILED") {
   return typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : fallback;
 }
 
-function sanitizeBackupLogMessage(value) {
-  return String(value)
-    .replace(/Bearer\s+[^\s]+/gi, "Bearer [REDACTED]")
-    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[REDACTED]")
-    .replace(/(?:[A-Za-z]:[\\/]|\/)[^\s,;]+/g, "[REDACTED]")
-    .replace(/[\r\n\t]+/g, " ")
-    .slice(0, 512);
-}
-
 function logBackupFailure(operation, error) {
-  const message = typeof error?.message === "string"
-    ? sanitizeBackupLogMessage(error.message)
-    : "Unknown backup failure";
-  console.error(`[backup] ${operation} failed (${safeBackupErrorCode(error)}): ${message}`);
+  console.error(`[backup] ${operation} failed (${safeBackupErrorCode(error)})`);
 }
 
 function respondBackupFailure(res, error, operation, message, clientStatuses = {}) {
@@ -230,6 +218,7 @@ function registerBackupRoutes(app, context) {
         BACKUP_ID_INVALID: 400,
         BACKUP_NOT_FOUND: 400,
         BACKUP_ARCHIVE_NOT_FOUND: 400,
+        BACKUP_PROVIDER_BASELINE_UNRESOLVED: 400,
       });
     }
   });
