@@ -234,3 +234,135 @@ test("file trash lifecycle keeps authorization and paths inside a disposable run
   assert.equal(json(sandboxJson).find((entry) => entry.id === tamperedId)?.status, "trashed");
   assert.deepEqual(state(checkoutJson), checkoutBefore);
 });
+
+test("trash ownership does not transfer to a same-name account after deletion and restart", { timeout: 30_000 }, async (t) => {
+  const adminPassword = crypto.randomBytes(24).toString("base64url");
+  const ownerPassword = crypto.randomBytes(24).toString("base64url");
+  const recreatedPassword = crypto.randomBytes(24).toString("base64url");
+  const sandbox = createPrivateAuthorityFixture("rootark-trash-owner-lifecycle-");
+  const dataDir = path.join(sandbox, "data");
+  const sandboxJson = path.join(dataDir, "trash-items.json");
+  const uploadDir = path.join(sandbox, "uploads");
+  const trashRoot = path.join(dataDir, "trash");
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(uploadDir, { recursive: true });
+  fs.cpSync(PUBLIC, path.join(sandbox, "public"), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, "users.json"), JSON.stringify([
+    { username: "admin", password: bcrypt.hashSync(adminPassword, 10), role: "admin", permissions: { manageUsers: true }, sessionVersion: 0 },
+  ]));
+  fs.writeFileSync(path.join(dataDir, "folders.json"), JSON.stringify([
+    { id: "root", name: "Root", createdBy: "admin", isRoot: true, allowedUsers: [] },
+  ]));
+
+  const port = await getUnusedPort();
+  const env = {
+    ...process.env,
+    PORT: String(port),
+    DB_ENABLED: "false",
+    ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
+    CLOUD_STORAGE_PROVIDER: "local",
+    TRASH_ENABLED: "true",
+    TRASH_AUTO_CLEANUP_ENABLED: "false",
+    JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
+  };
+  let child;
+  const startServer = () => {
+    child = spawn(process.execPath, [SERVER], { cwd: sandbox, env, stdio: "ignore", windowsHide: true });
+  };
+  const stopServer = async () => {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    await new Promise((resolve) => {
+      child.once("exit", resolve);
+      child.kill();
+    });
+  };
+  const postJson = (session, requestPath, value) => {
+    const body = JSON.stringify(value);
+    return request(port, requestPath, {
+      method: "POST",
+      headers: { ...headers(port, session), "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      body,
+    });
+  };
+  t.after(async () => {
+    await stopServer();
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  startServer();
+  assert.equal((await waitForServer(port)).status, 200);
+  const admin = await login(port, "admin", adminPassword);
+  assert.equal((await postJson(admin, "/users", {
+    username: "reused-owner",
+    password: ownerPassword,
+    role: "user",
+    permissions: { delete: true, listFiles: true },
+  })).status, 201);
+  const originalOwner = await login(port, "reused-owner", ownerPassword);
+
+  const originalBytes = Buffer.from("only the original account may restore this file\n");
+  const originalSource = path.join(uploadDir, "original.txt");
+  fs.writeFileSync(originalSource, originalBytes);
+  const moved = await request(port, "/delete/original.txt?folderId=root", {
+    method: "POST",
+    headers: headers(port, originalOwner),
+  });
+  assert.equal(moved.status, 200, moved.body);
+  const oldTrashItem = JSON.parse(moved.body).trashItem;
+  const oldTrashRecord = json(sandboxJson).find((entry) => entry.id === oldTrashItem.id);
+  assert.ok(oldTrashRecord);
+  assert.equal(oldTrashItem.deletedBy, "reused-owner");
+  assert.equal(fs.existsSync(originalSource), false);
+  const originalTrashPath = path.resolve(trashRoot, oldTrashRecord.trashPath);
+  assert.deepEqual(fs.readFileSync(originalTrashPath), originalBytes);
+  assert.equal(JSON.parse((await request(port, "/trash", { headers: { cookie: originalOwner.cookie } })).body).items.some((item) => item.id === oldTrashItem.id), true);
+
+  assert.equal((await request(port, "/users/reused-owner", {
+    method: "DELETE",
+    headers: headers(port, admin),
+  })).status, 200);
+  assert.equal((await request(port, "/trash", { headers: { cookie: originalOwner.cookie } })).status, 401);
+
+  await stopServer();
+  startServer();
+  assert.equal((await waitForServer(port)).status, 200);
+  assert.equal(fs.existsSync(originalSource), false, "restart must leave the prior file in trash");
+  assert.equal((await request(port, "/users", { headers: { cookie: admin.cookie } })).status, 200);
+  assert.equal((await postJson(admin, "/users", {
+    username: "reused-owner",
+    password: recreatedPassword,
+    role: "user",
+    permissions: { delete: true, listFiles: true },
+  })).status, 201);
+  assert.equal(fs.existsSync(originalSource), false, "recreating the username must not restore its prior file");
+  const recreatedOwner = await login(port, "reused-owner", recreatedPassword);
+
+  const recreatedList = await request(port, "/trash", { headers: { cookie: recreatedOwner.cookie } });
+  assert.equal(recreatedList.status, 200, recreatedList.body);
+  assert.equal(JSON.parse(recreatedList.body).items.some((item) => item.id === oldTrashItem.id), false);
+  const deniedRestore = await request(port, `/trash/${oldTrashItem.id}/restore`, {
+    method: "POST",
+    headers: headers(port, recreatedOwner),
+  });
+  assert.equal(deniedRestore.status, 403, deniedRestore.body);
+  assert.equal(fs.existsSync(originalSource), false);
+  assert.deepEqual(fs.readFileSync(originalTrashPath), originalBytes);
+
+  const recreatedBytes = Buffer.from("the recreated account can restore its own file\n");
+  const recreatedSource = path.join(uploadDir, "recreated.txt");
+  fs.writeFileSync(recreatedSource, recreatedBytes);
+  const recreatedMove = await request(port, "/delete/recreated.txt?folderId=root", {
+    method: "POST",
+    headers: headers(port, recreatedOwner),
+  });
+  assert.equal(recreatedMove.status, 200, recreatedMove.body);
+  const newTrashItem = JSON.parse(recreatedMove.body).trashItem;
+  assert.equal(newTrashItem.deletedBy, "reused-owner");
+  const restoreOwn = await request(port, `/trash/${newTrashItem.id}/restore`, {
+    method: "POST",
+    headers: headers(port, recreatedOwner),
+  });
+  assert.equal(restoreOwn.status, 200, restoreOwn.body);
+  assert.deepEqual(fs.readFileSync(recreatedSource), recreatedBytes);
+  assert.deepEqual(fs.readFileSync(originalTrashPath), originalBytes);
+});
