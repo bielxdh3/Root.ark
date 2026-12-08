@@ -727,7 +727,7 @@ test("issue 67 store: pre-window checkpoint survives pruning and history stays b
   assert.equal(history[history.length - 1].versionId, previous.versionId);
 });
 
-test("issue 67 store: versions created by a paused device are not pruned while it stays paused", async (t) => {
+test("issue 67 store: paused-device versions return to ordinary pruning after resume", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-paused-prune-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
   const store = await new SyncObjectStore(path.join(dir, "objects.json"), {
@@ -763,10 +763,30 @@ test("issue 67 store: versions created by a paused device are not pruned while i
     assert.equal((await store.put("alice", update)).kind, "stored");
     prior = update;
   }
-  const versionIds = store.history("alice", "object-1").map((entry) => entry.versionId);
+  const pausedHistory = store.history("alice", "object-1");
+  const versionIds = pausedHistory.map((entry) => entry.versionId);
   assert.ok(versionIds.includes("version-1-1"));
   assert.ok(versionIds.includes("version-1-2"));
   assert.ok(versionIds.includes("version-1-3"));
+
+  assert.deepEqual(await store.resumeDevice("alice", "device-a"), { wasPaused: true });
+  assert.equal(store.history("alice", "object-1").length, pausedHistory.length,
+    "resume alone keeps every recoverable version intact");
+  assert.ok(store.historyWithRetention("alice", "object-1").versionRetention.every((entry) => !entry.retainedByPausedDevice),
+    "resumed-device versions no longer use the pause exception");
+
+  const resumedUpdate = protocol.createOperation({
+    operation: "update", objectId: "object-1", fileId: "file-1", versionId: "version-1-61", operationId: "update-b-61",
+    deviceId: "device-b", keyEpoch: "epoch-1", compartmentId: "private", revision: { counter: 61, deviceId: "device-b" },
+    baseRevision: prior.revision, metadata: { path: "f1.txt", name: "f1.txt", size: 4 }, plaintext: Buffer.from("b61"), fileKey: key,
+  });
+  assert.equal((await store.put("alice", resumedUpdate)).kind, "stored");
+  const resumedHistory = store.history("alice", "object-1").map((entry) => entry.versionId);
+  assert.equal(resumedHistory.length, 32);
+  assert.ok(resumedHistory.includes("version-1-1"), "the oldest checkpoint remains recoverable");
+  assert.ok(!resumedHistory.includes("version-1-2"));
+  assert.ok(!resumedHistory.includes("version-1-3"));
+  assert.equal(resumedHistory.at(-1), "version-1-61");
 });
 
 test("issue 67 resume 2FA: password alone is refused, a wrong TOTP is refused, the correct TOTP resumes", async (t) => {
