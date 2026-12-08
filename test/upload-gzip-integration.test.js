@@ -54,6 +54,7 @@ test("authenticated gzip uploads enforce the expanded upload size limit", { time
   const rejected = await uploadPayload(harness.port, session, gzipUploadPayload("over-limit.txt", overLimit));
   assert.equal(rejected.status, 413, rejected.body);
   assert.equal(fs.existsSync(path.join(folder, "over-limit.txt")), false);
+  assert.deepEqual(fs.readdirSync(path.join(harness.dir, "temp", ".incoming")), [], "rejected gzip uploads leave no staging files");
 });
 
 test("legacy gzip repair processes normal files and preserves an over-limit source", { timeout: 90_000 }, async (t) => {
