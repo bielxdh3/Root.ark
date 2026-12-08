@@ -40,6 +40,7 @@ test("authenticated gzip uploads enforce the expanded upload size limit", { time
   const normal = await uploadPayload(harness.port, session, gzipUploadPayload("ordinary.txt", ordinary));
   assert.equal(normal.status, 200, normal.body);
   assert.deepEqual(fs.readFileSync(path.join(folder, "ordinary.txt")), ordinary);
+  assert.equal(fs.existsSync(path.join(folder, "ordinary.txt.decompressed")), false);
 
   const overLimit = ordinaryBase64Export(MAX_UPLOAD_BYTES + 1);
   const atLimit = overLimit.subarray(0, MAX_UPLOAD_BYTES);
