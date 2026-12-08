@@ -1,0 +1,137 @@
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const http = require("node:http");
+const net = require("node:net");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn, spawnSync } = require("node:child_process");
+const test = require("node:test");
+
+const ROOT = path.resolve(__dirname, "..");
+const SERVER = path.join(ROOT, "server.js");
+const MIGRATIONS = path.join(ROOT, "db", "migrations");
+const SEARCH_INDEX = path.join(ROOT, "repositories", "fileSearchIndexRepository");
+
+function getUnusedPort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const port = server.address().port;
+      server.close((error) => error ? reject(error) : resolve(port));
+    });
+  });
+}
+
+function request(port, requestPath, { method = "GET", headers = {}, body = "" } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path: requestPath, method, headers }, (res) => {
+      let responseBody = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => { responseBody += chunk; });
+      res.on("end", () => resolve({ status: res.statusCode, body: responseBody, headers: res.headers }));
+    });
+    req.setTimeout(30_000, () => req.destroy(new Error("request timed out")));
+    req.once("error", reject);
+    req.end(body);
+  });
+}
+
+async function waitForServer(port, child) {
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error("disposable search server exited before listening");
+    try {
+      if ((await request(port, "/login.html")).status === 200) return;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error("disposable search server did not listen");
+}
+
+function stop(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  child.kill();
+  return new Promise((resolve) => child.once("exit", resolve));
+}
+
+test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous requests", { timeout: 90_000 }, async (t) => {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-issue-63-search-http-"));
+  const dataDir = path.join(sandbox, "data");
+  const uploadsDir = path.join(sandbox, "uploads");
+  const fileName = "ordinary-search-report.txt";
+  const databasePath = path.join(dataDir, "rootark.sqlite");
+  const adminPassword = crypto.randomBytes(24).toString("base64url");
+  const userPassword = crypto.randomBytes(24).toString("base64url");
+  let child;
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  fs.cpSync(path.join(ROOT, "public"), path.join(sandbox, "public"), { recursive: true });
+  fs.writeFileSync(path.join(uploadsDir, fileName), "disposable ordinary search fixture\n");
+
+  const inheritedEnv = Object.fromEntries(
+    ["PATH", "PATHEXT", "SystemRoot", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE"]
+      .flatMap((key) => process.env[key] === undefined ? [] : [[key, process.env[key]]])
+  );
+  const baseEnv = {
+    ...inheritedEnv,
+    NODE_ENV: "development",
+    DB_ENABLED: "true",
+    DATABASE_URL: databasePath,
+    DB_READ_FALLBACK_JSON: "false",
+    DB_WRITE_LEGACY_JSON: "false",
+    DB_AUTO_BACKUP_ON_START: "false",
+    CLOUD_STORAGE_PROVIDER: "local",
+    ROOTARK_DEV_BOOTSTRAP_DEFAULTS: "true",
+    ROOTARK_DEV_BOOTSTRAP_ADMIN_PASSWORD: adminPassword,
+    ROOTARK_DEV_BOOTSTRAP_USER_PASSWORD: userPassword,
+    TOTP_POLICY: "optional",
+    JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
+    TRUSTED_PROXIES: "",
+  };
+
+  t.after(async () => {
+    if (child) await stop(child);
+    fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  const seed = [
+    `process.chdir(${JSON.stringify(sandbox)});`,
+    "process.env.DB_ENABLED = 'true';",
+    `process.env.DATABASE_URL = ${JSON.stringify(databasePath)};`,
+    `require(${JSON.stringify(MIGRATIONS)}).runMigrations({ backup: false });`,
+    `require(${JSON.stringify(SEARCH_INDEX)}).upsert('root', ${JSON.stringify(fileName)});`,
+  ].join("\n");
+  const seeded = spawnSync(process.execPath, ["-e", seed], { encoding: "utf8", env: baseEnv, windowsHide: true });
+  assert.equal(seeded.status, 0, "disposable SQLite FTS fixture must initialize");
+
+  const port = await getUnusedPort();
+  child = spawn(process.execPath, [SERVER], {
+    cwd: sandbox,
+    env: { ...baseEnv, PORT: String(port) },
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  await waitForServer(port, child);
+
+  const anonymous = await request(port, "/files/search?folderId=root&q=ordinary");
+  assert.equal(anonymous.status, 401, anonymous.body);
+
+  const loginBody = JSON.stringify({ username: "admin", password: adminPassword });
+  const login = await request(port, "/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(loginBody)) },
+    body: loginBody,
+  });
+  assert.equal(login.status, 200, login.body);
+  const cookie = login.headers["set-cookie"].map((value) => value.split(";", 1)[0]).join("; ");
+
+  const matching = await request(port, "/files/search?folderId=root&q=ordinary", { headers: { cookie } });
+  assert.equal(matching.status, 200, matching.body);
+  assert.deepEqual(JSON.parse(matching.body).map((file) => file.name), [fileName]);
+
+  const unmatched = await request(port, "/files/search?folderId=root&q=absentphrase", { headers: { cookie } });
+  assert.equal(unmatched.status, 200, unmatched.body);
+  assert.deepEqual(JSON.parse(unmatched.body), []);
+});
