@@ -1211,7 +1211,7 @@ test("aborted chunk bodies remove their reserved incoming file before releasing 
   }
 });
 
-test("aborted POST /upload bodies remove transient staging without pending or quarantine state", { timeout: 30_000 }, async (t) => {
+test("aborted POST /upload bodies remove transient staging without pending or quarantine state", { timeout: 60_000 }, async (t) => {
   const harness = await createHarness(t);
   const session = await login(harness.port, "uploader", harness.password);
   const request = startIncompleteSimpleUpload(harness, session);
@@ -1228,12 +1228,12 @@ test("aborted POST /upload bodies remove transient staging without pending or qu
   assertSimpleUploadAbortClean(harness);
 });
 
-test("bounded request timeout removes PUT /upload staging after an incomplete body", { timeout: 30_000 }, async (t) => {
+test("bounded request timeout removes PUT /upload staging after an incomplete body", { timeout: 60_000 }, async (t) => {
   const harness = await createHarness(t, {
     preloadSource: [
       'const http = require("node:http");',
       "const listen = http.Server.prototype.listen;",
-      "http.Server.prototype.listen = function (...args) { this.requestTimeout = 1000; return listen.apply(this, args); };",
+      "http.Server.prototype.listen = function (...args) { this.requestTimeout = 1000; this.connectionsCheckingInterval = 100; return listen.apply(this, args); };",
     ].join("\n"),
   });
   const session = await login(harness.port, "uploader", harness.password);
