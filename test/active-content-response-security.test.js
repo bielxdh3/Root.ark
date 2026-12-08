@@ -132,9 +132,12 @@ test("active uploaded content cannot execute as an application-origin document",
     assert.match(safeResponse.headers["content-disposition"], /^inline;/, "safe text keeps inline behavior");
   });
 
-  await t.test("authenticated PNG and JSON previews retain expected headers while SVG is refused", async () => {
+  await t.test("authenticated SVG image preview is refused", async () => {
     const active = await request(port, "/preview/file/public/untrusted.svg?folderId=root", { headers: { cookie } });
     assert.equal(active.status, 415, "SVG cannot load executable markup as a same-origin image preview");
+  });
+
+  await t.test("authenticated PNG preview retains its image type and safe response headers", async () => {
     const safe = await request(port, "/preview/file/public/safe.png?folderId=root", { headers: { cookie } });
     assert.equal(safe.status, 200);
     assert.match(safe.headers["content-type"], /^image\/png(?:;|$)/);
@@ -143,11 +146,15 @@ test("active uploaded content cannot execute as an application-origin document",
     assert.match(safe.headers["content-security-policy"], /frame-ancestors 'self'/);
     assert.equal(safe.headers["x-frame-options"], "SAMEORIGIN");
     assert.equal(safe.headers["referrer-policy"], "same-origin");
+  });
 
+  await t.test("authenticated JSON preview retains its JSON type, preview body, and safe response headers", async () => {
     const json = await request(port, "/preview/text/public/safe.json?folderId=root", { headers: { cookie } });
     assert.equal(json.status, 200, json.body);
     assert.match(json.headers["content-type"], /^application\/json(?:;|$)/);
-    assert.deepEqual(JSON.parse(json.body), { preview: "ordinary JSON" });
+    const preview = JSON.parse(json.body);
+    assert.deepEqual(preview, { content: '{"preview":"ordinary JSON"}', format: "text", language: "json" });
+    assert.deepEqual(JSON.parse(preview.content), { preview: "ordinary JSON" });
     assert.equal(json.headers["x-content-type-options"], "nosniff");
     assert.match(json.headers["content-security-policy"], /frame-ancestors 'self'/);
     assert.equal(json.headers["x-frame-options"], "SAMEORIGIN");
