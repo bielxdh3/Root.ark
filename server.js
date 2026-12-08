@@ -30,7 +30,7 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const { pbkdf2Async } = require("./services/pbkdf2Async");
-const zlib = require("zlib");
+const { gunzipUpload } = require("./src/upload-gzip");
 const net = require("net");
 const { pipeline } = require("stream/promises");
 const { previewText } = require("./services/documentPreviewService");
@@ -72,6 +72,7 @@ const { createRestoreRequestGate } = require("./services/restoreRequestGate");
 const trashRepository = require("./repositories/trashRepository");
 const fileSearchIndexRepository = require("./repositories/fileSearchIndexRepository");
 const trashService = require("./services/trashService");
+const { isTrashOwner } = require("./services/trashOwnerBinding");
 const { createCloudStorage } = require("./services/cloudStorage");
 const { createFileLifecycleLock } = require("./services/fileLifecycleLock");
 const { cleanupOrphanPrivateShareSnapshots, cleanupReadHandle, openReadHandle,
@@ -5345,10 +5346,10 @@ async function decompressUploadedFileIfNeeded(req) {
   const outputPath = `${compressedPath}.decompressed`;
 
   try {
-    await pipeline(
+    await gunzipUpload(
       fs.createReadStream(compressedPath),
-      zlib.createGunzip(),
-      fs.createWriteStream(outputPath)
+      fs.createWriteStream(outputPath),
+      SINGLE_UPLOAD_MAX_BYTES
     );
     fs.rmSync(compressedPath, { force: true });
     fs.renameSync(outputPath, compressedPath);
@@ -5356,6 +5357,7 @@ async function decompressUploadedFileIfNeeded(req) {
     return true;
   } catch (error) {
     fs.rmSync(outputPath, { force: true });
+    if (error.code === "UPLOAD_EXPANDED_SIZE_LIMIT") throw error;
     throw new Error("Nao foi possivel descompactar o upload");
   }
 }
@@ -5380,17 +5382,17 @@ async function repairCompressedTempUploads(directory = path.resolve("./temp")) {
 
     const outputPath = `${fullPath}.repair`;
     try {
-      await pipeline(
+      await gunzipUpload(
         fs.createReadStream(fullPath),
-        zlib.createGunzip(),
-        fs.createWriteStream(outputPath)
+        fs.createWriteStream(outputPath),
+        SINGLE_UPLOAD_MAX_BYTES
       );
       fs.rmSync(fullPath, { force: true });
       fs.renameSync(outputPath, fullPath);
       console.log(`[upload-repair] Arquivo temporario descompactado: ${fullPath}`);
     } catch (error) {
       fs.rmSync(outputPath, { force: true });
-      fs.rmSync(fullPath, { force: true });
+      if (error.code !== "UPLOAD_EXPANDED_SIZE_LIMIT") fs.rmSync(fullPath, { force: true });
       console.error(`[upload-repair] Falha ao recuperar ${fullPath}:`, error.message);
     }
   }
@@ -6147,7 +6149,7 @@ function serializeTrashItemForUser(item) {
 
 function canRestoreTrashItem(req, item) {
   if (canManageTrash(req)) return true;
-  if (item.deletedBy !== req.user?.username) return false;
+  if (!isTrashOwner(req.user, item)) return false;
   if (item.itemType === "folder") return true;
   const folder = getFolderById(item.originalFolderId);
   return item.itemType === "file" && folder && hasFolderAccess(req, folder);
@@ -8130,6 +8132,7 @@ app.delete("/folders/:id", authenticate, (req, res) => {
       const trashItem = trashService.moveFolderToTrash({
         folder: { ...currentFolder, ...paths },
         deletedBy: req.user.username,
+        deleterSessionVersion: req.user.sessionVersion,
         loaders: getTrashLoaders(),
       });
       auditLog("trash.folder.moved", getAuditActor(req), { type: "trash", id: trashItem.id }, "moved", "success", {
@@ -10615,7 +10618,8 @@ const finalizeSimpleUpload = async (req, res) => {
     uploadWasCompressed = await decompressUploadedFileIfNeeded(req);
   } catch (error) {
     fs.rmSync(incomingPath, { force: true });
-    return res.status(400).json({ error: error.message || "Upload compactado invalido" });
+    const status = error.code === "UPLOAD_EXPANDED_SIZE_LIMIT" ? 413 : 400;
+    return res.status(status).json({ error: error.message || "Upload compactado invalido" });
   }
 
   const folderId = req.uploadFolder?.id || ROOT_FOLDER_ID;
@@ -13699,6 +13703,7 @@ app.post("/delete/:name", deleteRateLimit, authenticate, async (req, res) => {
       fileName: name,
       expectedCanonicalName: name,
       deletedBy: req.user.username,
+      deleterSessionVersion: req.user.sessionVersion,
       loaders: getTrashLoaders(),
     });
     const fileSize = trashItem.sizeBytes;
