@@ -10,6 +10,54 @@ const {
 } = require("./support/upload-security-harness");
 const { fixtureRequest } = require("./support/upload-fixture-lifecycle");
 
+function startIncompleteSimpleUpload(harness, session, method = "POST") {
+  const payload = multipartParts([
+    { filename: "interrupted-simple.txt", bytes: Buffer.alloc(512 * 1024, 0x61) },
+  ], { close: false });
+  let finish;
+  const outcome = new Promise((resolve) => { finish = resolve; });
+  const req = http.request({
+    host: "127.0.0.1",
+    port: harness.port,
+    path: `/upload?folderId=${FOLDER_ID}`,
+    method,
+    headers: {
+      cookie: session.cookie,
+      origin: `http://127.0.0.1:${harness.port}`,
+      "x-csrf-token": session.csrf,
+      "content-type": payload.contentType,
+      "content-length": payload.body.length + 128,
+    },
+  }, (res) => {
+    res.resume();
+    res.once("end", () => finish({ status: res.statusCode }));
+    res.once("aborted", () => finish({ error: "response aborted" }));
+    res.once("error", (error) => finish({ error: error.code || error.name }));
+  });
+  req.once("error", (error) => finish({ error: error.code || error.name }));
+  req.write(payload.body);
+  return { req, outcome, incomingDir: path.join(harness.dir, "temp", ".incoming") };
+}
+
+async function waitForSimpleUploadStaging(incomingDir, expectedPresent, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  let files = filesUnder(incomingDir);
+  while ((files.length > 0) !== expectedPresent && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    files = filesUnder(incomingDir);
+  }
+  return files;
+}
+
+function assertSimpleUploadAbortClean(harness) {
+  assert.deepEqual(filesUnder(path.join(harness.dir, "temp", ".incoming")), []);
+  assert.deepEqual(filesUnder(path.join(harness.dir, "temp", FOLDER_ID)), []);
+  assert.deepEqual(pending(harness.dir), {});
+  assert.deepEqual(quarantine(harness.dir).items, []);
+  assert.deepEqual(filesUnder(harness.quarantineDir), []);
+  assert.deepEqual(filesUnder(path.join(harness.dir, "uploads")), []);
+}
+
 test("folder mutations revalidate session and upload permission after waiting for the lifecycle lock", { timeout: 45_000 }, async (t) => {
   let markerPath;
   const harness = await createHarness(t, {
@@ -1161,6 +1209,45 @@ test("aborted chunk bodies remove their reserved incoming file before releasing 
   } finally {
     database.close();
   }
+});
+
+test("aborted POST /upload bodies remove transient staging without pending or quarantine state", { timeout: 30_000 }, async (t) => {
+  const harness = await createHarness(t);
+  const session = await login(harness.port, "uploader", harness.password);
+  const request = startIncompleteSimpleUpload(harness, session);
+  const staged = await waitForSimpleUploadStaging(request.incomingDir, true);
+  assert.ok(staged.length > 0, "Multer began writing the simple-upload staging file");
+
+  request.req.destroy();
+  const outcome = await Promise.race([
+    request.outcome,
+    new Promise((resolve) => setTimeout(() => resolve(null), 5000)),
+  ]);
+  assert.ok(outcome, "the aborted client request settles");
+  assert.deepEqual(await waitForSimpleUploadStaging(request.incomingDir, false, 5000), []);
+  assertSimpleUploadAbortClean(harness);
+});
+
+test("bounded request timeout removes PUT /upload staging after an incomplete body", { timeout: 30_000 }, async (t) => {
+  const harness = await createHarness(t, {
+    preloadSource: [
+      'const http = require("node:http");',
+      "const listen = http.Server.prototype.listen;",
+      "http.Server.prototype.listen = function (...args) { this.requestTimeout = 1000; return listen.apply(this, args); };",
+    ].join("\n"),
+  });
+  const session = await login(harness.port, "uploader", harness.password);
+  const request = startIncompleteSimpleUpload(harness, session, "PUT");
+  const staged = await waitForSimpleUploadStaging(request.incomingDir, true);
+  assert.ok(staged.length > 0, "Multer began writing before the body timeout");
+
+  const outcome = await Promise.race([
+    request.outcome,
+    new Promise((resolve) => setTimeout(() => resolve(null), 5000)),
+  ]);
+  assert.ok(outcome && (outcome.status === 408 || outcome.error), JSON.stringify(outcome));
+  assert.deepEqual(await waitForSimpleUploadStaging(request.incomingDir, false, 5000), []);
+  assertSimpleUploadAbortClean(harness);
 });
 
 test("bounded request timeout aborts a stalled chunk body and releases it only after cleanup", { timeout: 30_000 }, async (t) => {
