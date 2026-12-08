@@ -29,6 +29,7 @@ This crosswalk maps the issue's seven named threats to the threat-model content 
 
 - **Owner policy:** approve the principal model and forwarding semantics, finite lifetime/use limits where required, allowed protected metadata, and metadata/audit retention. No new permission or key design is proposed here.
 - **Independent custody:** separately prove owner/recipient trust material and device history are independently controlled, and record physical acceptance against the exact candidate SHA. This gates protected production use; it does not resolve the owner policy choices above.
+- **Production proxy operator:** after a normal restart, provide evidence tied to the exact candidate SHA for deployed trusted-proxy allowlist behavior and authenticated positive/negative requests; confirm access logs and analytics do not retain capability secrets. Record only redacted configuration and outcomes, without bearer values or private identifiers.
 - **Engineering evidence:** add or identify a focused test for rate-limit behavior before describing brute-force throttling as regression-tested. This review found entropy and route-limiter source evidence only.
 
 ## Recipient-scope defensive acceptance checkpoint (2026-12-07)
