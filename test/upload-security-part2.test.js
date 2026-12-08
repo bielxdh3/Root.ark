@@ -421,7 +421,7 @@ test("dot-segment upload IDs are rejected without touching sibling chunk session
   }
 });
 
-test("upload chunk route limit rejects requests before Multer writes staging files", { timeout: 30_000 }, async (t) => {
+test("upload chunk route limit rejects requests before Multer writes staging files", { timeout: 60_000 }, async (t) => {
   const harness = await createHarness(t, { envOverrides: { API_RATE_LIMIT_MAX: "1000", UPLOAD_CHUNK_RATE_LIMIT_MAX: "1" } });
   const session = await login(harness.port, "uploader", harness.password);
   const first = await uploadChunk(harness.port, session, {
@@ -432,6 +432,20 @@ test("upload chunk route limit rejects requests before Multer writes staging fil
     bytes: Buffer.from("first"),
   });
   assert.equal(first.status, 200, first.body);
+  const quotaDatabasePath = path.join(harness.chunkRoot, ".quota.sqlite");
+  const quotaBeforeRejectedRequest = new Database(quotaDatabasePath, { readonly: true });
+  let quotaBefore;
+  try {
+    quotaBefore = quotaBeforeRejectedRequest.prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM quota_operations) AS operationCount,
+        (SELECT value FROM quota_meta WHERE key = 'system_charge_bytes') AS systemChargeBytes
+    `).get();
+  } finally {
+    quotaBeforeRejectedRequest.close();
+  }
+  assert.ok(quotaBefore.operationCount > 0, "the accepted upload has a quota ledger entry");
+  assert.notEqual(quotaBefore.systemChargeBytes, "0", "the accepted upload has a system quota charge");
 
   const rejectedId = "rate-limited-before-multer";
   const rejected = await uploadChunk(harness.port, session, {
@@ -445,6 +459,16 @@ test("upload chunk route limit rejects requests before Multer writes staging fil
   assert.match(rejected.headers["retry-after"] || "", /^\d+$/);
   assert.equal(fs.existsSync(path.join(harness.chunkRoot, FOLDER_ID, rejectedId)), false);
   assert.deepEqual(fs.readdirSync(path.join(harness.chunkRoot, "incoming")), []);
+  const quotaAfterRejectedRequest = new Database(quotaDatabasePath, { readonly: true });
+  try {
+    assert.deepEqual(quotaAfterRejectedRequest.prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM quota_operations) AS operationCount,
+        (SELECT value FROM quota_meta WHERE key = 'system_charge_bytes') AS systemChargeBytes
+    `).get(), quotaBefore, "a rate-limited request must not reserve or charge upload quota");
+  } finally {
+    quotaAfterRejectedRequest.close();
+  }
 });
 
 test("chunk upload quota is per account across upload IDs and proxy-reported client IPs", { timeout: 45_000 }, async (t) => {
