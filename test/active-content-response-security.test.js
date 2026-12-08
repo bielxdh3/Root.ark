@@ -49,6 +49,7 @@ async function startFixture(t, envOverrides = {}) {
     "untrusted.svg": '<svg xmlns="http://www.w3.org/2000/svg"><script>window.SECURITY_TEST = true</script></svg>',
     "untrusted.xml": "<?xml version=\"1.0\"?><root>safe data</root>",
     "safe.png": Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLytQAAAABJRU5ErkJggg==", "base64"),
+    "safe.json": JSON.stringify({ preview: "ordinary JSON" }),
     "safe.txt": "synthetic text preview",
   };
   for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, "uploads", name), body);
@@ -131,12 +132,26 @@ test("active uploaded content cannot execute as an application-origin document",
     assert.match(safeResponse.headers["content-disposition"], /^inline;/, "safe text keeps inline behavior");
   });
 
-  await t.test("authenticated preview refuses SVG but retains safe PNG inline", async () => {
+  await t.test("authenticated PNG and JSON previews retain expected headers while SVG is refused", async () => {
     const active = await request(port, "/preview/file/public/untrusted.svg?folderId=root", { headers: { cookie } });
     assert.equal(active.status, 415, "SVG cannot load executable markup as a same-origin image preview");
     const safe = await request(port, "/preview/file/public/safe.png?folderId=root", { headers: { cookie } });
     assert.equal(safe.status, 200);
+    assert.match(safe.headers["content-type"], /^image\/png(?:;|$)/);
     assert.match(safe.headers["content-disposition"], /^inline;/);
+    assert.equal(safe.headers["x-content-type-options"], "nosniff");
+    assert.match(safe.headers["content-security-policy"], /frame-ancestors 'self'/);
+    assert.equal(safe.headers["x-frame-options"], "SAMEORIGIN");
+    assert.equal(safe.headers["referrer-policy"], "same-origin");
+
+    const json = await request(port, "/preview/text/public/safe.json?folderId=root", { headers: { cookie } });
+    assert.equal(json.status, 200, json.body);
+    assert.match(json.headers["content-type"], /^application\/json(?:;|$)/);
+    assert.deepEqual(JSON.parse(json.body), { preview: "ordinary JSON" });
+    assert.equal(json.headers["x-content-type-options"], "nosniff");
+    assert.match(json.headers["content-security-policy"], /frame-ancestors 'self'/);
+    assert.equal(json.headers["x-frame-options"], "SAMEORIGIN");
+    assert.equal(json.headers["referrer-policy"], "same-origin");
   });
 
   await t.test("public-share file, SVG preview and range responses cannot be active documents", async () => {
