@@ -504,7 +504,7 @@ function restoreFileMetadata(context, metadata, restoredName) {
   }
 }
 
-function moveFileToTrash({ folder, fileName, deletedBy, loaders, expectedCanonicalName = null }) {
+function moveFileToTrash({ folder, fileName, deletedBy, deleterSessionVersion, loaders, expectedCanonicalName = null }) {
   ensureTrashStorage();
   const cleanName = resolvePhysicalFileName(folder.uploadDir, fileName);
   if (expectedCanonicalName !== null && cleanName !== expectedCanonicalName) {
@@ -591,13 +591,13 @@ function moveFileToTrash({ folder, fileName, deletedBy, loaders, expectedCanonic
     deletedBy,
     deletedAt: new Date().toISOString(),
     sizeBytes: size,
-    metadata: { folderName: folder.name },
+    metadata: { folderName: folder.name, deleterSessionVersion },
     restoreMetadata: metadata,
     status: "trashed",
   });
 }
 
-function moveFolderToTrash({ folder, deletedBy, loaders }) {
+function moveFolderToTrash({ folder, deletedBy, deleterSessionVersion, loaders }) {
   ensureTrashStorage();
   if (!folder || folder.isRoot || folder.id === "root") throw new Error("A pasta padrao nao pode ir para lixeira");
   const id = crypto.randomUUID();
@@ -643,7 +643,7 @@ function moveFolderToTrash({ folder, deletedBy, loaders }) {
     deletedBy,
     deletedAt: new Date().toISOString(),
     sizeBytes: size,
-    metadata: { folderName: folder.name },
+    metadata: { folderName: folder.name, deleterSessionVersion },
     restoreMetadata: folderMetadata,
     status: "trashed",
   });
