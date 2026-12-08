@@ -199,6 +199,124 @@ test("folder trash lifecycle preserves bytes, authorization, restore, and contai
   assert.deepEqual(checkout.map(state), checkoutBefore);
 });
 
+test("file restore conflict preserves destination and restores metadata under the alternate name", { timeout: 30_000 }, async (t) => {
+  const fileName = "restore-conflict.txt";
+  const originalBytes = Buffer.from("original trashed bytes\n");
+  const metadataKey = `root/${fileName}`;
+  const permissions = { public: false, owner: "owner", users: { ordinary: { read: true } } };
+  const expiration = { expiresAt: "2030-01-01T00:00:00.000Z" };
+  const versions = { currentVersion: 2, versions: [{ version: 1, storedAs: "restore-conflict-v1.txt" }] };
+  const encryption = { algorithm: "fixture-aes", keyId: "fixture-key" };
+  const harness = await createHarness(t, {
+    beforeStart(dir) {
+      write(path.join(dir, "uploads", fileName), originalBytes);
+      for (const [name, value] of Object.entries({
+        "file-permissions.json": { [metadataKey]: permissions },
+        "file-expirations.json": { [metadataKey]: expiration },
+        "file-versions.json": { [metadataKey]: versions },
+        "encrypted-files.json": { [metadataKey]: encryption },
+      })) write(path.join(dir, "data", name), JSON.stringify(value));
+    },
+  });
+  const { dir, port, password } = harness;
+  const owner = await login(port, "owner", password);
+  const livePath = path.join(dir, "uploads", fileName);
+  const moved = await request(port, `/delete/${fileName}?folderId=root`, { method: "POST", headers: sessionHeaders(port, owner) });
+  assert.equal(moved.status, 200, moved.body);
+  const trashItem = JSON.parse(moved.body).trashItem;
+
+  const conflictingBytes = Buffer.from("new live file must remain untouched\n");
+  write(livePath, conflictingBytes);
+  const restored = await request(port, `/trash/${trashItem.id}/restore`, { method: "POST", headers: sessionHeaders(port, owner) });
+  assert.equal(restored.status, 200, restored.body);
+
+  const persisted = readJson(path.join(dir, "data", "trash-items.json")).find((item) => item.id === trashItem.id);
+  const restoredName = persisted.metadata.restoredName;
+  assert.equal(restoredName, "restore-conflict (restored).txt");
+  assert.deepEqual(fs.readFileSync(livePath), conflictingBytes);
+  assert.deepEqual(fs.readFileSync(path.join(dir, "uploads", restoredName)), originalBytes);
+  for (const [name, original] of Object.entries({
+    "file-permissions.json": permissions,
+    "file-expirations.json": expiration,
+    "file-versions.json": versions,
+    "encrypted-files.json": encryption,
+  })) {
+    const entries = JSON.parse(fs.readFileSync(path.join(dir, "data", name), "utf8"));
+    assert.deepEqual(entries[`root/${restoredName}`], { ...original, fileName: restoredName, folderId: "root" }, name);
+  }
+});
+
+test("folder restore ID conflict preserves the active folder and remaps its metadata", { timeout: 30_000 }, async (t) => {
+  const folderId = "folder-restore-conflict";
+  const fileName = "nested.txt";
+  const metadataKey = `${folderId}/${fileName}`;
+  const originalBytes = Buffer.from("original folder bytes\n");
+  const permissions = { public: false, owner: "owner", users: { ordinary: { read: true } } };
+  const expiration = { expiresAt: "2030-01-01T00:00:00.000Z" };
+  const versions = { currentVersion: 2, versions: [{ version: 1, storedAs: "nested-v1.txt" }] };
+  const encryption = { algorithm: "fixture-aes", keyId: "fixture-key" };
+  const originalFolder = { id: folderId, name: "Original folder", createdBy: "owner", createdAt: "2026-01-01T00:00:00.000Z", allowedUsers: ["ordinary"], isRoot: false };
+  const harness = await createHarness(t, {
+    folders: [originalFolder],
+    beforeStart(dir) {
+      write(path.join(dir, "uploads", folderId, fileName), originalBytes);
+      for (const [name, value] of Object.entries({
+        "file-permissions.json": { [metadataKey]: permissions },
+        "file-expirations.json": { [metadataKey]: expiration },
+        "file-versions.json": { [metadataKey]: versions },
+        "encrypted-files.json": { [metadataKey]: encryption },
+      })) write(path.join(dir, "data", name), JSON.stringify(value));
+    },
+  });
+  const { dir, port, password } = harness;
+  const owner = await login(port, "owner", password);
+  const moved = await request(port, `/folders/${folderId}`, { method: "DELETE", headers: sessionHeaders(port, owner) });
+  assert.equal(moved.status, 200, moved.body);
+  const trashItem = JSON.parse(moved.body).trashItem;
+
+  const activeFolder = { id: folderId, name: "Current folder", createdBy: "manager", createdAt: "2026-12-01T00:00:00.000Z", allowedUsers: [], isRoot: false };
+  const foldersPath = path.join(dir, "data", "folders.json");
+  write(foldersPath, JSON.stringify([...readJson(foldersPath), activeFolder]));
+  const activeBytes = Buffer.from("active folder bytes must remain untouched\n");
+  write(path.join(dir, "uploads", folderId, "current.txt"), activeBytes);
+  const activePermissions = { public: false, owner: "manager", users: {} };
+  const activeExpirations = { expiresAt: "2031-01-01T00:00:00.000Z" };
+  const activeVersions = { currentVersion: 1, versions: [] };
+  const activeEncryption = { algorithm: "active-fixture", keyId: "active-key" };
+  for (const [name, key, value] of [
+    ["file-permissions.json", `${folderId}/current.txt`, activePermissions],
+    ["file-expirations.json", `${folderId}/current.txt`, activeExpirations],
+    ["file-versions.json", `${folderId}/current.txt`, activeVersions],
+    ["encrypted-files.json", `${folderId}/current.txt`, activeEncryption],
+  ]) {
+    const filePath = path.join(dir, "data", name);
+    const entries = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    entries[key] = value;
+    write(filePath, JSON.stringify(entries));
+  }
+
+  const restored = await request(port, `/trash/${trashItem.id}/restore`, { method: "POST", headers: sessionHeaders(port, owner) });
+  assert.equal(restored.status, 200, restored.body);
+  const persisted = readJson(path.join(dir, "data", "trash-items.json")).find((item) => item.id === trashItem.id);
+  const restoredFolderId = persisted.metadata.restoredFolderId;
+  assert.match(restoredFolderId, new RegExp(`^${folderId}-restored-\\d+$`));
+  const savedFolders = readJson(foldersPath);
+  assert.deepEqual(savedFolders.find((folder) => folder.id === folderId), activeFolder);
+  assert.equal(savedFolders.find((folder) => folder.id === restoredFolderId)?.name, "Original folder restored");
+  assert.deepEqual(fs.readFileSync(path.join(dir, "uploads", folderId, "current.txt")), activeBytes);
+  assert.deepEqual(fs.readFileSync(path.join(dir, "uploads", restoredFolderId, fileName)), originalBytes);
+  for (const [name, restoredValue, activeValue] of [
+    ["file-permissions.json", permissions, activePermissions],
+    ["file-expirations.json", expiration, activeExpirations],
+    ["file-versions.json", versions, activeVersions],
+    ["encrypted-files.json", encryption, activeEncryption],
+  ]) {
+    const entries = JSON.parse(fs.readFileSync(path.join(dir, "data", name), "utf8"));
+    assert.deepEqual(entries[`${restoredFolderId}/${fileName}`], { ...restoredValue, fileName, folderId: restoredFolderId }, name);
+    assert.deepEqual(entries[`${folderId}/current.txt`], activeValue, name);
+  }
+});
+
 test("empty trash enforces manageTrash and keeps failed or completed states consistent", { timeout: 30_000 }, async (t) => {
   const eligibleId = crypto.randomUUID();
   const failedId = crypto.randomUUID();
