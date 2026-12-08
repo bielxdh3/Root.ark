@@ -27,16 +27,24 @@ function failedTestDiagnostics(output, tapStdout) {
 }
 
 function command(name, executable, args, { blockedOnMissing = false, shell = false } = {}) {
+  console.log(`RUN: ${name}`);
   const options = { cwd: root, encoding: "utf8", windowsHide: true,
     shell, maxBuffer: 16 * 1024 * 1024 };
-  if (name === "final-head canonical npm test"
-    && typeof process === "object" && process.platform === "win32") {
-    // Mirror the independently passing full Windows canonical runner: hosted
-    // TEMP may be a junction rejected by strict private-fixture path guards.
-    const { canonicalWindowsTestEnvironment } = require("./run-windows-canonical-tests");
-    options.env = canonicalWindowsTestEnvironment();
+  let tempRoot = null;
+  let result;
+  try {
+    if (name === "final-head canonical npm test"
+      && typeof process === "object" && process.platform === "win32") {
+      // Match the independently passing Windows canonical runner's ACL probe
+      // and protected fallback, not only its physical-path normalization.
+      const { canonicalWindowsTestEnvironment, resolveWindowsTempRoot } = require("./run-windows-canonical-tests");
+      tempRoot = resolveWindowsTempRoot(process.env, process.platform);
+      options.env = canonicalWindowsTestEnvironment(process.env, process.platform, tempRoot.tempDir);
+    }
+    result = spawnSync(executable, args, options);
+  } finally {
+    tempRoot?.cleanup();
   }
-  const result = spawnSync(executable, args, options);
   const output = `${result.stdout || ""}\n${result.stderr || ""}\n${result.error?.message || ""}`.trim();
   if (result.status === 0) {
     record(name, "PASS", "exit 0");

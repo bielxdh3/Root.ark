@@ -560,4 +560,5 @@ function run() {
 if (require.main === module) run();
 
 module.exports = { createTapProgressRecorder, createCanonicalTapLineAcceptor,
-  createChildProcessProgress, canonicalWindowsTestEnvironment, canonicalTestArgs };
+  createChildProcessProgress, canonicalWindowsTestEnvironment, resolveWindowsTempRoot,
+  canonicalTestArgs };
