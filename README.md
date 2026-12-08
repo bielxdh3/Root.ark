@@ -72,10 +72,14 @@ The repository currently contains working foundations for:
 - [x] backup and restore tooling;
 - [x] WebDAV integration;
 - [x] cloud-storage adapter boundaries;
-- [x] local synchronization client;
+- [x] local synchronization client, with per-device selective sync and on-demand file foundations;
+- [x] ordinary filename search with SQLite FTS5 and bounded client-side protected search;
+- [x] scoped local-file share links with expiry, limits and revocation;
+- [x] native Android client prototype with HTTPS login, 2FA, metadata browsing and trust-gated protected text preview;
+- [x] sync burst detection, pause/resume and signed historical recovery foundations;
 - [x] unauthenticated health/readiness endpoints with fail-closed deployment checks;
 - [x] bounded provider retry/cancellation, idempotency, ciphertext-only attestation, and secret-safe observability helpers;
-- [x] automated syntax, test, dependency, and artifact validation.
+- [x] automated syntax, test, dependency, and artifact validation;
 - [x] an **opt-in, default-off** Zero-Knowledge v1 (ZK-1) protected-content implementation, with client-held keys and independent trust/fencing requirements.
 
 ### Zero-Knowledge v1 (opt-in, default-off)
@@ -250,6 +254,9 @@ See [SECURITY.md](SECURITY.md) for responsible vulnerability reporting.
 - [Plan tree](docs/plan-tree.md)
 - [Backup and restore](BACKUP.md)
 - [Synchronization](SYNC.md)
+- [Android client](android/README.md)
+- [Protected search architecture](docs/architecture/protected-search-architecture-proposal.md)
+- [Sync recovery protection](docs/architecture/sync-recovery-protection-contract.md)
 - [Contributing](CONTRIBUTING.md)
 - [Support](SUPPORT.md)
 - [Governance](GOVERNANCE.md)
@@ -263,9 +270,16 @@ See [SECURITY.md](SECURITY.md) for responsible vulnerability reporting.
 
 - [x] Integrate the approved opt-in client-side Zero-Knowledge v1 architecture (Issue #65; PRs #231–#236)
 - [x] Separate protected cryptographic, storage, and sharing trust boundaries in ZK-1 v1
+- [x] Integrate selective sync and Files On-Demand foundations (Issue #66)
+- [x] Integrate the native Android client prototype (Issue #64)
+- [x] Implement ordinary scoped share links and bounded protected-sharing workflows (Issue #68)
 - [ ] Independently certify production key custody, deployment configuration, external durability and authorized ZK-1 cutover
 - [ ] Harden deployment defaults and document a reviewed production profile ([single-instance profile](docs/security/single-instance-execution-profile.md) documented; real deployment acceptance pending)
-- [ ] Expand restore testing and disaster-recovery evidence
+- [ ] Complete ransomware protection, protected retention and disaster recovery (Issue #67)
+- [ ] Complete advanced protected search and its encrypted-index lifecycle (Issue #63)
+- [ ] Complete protected recipient sharing and production acceptance (Issue #68)
+- [ ] Qualify native Windows Files On-Demand hydration and Android device security for release
+- [ ] Evaluate secure peer-to-peer transfers (Issue #242; research only)
 - [ ] Strengthen suspicious-file isolation and scanning integrations
 - [ ] Review every external adapter independently
 - [ ] Define any BielOS integration as a separate approved architecture
