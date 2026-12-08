@@ -227,10 +227,10 @@ test("executable Node owner CLI interchanges real browser PoP + signed receipt u
     "--prior-receipt-sha256", f.pins.priorCommitmentSha256];
   const child = spawn(process.execPath, args, {
     cwd: root, env: { ...process.env }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-  // Attach exit tracking BEFORE the last output appears. On fast Node22
-  // runtimes the process may exit before we observe browser-delivery.json.
-  const exit = new Promise((resolve) => {
-    child.once("exit", (code, signal) => resolve({ code, signal }));
+  // Wait for stdio to close before asserting captured output. `exit` can fire
+  // while stdout or stderr still has buffered data to deliver.
+  const closed = new Promise((resolve) => {
+    child.once("close", (code, signal) => resolve({ code, signal }));
     child.once("error", (error) => resolve({ code: -1, error }));
   });
   t.after(() => { if (!child.killed) child.kill(); });
@@ -254,7 +254,7 @@ test("executable Node owner CLI interchanges real browser PoP + signed receipt u
   const delivery = await until("browser-delivery.json");
   assert.equal(delivery.signedDeviceGrant.device_id, f.request.device_id);
   assert.equal(delivery.schema, "rootark-zk1-v2-owner-browser-delivery/v1");
-  assert.equal((await exit).code, 0, stderr);
+  assert.equal((await closed).code, 0, stderr);
   assert.match(stdout, /"completed":true/);
   assert.equal(stderr, "");
 });
