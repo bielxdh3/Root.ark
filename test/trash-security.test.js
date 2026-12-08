@@ -221,7 +221,7 @@ test("file trash lifecycle keeps authorization and paths inside a disposable run
   items.push({ id: tamperedId, itemType: "file", originalFolderId: FOLDER_ID, originalFileName: "tampered.txt", storedFileName: "tampered.txt", deletedBy: "deleter", deletedAt: new Date().toISOString(), sizeBytes: sentinelBytes.length, trashPath: "../sentinel.txt", metadata: {}, restoreMetadata: {}, status: "trashed" });
   fs.writeFileSync(sandboxJson, JSON.stringify(items, null, 2));
   const sentinelBefore = state(sentinel);
-  const tamperedRestore = await request(port, `/trash/${tamperedId}/restore`, { method: "POST", headers: headers(port, deleter) });
+  const tamperedRestore = await request(port, `/trash/${tamperedId}/restore`, { method: "POST", headers: headers(port, manager) });
   assert.equal(tamperedRestore.status, 500);
   assert.equal(JSON.parse(tamperedRestore.body).error, "Erro ao restaurar item");
   assert.deepEqual(state(sentinel), sentinelBefore);

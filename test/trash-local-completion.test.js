@@ -188,7 +188,7 @@ test("folder trash lifecycle preserves bytes, authorization, restore, and contai
   fs.writeFileSync(trashJson, JSON.stringify(entries, null, 2));
   const sentinelBefore = state(sentinel);
   const foldersBefore = state(path.join(dir, "data", "folders.json"));
-  const tamperedRestore = await request(port, `/trash/${tamperedId}/restore`, { method: "POST", headers: sessionHeaders(port, owner) });
+  const tamperedRestore = await request(port, `/trash/${tamperedId}/restore`, { method: "POST", headers: sessionHeaders(port, manager) });
   assert.equal(tamperedRestore.status, 500);
   assert.deepEqual(state(sentinel), sentinelBefore);
   assert.deepEqual(state(path.join(dir, "data", "folders.json")), foldersBefore);

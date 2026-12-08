@@ -13,6 +13,7 @@ process.env.DB_ENABLED = "false";
 
 const trashRepository = require("../repositories/trashRepository");
 const trashService = require("../services/trashService");
+const { isTrashOwner } = require("../services/trashOwnerBinding");
 const registerTrashRoutes = require("../src/routes/trash");
 
 const routes = {};
@@ -47,7 +48,7 @@ registerTrashRoutes(app, {
     return true;
   },
   canRestoreTrashItem(req, trashItem) {
-    return Boolean(req.user?.permissions?.manageTrash) || trashItem.deletedBy === req.user?.username;
+    return Boolean(req.user?.permissions?.manageTrash) || isTrashOwner(req.user, trashItem);
   },
   deleteCloudTrashItem: async () => true,
   deleteCloudTrashItemLater() {},
@@ -93,7 +94,7 @@ function item(id, { deletedBy = "tester" } = {}) {
     trashPath,
     deletedBy,
     deletedAt: new Date().toISOString(),
-    metadata: {},
+    metadata: { deleterSessionVersion: 1 },
     restoreMetadata: { versions: { versions: [] } },
     status: "trashed",
   };
