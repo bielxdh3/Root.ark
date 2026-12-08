@@ -1108,6 +1108,46 @@ test("issue 67 store: a paused device is blocked at the store boundary and histo
   assert.equal(store.history("alice", "object-1").length, historyBefore);
 });
 
+test("issue 67 store: durable device-key capacity returns a pause decision without evicting live counters", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-device-capacity-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const storagePath = path.join(dir, "objects.json");
+  const burstGuard = createSyncBurstGuard({ maxDestructive: 1, maxPerObject: 1, windowMs: 600000, maxKeys: 1, env: {} });
+  const store = await new SyncObjectStore(storagePath, { burstGuard }).open();
+  const record = (deviceId, objectId, at) => store.transact((next) =>
+    store.recordDurableBurst(store.user(next, "alice"), deviceId, objectId, at));
+
+  assert.equal((await record("device-a", "object-a", 1000)).exceeded, false);
+  const full = await record("device-b", "object-b", 1001);
+  assert.equal(full.exceeded, true);
+  assert.equal(full.objectExceeded, false);
+
+  const restarted = await new SyncObjectStore(storagePath, { burstGuard }).open();
+  const buckets = restarted.state.users.alice.burstCounters;
+  assert.deepEqual(Object.keys(buckets), ["d:device-a"]);
+  assert.deepEqual(buckets["d:device-a"].objects, { "o:object-a": [1000] });
+});
+
+test("issue 67 store: durable object-key capacity returns a pause decision without evicting live history", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-object-capacity-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const storagePath = path.join(dir, "objects.json");
+  const burstGuard = createSyncBurstGuard({ maxDestructive: 2, maxPerObject: 1, windowMs: 600000, maxKeys: 1, env: {} });
+  const store = await new SyncObjectStore(storagePath, { burstGuard }).open();
+  const record = (objectId, at) => store.transact((next) =>
+    store.recordDurableBurst(store.user(next, "alice"), "device-a", objectId, at));
+
+  assert.equal((await record("object-a", 1000)).exceeded, false);
+  const full = await record("object-b", 1001);
+  assert.equal(full.exceeded, true);
+  assert.equal(full.objectExceeded, true);
+
+  const restarted = await new SyncObjectStore(storagePath, { burstGuard }).open();
+  const bucket = restarted.state.users.alice.burstCounters["d:device-a"];
+  assert.deepEqual(bucket.events, [1000, 1001]);
+  assert.deepEqual(bucket.objects, { "o:object-a": [1000] });
+});
+
 async function raceTwoDeviceResumes(t, codeForAccount) {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-concurrent-resume-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
