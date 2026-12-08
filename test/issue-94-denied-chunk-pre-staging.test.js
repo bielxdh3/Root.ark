@@ -1,5 +1,6 @@
 const {
   assert,
+  Database,
   test,
   fs,
   path,
@@ -12,12 +13,19 @@ const {
   filesUnder,
 } = require("./support/upload-security-harness");
 
-function assertNoChunkStaging(harness, uploadId) {
+function assertNoChunkArtifacts(harness, uploadId) {
   assert.equal(fs.existsSync(path.join(harness.chunkRoot, FOLDER_ID, uploadId)), false);
   assert.deepEqual(filesUnder(path.join(harness.chunkRoot, "incoming")), []);
+  const database = new Database(path.join(harness.chunkRoot, ".quota.sqlite"), { readonly: true });
+  try {
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM quota_operations").get().count, 0);
+    assert.equal(database.prepare("SELECT value FROM quota_meta WHERE key = 'system_charge_bytes'").get().value, "0");
+  } finally {
+    database.close();
+  }
 }
 
-test("unauthenticated, permission-denied, and folder-denied chunk requests create no staging artifacts", { timeout: 60_000 }, async (t) => {
+test("unauthenticated, permission-denied, and folder-denied chunk requests create no staging or quota artifacts", { timeout: 60_000 }, async (t) => {
   const harness = await createHarness(t);
 
   const unauthenticatedId = "issue-94-unauthenticated";
@@ -38,7 +46,7 @@ test("unauthenticated, permission-denied, and folder-denied chunk requests creat
     body: payload.body,
   });
   assert.equal(unauthenticated.status, 401, unauthenticated.body);
-  assertNoChunkStaging(harness, unauthenticatedId);
+  assertNoChunkArtifacts(harness, unauthenticatedId);
 
   const viewerSession = await login(harness.port, "viewer", harness.password);
   const permissionDeniedId = "issue-94-permission-denied";
@@ -51,7 +59,7 @@ test("unauthenticated, permission-denied, and folder-denied chunk requests creat
   });
   assert.equal(permissionDenied.status, 403, permissionDenied.body);
   assert.deepEqual(JSON.parse(permissionDenied.body), { error: "Permissao negada: upload" });
-  assertNoChunkStaging(harness, permissionDeniedId);
+  assertNoChunkArtifacts(harness, permissionDeniedId);
 
   await harness.stopServer();
   const folderDeniedHarness = await createHarness(t, {
@@ -75,5 +83,5 @@ test("unauthenticated, permission-denied, and folder-denied chunk requests creat
   });
   assert.equal(folderDenied.status, 403, folderDenied.body);
   assert.deepEqual(JSON.parse(folderDenied.body), { error: "Acesso negado a esta pasta" });
-  assertNoChunkStaging(folderDeniedHarness, folderDeniedId);
+  assertNoChunkArtifacts(folderDeniedHarness, folderDeniedId);
 });
