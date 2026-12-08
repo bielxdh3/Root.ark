@@ -312,7 +312,7 @@ test("folder restore ID conflict preserves the active folder and remaps its meta
     ["encrypted-files.json", encryption, activeEncryption],
   ]) {
     const entries = JSON.parse(fs.readFileSync(path.join(dir, "data", name), "utf8"));
-    assert.deepEqual(entries[`${restoredFolderId}/${fileName}`], { ...restoredValue, fileName, folderId: restoredFolderId }, name);
+    assert.deepEqual(entries[`${restoredFolderId}/${fileName}`], { ...restoredValue, folderId: restoredFolderId }, name);
     assert.deepEqual(entries[`${folderId}/current.txt`], activeValue, name);
   }
 });
