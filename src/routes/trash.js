@@ -1,4 +1,5 @@
 const { isZk10LegacyBackupStrict } = require("../services/zk10LegacyBackupDeny");
+const { isTrashOwner } = require("../../services/trashOwnerBinding");
 
 function registerTrashRoutes(app, context) {
   const {
@@ -32,6 +33,7 @@ function registerTrashRoutes(app, context) {
 
   const listVisibleItems = () => trashRepository.listTrashItems({ status: "*" })
     .filter((item) => ["trashed", "remote_delete_pending"].includes(item.status));
+  const canSeeItem = (req, item) => canManageTrash(req) || isTrashOwner(req.user, item);
   const remoteStatus = (item) => item.metadata?.remoteDeletion?.state || "pending";
   const loadPersistedItem = (id) => {
     const persisted = trashRepository.getTrashItem(id);
@@ -51,14 +53,14 @@ function registerTrashRoutes(app, context) {
   app.get("/trash", authenticate, requirePermission("listFiles"), (req, res) => {
     if (!isTrashEnabled()) return res.status(503).json({ error: "Lixeira desativada" });
     const items = listVisibleItems()
-      .filter((item) => canManageTrash(req) || item.deletedBy === req.user.username)
+      .filter((item) => canSeeItem(req, item))
       .map(serializeTrashItemForUser);
     res.json({ items, canManageTrash: canManageTrash(req) });
   });
 
   app.get("/trash/summary", authenticate, requirePermission("listFiles"), (req, res) => {
     if (!isTrashEnabled()) return res.status(503).json({ error: "Lixeira desativada" });
-    const items = listVisibleItems().filter((item) => canManageTrash(req) || item.deletedBy === req.user.username);
+    const items = listVisibleItems().filter((item) => canSeeItem(req, item));
     res.json({
       count: items.length,
       sizeBytes: items.reduce((sum, item) => sum + (Number(item.sizeBytes) || 0), 0),
@@ -71,7 +73,7 @@ function registerTrashRoutes(app, context) {
     const id = String(req.params.id || "");
     if (!/^[a-f0-9-]{36}$/i.test(id)) return res.status(400).json({ error: "Item de lixeira invalido" });
     const item = trashRepository.getTrashItem(id);
-    if (item?.status === "remote_delete_pending") return res.status(409).json({ error: "Exclusao remota pendente", remoteDeletion: remoteStatus(item) });
+    if (item?.status === "remote_delete_pending" && canSeeItem(req, item)) return res.status(409).json({ error: "Exclusao remota pendente", remoteDeletion: remoteStatus(item) });
     if (!item || item.status !== "trashed") return res.status(404).json({ error: "Item nao encontrado na lixeira" });
     if (!canRestoreTrashItem(req, item)) return res.status(403).json({ error: "Permissao negada para restaurar" });
 
@@ -85,7 +87,7 @@ function registerTrashRoutes(app, context) {
       auditLog("trash.restore.failed", getAuditActor(req), { type: "trash", id }, "restore", "failure", { error: error.message });
       return res.status(500).json({ error: "Erro ao restaurar item" });
     }
-    if (currentItem?.status === "remote_delete_pending") return res.status(409).json({ error: "Exclusao remota pendente", remoteDeletion: remoteStatus(currentItem) });
+    if (currentItem?.status === "remote_delete_pending" && canSeeItem(req, currentItem)) return res.status(409).json({ error: "Exclusao remota pendente", remoteDeletion: remoteStatus(currentItem) });
     if (!currentItem || currentItem.status !== "trashed" || currentItem.itemType !== item.itemType || currentItem.originalFolderId !== item.originalFolderId || currentItem.originalFileName !== item.originalFileName || currentItem.trashPath !== item.trashPath) return res.status(404).json({ error: "Item nao encontrado na lixeira" });
     if (!canRestoreTrashItem(req, currentItem)) return res.status(403).json({ error: "Permissao negada para restaurar" });
 
