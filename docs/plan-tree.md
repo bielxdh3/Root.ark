@@ -765,7 +765,7 @@ All items below are candidates, not commitments.
 
 - `[ACCEPTED-LOCAL]` 2FA/TOTP Issue #9 is implemented and security-reviewed within the bounded local scope; final independent evidence is 52/52 focused and 616/616 broad tests, with remote/publication/release acceptance remaining separate.
 - `[DO NOT IMPLEMENT YET]` Recovery and session-management UI.
-- `[ACCEPTED-LOCAL]` Phase 13 adds authenticated group CRUD/membership with an atomic JSON store; `manageUsers` is required and folder `groupIds` add membership access without changing individual sharing.
+- `[ACCEPTED-LOCAL]` Phase 13 adds authenticated group CRUD/membership with an atomic JSON store; `manageUsers` is required and folder `groupIds` add membership access without changing individual sharing. [Issue #394](https://github.com/bielxdh3/Root.ark/issues/394) additionally removes a deleted account from persisted groups before deleting it, advances affected key epochs, and clears group key manifests; `test/auth-security.test.js` verifies a recreated same-name account remains unauthorized.
 
 ### Search and previews
 

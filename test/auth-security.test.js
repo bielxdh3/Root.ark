@@ -359,6 +359,58 @@ test("deleting a user removes only that username from JSON file and folder acces
   assert.deepEqual(savedFolders[0].users, { keep: { edit: true } });
 });
 
+test("deleting and recreating an account does not restore its retained group authorization", { timeout: 30_000 }, async (t) => {
+  const password = crypto.randomBytes(24).toString("base64url");
+  const recreatedPassword = crypto.randomBytes(24).toString("base64url");
+  const users = [
+    { username: "admin", password: bcrypt.hashSync(password, 10), role: "admin", permissions: { manageUsers: true }, sessionVersion: 0 },
+    { username: "agent", password: bcrypt.hashSync(password, 10), role: "user", permissions: {}, sessionVersion: 0 },
+  ];
+  const cwd = createSandbox(users);
+  const groupId = "group-retained-resource";
+  fs.writeFileSync(path.join(cwd, "data", "groups.json"), JSON.stringify({
+    version: 1,
+    groups: {
+      [groupId]: { id: groupId, name: "shared", members: ["agent"], keyEpoch: 1, keyManifest: null },
+    },
+  }));
+  const port = await getUnusedPort();
+  const child = spawn(process.execPath, [SERVER], {
+    cwd,
+    env: { ...process.env, PORT: String(port), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") },
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  t.after(async () => {
+    if (child.exitCode === null) {
+      await new Promise((resolve) => { child.once("exit", resolve); child.kill(); });
+    }
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+
+  assert.equal((await waitForServer(port)).status, 200);
+  const agent = await login(port, "agent", password);
+  assert.equal((await request(port, `/groups/${groupId}/key-manifest`, { headers: { cookie: agent.cookie } })).status, 200);
+
+  const admin = await login(port, "admin", password);
+  const adminHeaders = { cookie: admin.cookie, origin: `http://127.0.0.1:${port}`, "x-csrf-token": admin.csrf };
+  assert.equal((await request(port, "/users/agent", { method: "DELETE", headers: adminHeaders })).status, 200);
+  const createBody = JSON.stringify({ username: "agent", password: recreatedPassword, role: "user" });
+  assert.equal((await request(port, "/users", {
+    method: "POST",
+    headers: { ...adminHeaders, "content-type": "application/json", "content-length": Buffer.byteLength(createBody) },
+    body: createBody,
+  })).status, 201);
+
+  const recreated = await login(port, "agent", recreatedPassword);
+  assert.ok(recreated.sessionVersion > agent.sessionVersion);
+  assert.equal((await request(port, `/groups/${groupId}/key-manifest`, { headers: { cookie: recreated.cookie } })).status, 403);
+  const savedGroups = JSON.parse(fs.readFileSync(path.join(cwd, "data", "groups.json"), "utf8"));
+  assert.deepEqual(savedGroups.groups[groupId].members, []);
+  assert.equal(savedGroups.groups[groupId].keyEpoch, 2);
+  assert.equal(savedGroups.groups[groupId].keyManifest, null);
+});
+
 test("permission removal revokes an existing browser session before a protected HTTP handler", { timeout: 30_000 }, async (t) => {
   const password = crypto.randomBytes(24).toString("base64url");
   const users = ["admin", "agent"].map((username) => ({

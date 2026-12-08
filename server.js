@@ -7255,6 +7255,7 @@ app.delete("/users/:username", authenticate, requirePermission("manageUsers"), (
     return res.status(403).json({ error: "Somente administradores podem alterar administradores" });
   }
 
+  groupsStore?.removeMember(req.params.username);
   if (shouldWriteLegacyJson()) rememberUserGenerations(users);
   saveUsers(filtered, { expectedDeletedUsers: users.filter((u) => u.username === req.params.username) });
   removeUserFromFilePermissions(req.params.username);
