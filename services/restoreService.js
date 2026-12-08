@@ -1437,17 +1437,27 @@ function isZipSymlink(entry) {
   return madeByUnix && (unixMode & S_IFMT) === S_IFLNK;
 }
 
+const BACKUP_ARCHIVE_STORAGE_ERROR_CODES = new Set(["EACCES", "EBUSY", "EIO", "EMFILE", "ENFILE", "ENOENT", "ENOTDIR", "EPERM", "EROFS"]);
+
+function invalidBackupArchive(message) {
+  return Object.assign(new Error(message), { code: "BACKUP_ARCHIVE_INVALID" });
+}
+
+function isBackupArchiveStorageFailure(error) {
+  return BACKUP_ARCHIVE_STORAGE_ERROR_CODES.has(error?.code);
+}
+
 function assertSafeZipPath(entryPath) {
   const archivePath = String(entryPath || "").replace(/\\/g, "/");
   if (!archivePath || archivePath.startsWith("/") || /^[a-zA-Z]:/.test(archivePath) || archivePath.includes("\0")
     || (process.platform === "win32" && archivePath.includes(":"))) {
-    throw new Error(`Caminho invalido no backup: ${entryPath}`);
+    throw invalidBackupArchive(`Caminho invalido no backup: ${entryPath}`);
   }
   const parts = archivePath.split("/");
-  if (parts.includes("..")) throw new Error(`Path traversal bloqueado: ${entryPath}`);
+  if (parts.includes("..")) throw invalidBackupArchive(`Path traversal bloqueado: ${entryPath}`);
   const normalized = path.posix.normalize(archivePath);
   if (parts[0] !== "backup-manifest.json" && !RESTORABLE_ROOTS.has(parts[0])) {
-    throw new Error(`Entrada nao permitida no backup: ${entryPath}`);
+    throw invalidBackupArchive(`Entrada nao permitida no backup: ${entryPath}`);
   }
   const normalizedFolded = normalized.replace(/\/+$/, "").toLowerCase();
   if (normalizedFolded === "data/.rootark-quarantine-restore-journal.json"
@@ -1462,28 +1472,40 @@ function assertSafeZipPath(entryPath) {
     || normalizedFolded.startsWith("data/.rootark-active-requests/")
     || normalizedFolded.startsWith("data/.rootark-restore-restart-acks/")
     || (normalizedFolded === "data/quarantine.json" && normalized !== "data/quarantine.json")) {
-    throw new Error(`Entrada de controle bloqueada no backup: ${entryPath}`);
+    throw invalidBackupArchive(`Entrada de controle bloqueada no backup: ${entryPath}`);
   }
   const sensitiveName = path.posix.basename(normalized).toLowerCase();
   if (normalized.includes("data/backups/") || sensitiveName === "server-master.key"
     || sensitiveName === ".env" || sensitiveName.startsWith(".env.")) {
-    throw new Error(`Entrada sensivel bloqueada no backup: ${entryPath}`);
+    throw invalidBackupArchive(`Entrada sensivel bloqueada no backup: ${entryPath}`);
   }
   return normalized;
 }
 
 async function readManifest(archivePath) {
-  const zip = await unzipper.Open.file(archivePath);
+  let zip;
+  try { zip = await unzipper.Open.file(archivePath); }
+  catch (error) {
+    if (isBackupArchiveStorageFailure(error)) throw error;
+    throw invalidBackupArchive("Backup ZIP invalido");
+  }
   const manifestEntry = zip.files.find((entry) => entry.path === "backup-manifest.json");
-  if (!manifestEntry) throw new Error("Manifest ausente no backup");
-  const raw = await manifestEntry.buffer();
-  const manifest = JSON.parse(raw.toString("utf-8"));
+  if (!manifestEntry) throw invalidBackupArchive("Manifest ausente no backup");
+  let raw;
+  try { raw = await manifestEntry.buffer(); }
+  catch (error) {
+    if (isBackupArchiveStorageFailure(error)) throw error;
+    throw invalidBackupArchive("Manifest ZIP invalido");
+  }
+  let manifest;
+  try { manifest = JSON.parse(raw.toString("utf-8")); }
+  catch { throw invalidBackupArchive("Manifest JSON invalido"); }
   return { zip, manifest };
 }
 
 function zipEntryUncompressedSize(entry) {
   const size = Number(entry.uncompressedSize);
-  if (!Number.isSafeInteger(size) || size < 0) throw new Error("ZIP payload size is invalid for included_files reconciliation");
+  if (!Number.isSafeInteger(size) || size < 0) throw invalidBackupArchive("ZIP payload size is invalid for included_files reconciliation");
   return size;
 }
 
@@ -1492,32 +1514,35 @@ async function verifyZipEntrySize(entry, expectedSize) {
   let bytesRead = 0;
   try {
     for await (const chunk of stream) {
-      if (chunk.length > expectedSize - bytesRead) throw new Error("ZIP payload inflated size exceeds its declared size");
+      if (chunk.length > expectedSize - bytesRead) throw invalidBackupArchive("ZIP payload inflated size exceeds its declared size");
       bytesRead += chunk.length;
     }
+  } catch (error) {
+    if (error?.code === "BACKUP_ARCHIVE_INVALID" || isBackupArchiveStorageFailure(error)) throw error;
+    throw invalidBackupArchive("ZIP payload cannot be read");
   } finally {
     if (!stream.destroyed) stream.destroy();
   }
-  if (bytesRead !== expectedSize) throw new Error("ZIP payload inflated size does not match its declared size");
+  if (bytesRead !== expectedSize) throw invalidBackupArchive("ZIP payload inflated size does not match its declared size");
 }
 
 async function validateIncludedFiles(zip, manifest) {
   const hasIncludedFiles = Object.prototype.hasOwnProperty.call(manifest, "included_files");
-  if (hasIncludedFiles && !Array.isArray(manifest.included_files)) throw new Error("Manifest included_files is invalid");
+  if (hasIncludedFiles && !Array.isArray(manifest.included_files)) throw invalidBackupArchive("Manifest included_files is invalid");
 
   const expected = new Map();
   for (const item of hasIncludedFiles ? manifest.included_files : []) {
     if (!item || typeof item.path !== "string" || !item.path || !Number.isSafeInteger(item.size) || item.size < 0) {
-      throw new Error("Manifest included_files entry is invalid");
+      throw invalidBackupArchive("Manifest included_files entry is invalid");
     }
     let safePath;
     try { safePath = assertSafeZipPath(item.path); }
-    catch { throw new Error("Manifest included_files contains an invalid path"); }
+    catch { throw invalidBackupArchive("Manifest included_files contains an invalid path"); }
     if (safePath !== item.path || safePath === "backup-manifest.json" || safePath.endsWith("/")) {
-      throw new Error("Manifest included_files path is not canonical");
+      throw invalidBackupArchive("Manifest included_files path is not canonical");
     }
     const key = safePath.toLowerCase();
-    if (expected.has(key)) throw new Error("Manifest included_files contains a duplicate path");
+    if (expected.has(key)) throw invalidBackupArchive("Manifest included_files contains a duplicate path");
     expected.set(key, { path: safePath, size: item.size });
   }
 
@@ -1534,11 +1559,11 @@ async function validateIncludedFiles(zip, manifest) {
   }
 
   if (hasIncludedFiles) {
-    if (expected.size !== actual.size) throw new Error("Manifest included_files does not match ZIP payload members");
+    if (expected.size !== actual.size) throw invalidBackupArchive("Manifest included_files does not match ZIP payload members");
     for (const [key, expectedEntry] of expected) {
       const actualEntry = actual.get(key);
       if (!actualEntry || actualEntry.path !== expectedEntry.path || actualEntry.size !== expectedEntry.size) {
-        throw new Error("Manifest included_files does not match ZIP payload members or sizes");
+        throw invalidBackupArchive("Manifest included_files does not match ZIP payload members or sizes");
       }
     }
   }
@@ -1556,17 +1581,17 @@ function validatePersistenceMode(manifest, hasSqlitePrimary) {
 
   if (hasDeclaredMode) {
     archiveMode = manifest.persistence_mode;
-    if (archiveMode !== "sqlite" && archiveMode !== "json") throw new Error("Backup persistence mode is invalid");
-    if (archiveMode !== activeMode) throw new Error("Backup persistence mode does not match active runtime");
-    if (archiveMode === "sqlite" && !hasSqlitePrimary) throw new Error("SQLite database payload is missing from backup");
-    if (archiveMode === "json" && hasSqlitePrimary) throw new Error("JSON backup cannot contain a SQLite database payload");
+    if (archiveMode !== "sqlite" && archiveMode !== "json") throw invalidBackupArchive("Backup persistence mode is invalid");
+    if (archiveMode !== activeMode) throw invalidBackupArchive("Backup persistence mode does not match active runtime");
+    if (archiveMode === "sqlite" && !hasSqlitePrimary) throw invalidBackupArchive("SQLite database payload is missing from backup");
+    if (archiveMode === "json" && hasSqlitePrimary) throw invalidBackupArchive("JSON backup cannot contain a SQLite database payload");
     return archiveMode;
   }
 
   archiveMode = hasSqlitePrimary ? "sqlite" : "json";
   if (archiveMode !== activeMode) {
-    if (archiveMode === "sqlite") throw new Error("Legacy JSON runtime cannot restore a SQLite database payload");
-    throw new Error("Legacy SQLite backup is missing its database payload");
+    if (archiveMode === "sqlite") throw invalidBackupArchive("Legacy JSON runtime cannot restore a SQLite database payload");
+    throw invalidBackupArchive("Legacy SQLite backup is missing its database payload");
   }
   return archiveMode;
 }
@@ -1575,49 +1600,49 @@ async function validateBackupArchive(backup, archivePath) {
   if (backup.checksum) {
     const checksum = await backupService.calculateFileHash(archivePath);
     if (checksum !== backup.checksum) {
-      throw new Error("Checksum do backup nao confere");
+      throw invalidBackupArchive("Checksum do backup nao confere");
     }
   }
 
   const { zip, manifest } = await readManifest(archivePath);
-  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) throw new Error("Manifest invalido");
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) throw invalidBackupArchive("Manifest invalido");
   const destinations = new Set();
   let hasSqlitePrimary = false;
   let hasStrictAuditSidecar = false;
   for (const entry of zip.files) {
-    if (isZipSymlink(entry)) throw new Error(`Symlink bloqueado no backup: ${entry.path}`);
+    if (isZipSymlink(entry)) throw invalidBackupArchive(`Symlink bloqueado no backup: ${entry.path}`);
     const safePath = assertSafeZipPath(entry.path);
     const destinationKey = safePath.replace(/\/+$/, "").toLowerCase();
-    if (destinations.has(destinationKey)) throw new Error(`Entrada duplicada no backup: ${entry.path}`);
+    if (destinations.has(destinationKey)) throw invalidBackupArchive(`Entrada duplicada no backup: ${entry.path}`);
     destinations.add(destinationKey);
     const foldedPath = safePath.toLowerCase();
     if (foldedPath.startsWith("data/rootark.sqlite")) {
       if (safePath === strictAudit.ARCHIVE_ENTRY) {
-        if (entry.type === "Directory") throw Error("Strict audit snapshot must be a regular file");
+        if (entry.type === "Directory") throw invalidBackupArchive("Strict audit snapshot must be a regular file");
         hasStrictAuditSidecar = true;
       } else if (safePath === "data/rootark.sqlite.audit-private/" && entry.type === "Directory") {
         // The only permitted directory under the protected SQLite namespace.
       } else if (safePath !== "data/rootark.sqlite") {
-        throw new Error(`Non-canonical SQLite database or sidecar entry: ${entry.path}`);
+        throw invalidBackupArchive(`Non-canonical SQLite database or sidecar entry: ${entry.path}`);
       } else {
-        if (entry.type === "Directory") throw new Error("SQLite database payload must be a regular file");
+        if (entry.type === "Directory") throw invalidBackupArchive("SQLite database payload must be a regular file");
         hasSqlitePrimary = true;
       }
     }
   }
   const manifestBackupId = String(manifest.backup_id || "");
   const selectedBackupId = String(backup?.id || "");
-  if (!manifestBackupId) throw new Error("Manifest invalido");
+  if (!manifestBackupId) throw invalidBackupArchive("Manifest invalido");
   if (!selectedBackupId || manifestBackupId.toLowerCase() !== selectedBackupId.toLowerCase()) {
-    throw new Error("Manifest do backup nao corresponde ao backup selecionado");
+    throw invalidBackupArchive("Manifest do backup nao corresponde ao backup selecionado");
   }
   const persistenceMode = validatePersistenceMode(manifest, hasSqlitePrimary);
   if (hasStrictAuditSidecar) {
     if (persistenceMode !== "sqlite" || !/^[a-f0-9]{64}$/.test(manifest.strict_audit_sha256 || "")) {
-      throw Error("Strict audit backup manifest is incomplete");
+      throw invalidBackupArchive("Strict audit backup manifest is incomplete");
     }
   } else if (manifest.strict_audit_sidecar === true || Object.hasOwn(manifest, "strict_audit_sha256")) {
-    throw Error("Strict audit backup is missing its mandatory sidecar");
+    throw invalidBackupArchive("Strict audit backup is missing its mandatory sidecar");
   }
   const archivePayloads = await validateIncludedFiles(zip, manifest);
   await attestCiphertextOnlyArchive(zip);

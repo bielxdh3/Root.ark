@@ -8,9 +8,9 @@ function logBackupFailure(operation, error) {
   console.error(`[backup] ${operation} failed (${safeBackupErrorCode(error)})`);
 }
 
-function respondBackupFailure(res, error, operation, message, clientStatuses = {}) {
+function respondBackupFailure(res, error, operation, message, clientStatuses = {}, clientMessages = {}) {
   const clientStatus = Object.hasOwn(clientStatuses, error?.code) ? clientStatuses[error.code] : null;
-  if (clientStatus) return res.status(clientStatus).json({ error: error.message });
+  if (clientStatus) return res.status(clientStatus).json({ error: clientMessages[error.code] || error.message });
 
   logBackupFailure(operation, error);
   const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode <= 599
@@ -124,6 +124,11 @@ function registerBackupRoutes(app, context) {
         BACKUP_ID_INVALID: 400,
         BACKUP_NOT_FOUND: 400,
         BACKUP_ARCHIVE_NOT_FOUND: 400,
+        BACKUP_ARCHIVE_INVALID: 400,
+        SYNC_ATTESTATION_FAILED: 400,
+      }, {
+        BACKUP_ARCHIVE_INVALID: "Nao foi possivel validar o arquivo do backup.",
+        SYNC_ATTESTATION_FAILED: "Nao foi possivel validar o arquivo do backup.",
       });
     }
   });
@@ -198,8 +203,14 @@ function registerBackupRoutes(app, context) {
           BACKUP_ID_INVALID: 400,
           BACKUP_NOT_FOUND: 400,
           BACKUP_ARCHIVE_NOT_FOUND: 400,
+          BACKUP_ARCHIVE_INVALID: 400,
+          SYNC_ATTESTATION_FAILED: 400,
+          PROVIDER_INVENTORY_UNKNOWN: 400,
           RESTORE_CONFIRMATION_INVALID: 400,
           RESTORE_RESTART_REQUIRED: 400,
+        }, {
+          BACKUP_ARCHIVE_INVALID: "Nao foi possivel validar o arquivo do backup.",
+          SYNC_ATTESTATION_FAILED: "Nao foi possivel validar o arquivo do backup.",
         });
       }
     }

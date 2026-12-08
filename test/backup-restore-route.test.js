@@ -424,3 +424,49 @@ test("backup lookup client failures retain their existing route statuses", async
     assert.deepEqual(response.body, { error: "Backup nao encontrado" });
   }
 });
+
+test("restore and manifest validation rejections remain actionable client errors", async () => {
+  const handlers = new Map();
+  const archiveFailure = Object.assign(new Error("unsafe archive path: C:\\private\\backup.zip"), {
+    code: "BACKUP_ARCHIVE_INVALID",
+  });
+  const inventoryFailure = Object.assign(new Error("Cloud provider inventory is unknown after restore; reconciliation is required"), {
+    code: "PROVIDER_INVENTORY_UNKNOWN",
+  });
+  const restoreFailures = [inventoryFailure, archiveFailure];
+  registerBackupRoutes({
+    get(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+    post(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+    delete() {},
+  }, {
+    auditLog() {},
+    authenticate() {},
+    backupService: {},
+    getAuditActor() { return { username: "fixture-manager" }; },
+    requireBackupAccess() {},
+    revalidateBackupAccess() { return null; },
+    restoreService: {
+      async getBackupManifest() { throw archiveFailure; },
+      async restoreBackup() { throw restoreFailures.shift(); },
+      getWholeRestorePhase() { return null; },
+    },
+    waitForRequestQuiescence: async () => true,
+  });
+
+  for (const [route, request, expectedError] of [
+    ["/backups/:id/manifest", { params: { id: "fixture-id" } }, "Nao foi possivel validar o arquivo do backup."],
+    ["/backups/:id/restore", { params: { id: "fixture-id" }, body: { confirmation: "RESTORE" }, user: { username: "fixture-manager" } }, inventoryFailure.message],
+    ["/backups/:id/restore", { params: { id: "fixture-id" }, body: { confirmation: "RESTORE" }, user: { username: "fixture-manager" } }, "Nao foi possivel validar o arquivo do backup."],
+  ]) {
+    const response = {
+      statusCode: null,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; },
+    };
+    await handlers.get(route)(request, response);
+    assert.equal(response.statusCode, 400);
+    assert.deepEqual(response.body, { error: expectedError });
+    assert.equal(JSON.stringify(response.body).includes("C:\\private"), false);
+  }
+});
