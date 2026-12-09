@@ -1231,14 +1231,8 @@ test("aborted POST /upload bodies remove transient staging without pending or qu
 test("bounded request timeout removes PUT /upload staging after an incomplete body", { timeout: 60_000 }, async (t) => {
   const harness = await createHarness(t, {
     preloadSource: [
-      'const http = require("node:http");',
-      "const createServer = http.createServer;",
-      "http.createServer = function (options, requestListener) {",
-      "  if (typeof options === \"function\") { requestListener = options; options = {}; }",
-      "  return createServer.call(this, { ...options, connectionsCheckingInterval: 100 }, requestListener);",
-      "};",
-      "const listen = http.Server.prototype.listen;",
-      "http.Server.prototype.listen = function (...args) { this.requestTimeout = 1000; this.headersTimeout = 500; return listen.apply(this, args); };",
+      'const originalSetTimeout = global.setTimeout;',
+      'global.setTimeout = function (callback, delay, ...args) { return originalSetTimeout(callback, delay === 5 * 60 * 1000 ? 1000 : delay, ...args); };',
     ].join("\n"),
   });
   const session = await login(harness.port, "uploader", harness.password);
