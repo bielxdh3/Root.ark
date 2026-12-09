@@ -20,7 +20,9 @@ function findArchivedRestoreAuditMatches(fd, wantedId, { onId, onMatch } = {}) {
   let recorded = 0;
   let oversized = false;
 
-  const invalid = () => { throw new Error("Invalid JSON restore audit history"); };
+  const invalid = () => { throw Object.assign(new Error("Invalid JSON restore audit history"), {
+    code: "JSON_RESTORE_ARCHIVE_INVALID",
+  }); };
   function peek() {
     if (offset === available) {
       available = fs.readSync(fd, block, 0, block.length, null);
@@ -178,12 +180,16 @@ function findArchivedRestoreAuditMatches(fd, wantedId, { onId, onMatch } = {}) {
         recording = false;
         if (onId) onId(id);
         if (wantedIds.has(id)) {
-          if (oversized) throw new Error("Matching JSON restore audit event exceeds safe parse budget");
+          if (oversized) throw Object.assign(new Error("Matching JSON restore audit event exceeds safe parse budget"), {
+            code: "JSON_RESTORE_ARCHIVE_INVALID",
+          });
           // A streaming index consumer enforces uniqueness in its own durable
           // UNIQUE constraint, without retaining every historic ID in RAM.
           if (!onId && matchedIds.has(id)) throw new Error("JSON restore audit identity collision");
           if (!onId) matchedIds.add(id);
-          const event = JSON.parse(eventBytes.subarray(0, recorded).toString("utf8"));
+          let event;
+          try { event = JSON.parse(eventBytes.subarray(0, recorded).toString("utf8")); }
+          catch { invalid(); }
           if (onMatch) onMatch(event);
           else matches.push(event);
         }

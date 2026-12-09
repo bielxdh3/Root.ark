@@ -81,22 +81,25 @@ function readQuarantineRegularFile(filePath, encoding) {
 }
 
 function readQuarantineMetadata(metadataPath) {
+  const invalidMetadata = () => Object.assign(new Error("Quarantine metadata is invalid"), {
+    code: "QUARANTINE_METADATA_INVALID",
+  });
   let contents;
   try {
     contents = readQuarantineRegularFile(metadataPath, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return null;
-    if (error.code === "QUARANTINE_NOT_REGULAR") throw new Error("Quarantine metadata is not a regular file");
-    throw new Error("Quarantine metadata is invalid");
+    if (error.code === "QUARANTINE_NOT_REGULAR") throw invalidMetadata();
+    throw error;
   }
 
   let metadata;
   try {
     metadata = JSON.parse(contents);
   } catch {
-    throw new Error("Quarantine metadata is invalid");
+    throw invalidMetadata();
   }
-  if (!metadata || !Array.isArray(metadata.items)) throw new Error("Quarantine metadata is invalid");
+  if (!metadata || !Array.isArray(metadata.items)) throw invalidMetadata();
   return metadata;
 }
 

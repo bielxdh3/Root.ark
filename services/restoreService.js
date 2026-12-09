@@ -1444,7 +1444,17 @@ function invalidBackupArchive(message) {
 }
 
 function isBackupArchiveStorageFailure(error) {
-  return BACKUP_ARCHIVE_STORAGE_ERROR_CODES.has(error?.code);
+  const code = error?.code;
+  return BACKUP_ARCHIVE_STORAGE_ERROR_CODES.has(code)
+    || (typeof code === "string" && /^SQLITE_(?:IOERR|CANTOPEN|PERM|READONLY|FULL|BUSY|LOCKED)/.test(code));
+}
+
+function validateExtractedArchiveData(validate, message) {
+  try { return validate(); }
+  catch (error) {
+    if (error?.code === "BACKUP_ARCHIVE_INVALID" || isBackupArchiveStorageFailure(error)) throw error;
+    throw invalidBackupArchive(message);
+  }
 }
 
 function assertSafeZipPath(entryPath) {
@@ -1920,22 +1930,30 @@ function restoreFailureHook(options = {}) {
 }
 
 function validateQuarantineArchive(extractedRoot, manifest) {
-  if (manifest?.quarantine_format_version !== undefined && manifest.quarantine_format_version !== 1) {
-    throw new Error("Quarantine archive format is not supported");
+  try {
+    if (manifest?.quarantine_format_version !== undefined && manifest.quarantine_format_version !== 1) {
+      throw invalidBackupArchive("Quarantine archive format is not supported");
+    }
+    const hasQuarantineFormat = manifest?.quarantine_format_version === 1;
+    const metadataPath = path.join(extractedRoot, "data", "quarantine.json");
+    const metadata = readQuarantineMetadata(metadataPath);
+    if (!metadata) {
+      if (hasQuarantineFormat) throw invalidBackupArchive("Quarantine metadata is missing");
+      return false;
+    }
+    const payloadRoot = path.join(extractedRoot, "data", "quarantine");
+    if (!hasQuarantineFormat && metadata.items.length > 0 && !pathExists(payloadRoot)) {
+      throw invalidBackupArchive("Quarantine archive payloads are missing");
+    }
+    validateQuarantinePayloads(metadata.items, payloadRoot);
+    return true;
+  } catch (error) {
+    if (error?.code === "BACKUP_ARCHIVE_INVALID" || isBackupArchiveStorageFailure(error)) throw error;
+    if (error?.code === "QUARANTINE_METADATA_INVALID" || !error?.code) {
+      throw invalidBackupArchive("Quarantine archive validation failed");
+    }
+    throw error;
   }
-  const hasQuarantineFormat = manifest?.quarantine_format_version === 1;
-  const metadataPath = path.join(extractedRoot, "data", "quarantine.json");
-  const metadata = readQuarantineMetadata(metadataPath);
-  if (!metadata) {
-    if (hasQuarantineFormat) throw new Error("Quarantine metadata is missing");
-    return false;
-  }
-  const payloadRoot = path.join(extractedRoot, "data", "quarantine");
-  if (!hasQuarantineFormat && metadata.items.length > 0 && !pathExists(payloadRoot)) {
-    throw new Error("Quarantine archive payloads are missing");
-  }
-  validateQuarantinePayloads(metadata.items, payloadRoot);
-  return true;
 }
 
 function pathExists(pathname) {
@@ -2383,20 +2401,24 @@ function validateDatabase(pathname) {
 function validateStrictAuditRestoreArchive(extractedRoot, manifest) {
   if (!isDbEnabled()) return { source: null, strict: false, liveStrict: false };
   const primary = path.join(extractedRoot, "data", "rootark.sqlite");
-  const archiveStrict = strictAudit.inspectPrimary(primary);
+  const archiveStrict = validateExtractedArchiveData(
+    () => strictAudit.inspectPrimary(primary), "Strict audit primary is invalid"
+  );
   const currentPrimary = getDatabasePath();
   const liveStrict = fs.existsSync(currentPrimary) && strictAudit.inspectPrimary(currentPrimary);
   if (liveStrict && !archiveStrict) {
-    throw Error("Restore would roll back the enrolled strict audit authority");
+    throw invalidBackupArchive("Restore would roll back the enrolled strict audit authority");
   }
   const source = path.join(extractedRoot, ...strictAudit.ARCHIVE_ENTRY.split("/"));
   const included = fs.existsSync(source);
-  if (archiveStrict && !included) throw Error("Strict audit archive requires its durable journal");
-  if (manifest.strict_audit_sidecar === true && !archiveStrict) throw Error("Strict audit archive marker mismatch");
+  if (archiveStrict && !included) throw invalidBackupArchive("Strict audit archive requires its durable journal");
+  if (manifest.strict_audit_sidecar === true && !archiveStrict) throw invalidBackupArchive("Strict audit archive marker mismatch");
   if (included) {
     if (!/^[a-f0-9]{64}$/.test(manifest.strict_audit_sha256 || "")
-      || strictAudit.sha256(source) !== manifest.strict_audit_sha256) throw Error("Strict audit archive digest mismatch");
-    strictAudit.verifyAuditDatabase(source);
+      || strictAudit.sha256(source) !== manifest.strict_audit_sha256) throw invalidBackupArchive("Strict audit archive digest mismatch");
+    validateExtractedArchiveData(
+      () => strictAudit.verifyAuditDatabase(source), "Strict audit sidecar is invalid"
+    );
   }
   return { source: included ? source : null, primary, strict: archiveStrict, liveStrict };
 }
@@ -3223,7 +3245,12 @@ async function restoreBackup(id, options = {}) {
     // gate, before reading current evidence or copying live SQLite pre-images.
     if (persistenceMode === "sqlite") await strictAudit.drainAuditWriters(getDatabasePath());
     const currentAuditEvidence = persistenceMode === "sqlite" ? collectCurrentSqliteAuditEvidence() : [];
-    if (persistenceMode === "sqlite") assertRestoredAuditCollisionFree(strictAuditArchive, currentAuditEvidence);
+    if (persistenceMode === "sqlite") {
+      validateExtractedArchiveData(
+        () => assertRestoredAuditCollisionFree(strictAuditArchive, currentAuditEvidence),
+        "Strict audit restore archive is invalid"
+      );
+    }
     if (persistenceMode === "sqlite") reconcileMigratedJsonAuditForRestore(strictAuditArchive, currentAuditEvidence);
     const hasQuarantineState = validateQuarantineArchive(restoreDir, manifest);
     const quarantinePlan = hasQuarantineState ? prepareQuarantineRestore(restoreDir) : null;
