@@ -32,14 +32,14 @@ function request(port, requestPath, { method = "GET", headers = {}, body = "" } 
       res.on("data", (chunk) => { responseBody += chunk; });
       res.on("end", () => resolve({ status: res.statusCode, body: responseBody, headers: res.headers }));
     });
-    req.setTimeout(30_000, () => req.destroy(new Error("request timed out")));
+    req.setTimeout(10_000, () => req.destroy(new Error("request timed out")));
     req.once("error", reject);
     req.end(body);
   });
 }
 
 async function waitForServer(port, child) {
-  const deadline = Date.now() + 60_000;
+  const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) throw new Error("disposable search server exited before listening");
     try {
@@ -56,7 +56,7 @@ function stop(child) {
   return new Promise((resolve) => child.once("exit", resolve));
 }
 
-test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous requests", { timeout: 90_000 }, async (t) => {
+test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous requests", { timeout: 45_000 }, async (t) => {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-issue-63-search-http-"));
   const dataDir = path.join(sandbox, "data");
   const uploadsDir = path.join(sandbox, "uploads");
