@@ -483,7 +483,7 @@ function registerAuthRoutes(app, context) {
   });
 
   app.get("/auth/me", authenticate, (req, res) => {
-    res.json({
+    sensitiveAuthResponse(res).json({
       username: req.user.username,
       role: req.user.role,
       permissions: normalizeUserPermissions(req.user),
