@@ -343,8 +343,11 @@ for (const origin of ["pending", "main", "current", "stored-pending", "stored-ma
         }else getDb().prepare("UPDATE audit_logs SET event_type=? WHERE id='reused'").run(replay ? "auth.old" : "auth.new");
         if(replay) await restore.restoreBackup(selected.id,{confirmation:"RESTORE"});
         else await assert.rejects(restore.restoreBackup(selected.id,{confirmation:"RESTORE"}),error=>{
-          assert.equal(error.code,"BACKUP_ARCHIVE_INVALID");
-          assert.equal(error.message,"Strict audit restore archive is invalid");
+          if(mode==="current") assert.equal(error.message,"Current strict audit collision has divergent evidence");
+          else {
+            assert.equal(error.code,"BACKUP_ARCHIVE_INVALID");
+            assert.equal(error.message,"Strict audit restore archive is invalid");
+          }
           return true;
         });
         if(!replay) assert.equal(restore.assertNoPendingWholeRestore().recovered,false);

@@ -114,7 +114,10 @@ test("quarantine readers reject dangling symlinks on Windows", { skip: process.p
       const quarantinePaths = require(${JSON.stringify(path.join(ROOT, "src", "quarantine-paths"))});
       const restoreService = require(${JSON.stringify(path.join(ROOT, "services", "restoreService"))});
       fs.mkdirSync(backupService.BACKUPS_DIR, { recursive: true });
-      assert.throws(() => quarantinePaths.readQuarantineMetadata(path.join(process.cwd(), "data", "quarantine.json")), /not a regular file/);
+      assert.throws(() => quarantinePaths.readQuarantineMetadata(path.join(process.cwd(), "data", "quarantine.json")), {
+        code: "QUARANTINE_METADATA_INVALID",
+        message: "Quarantine metadata is invalid",
+      });
       assert.throws(() => restoreService.recoverQuarantineRestore(), /journal is invalid/);
       assert.equal(require("node:fs").existsSync(${JSON.stringify(stagePath)}), true);
       console.log(JSON.stringify({ ok: true }));
