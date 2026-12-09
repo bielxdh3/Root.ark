@@ -150,7 +150,14 @@ const makeEvent = (id, eventType = "auth.login.failed") => ({
       assert.match(error.message, /INJECTED_POST_SQLITE_REPLACEMENT/);
     } else {
       if (!negative) throw error;
-      assert.match(error.message, attack ? /stage|unsafe|audit|alias|identity/i : /collision|divergent|capacity/i);
+      if (attack) {
+        assert.match(error.message, /stage|unsafe|audit|alias|identity/i);
+      } else if (scenario.includes("divergent")) {
+        assert.equal(error.code, "BACKUP_ARCHIVE_INVALID");
+        assert.equal(error.message, "Strict audit restore archive is invalid");
+      } else {
+        assert.match(error.message, /collision|divergent|capacity/i);
+      }
     }
   }
   if (attack) {
