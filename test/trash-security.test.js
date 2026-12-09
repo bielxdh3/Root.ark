@@ -235,7 +235,7 @@ test("file trash lifecycle keeps authorization and paths inside a disposable run
   assert.deepEqual(state(checkoutJson), checkoutBefore);
 });
 
-test("trash ownership does not transfer to a same-name account after deletion and restart", { timeout: 30_000 }, async (t) => {
+test("trash ownership for files and folders does not transfer to a same-name account after deletion and restart", { timeout: 30_000 }, async (t) => {
   const adminPassword = crypto.randomBytes(24).toString("base64url");
   const ownerPassword = crypto.randomBytes(24).toString("base64url");
   const recreatedPassword = crypto.randomBytes(24).toString("base64url");
@@ -252,6 +252,8 @@ test("trash ownership does not transfer to a same-name account after deletion an
   ]));
   fs.writeFileSync(path.join(dataDir, "folders.json"), JSON.stringify([
     { id: "root", name: "Root", createdBy: "admin", isRoot: true, allowedUsers: [] },
+    { id: "original-folder", name: "Original folder", createdBy: "reused-owner", allowedUsers: [] },
+    { id: "recreated-folder", name: "Current folder", createdBy: "reused-owner", allowedUsers: [] },
   ]));
 
   const port = await getUnusedPort();
@@ -317,6 +319,23 @@ test("trash ownership does not transfer to a same-name account after deletion an
   assert.deepEqual(fs.readFileSync(originalTrashPath), originalBytes);
   assert.equal(JSON.parse((await request(port, "/trash", { headers: { cookie: originalOwner.cookie } })).body).items.some((item) => item.id === oldTrashItem.id), true);
 
+  const originalFolderBytes = Buffer.from("only the original account may restore this folder\n");
+  const originalFolderSource = path.join(uploadDir, "original-folder", "folder.txt");
+  fs.mkdirSync(path.dirname(originalFolderSource), { recursive: true });
+  fs.writeFileSync(originalFolderSource, originalFolderBytes);
+  const oldFolderMove = await request(port, "/folders/original-folder", {
+    method: "DELETE",
+    headers: headers(port, originalOwner),
+  });
+  assert.equal(oldFolderMove.status, 200, oldFolderMove.body);
+  const oldFolderTrashItem = JSON.parse(oldFolderMove.body).trashItem;
+  const oldFolderTrashRecord = json(sandboxJson).find((entry) => entry.id === oldFolderTrashItem.id);
+  assert.ok(oldFolderTrashRecord);
+  const originalFolderTrashPath = path.join(trashRoot, oldFolderTrashRecord.trashPath, "uploads", "folder.txt");
+  assert.equal(fs.existsSync(originalFolderSource), false);
+  assert.deepEqual(fs.readFileSync(originalFolderTrashPath), originalFolderBytes);
+  assert.equal(JSON.parse((await request(port, "/trash", { headers: { cookie: originalOwner.cookie } })).body).items.some((item) => item.id === oldFolderTrashItem.id), true);
+
   assert.equal((await request(port, "/users/reused-owner", {
     method: "DELETE",
     headers: headers(port, admin),
@@ -327,6 +346,7 @@ test("trash ownership does not transfer to a same-name account after deletion an
   startServer();
   assert.equal((await waitForServer(port)).status, 200);
   assert.equal(fs.existsSync(originalSource), false, "restart must leave the prior file in trash");
+  assert.equal(fs.existsSync(originalFolderSource), false, "restart must leave the prior folder in trash");
   assert.equal((await request(port, "/users", { headers: { cookie: admin.cookie } })).status, 200);
   assert.equal((await postJson(admin, "/users", {
     username: "reused-owner",
@@ -340,6 +360,7 @@ test("trash ownership does not transfer to a same-name account after deletion an
   const recreatedList = await request(port, "/trash", { headers: { cookie: recreatedOwner.cookie } });
   assert.equal(recreatedList.status, 200, recreatedList.body);
   assert.equal(JSON.parse(recreatedList.body).items.some((item) => item.id === oldTrashItem.id), false);
+  assert.equal(JSON.parse(recreatedList.body).items.some((item) => item.id === oldFolderTrashItem.id), false);
   const deniedRestore = await request(port, `/trash/${oldTrashItem.id}/restore`, {
     method: "POST",
     headers: headers(port, recreatedOwner),
@@ -347,6 +368,13 @@ test("trash ownership does not transfer to a same-name account after deletion an
   assert.equal(deniedRestore.status, 403, deniedRestore.body);
   assert.equal(fs.existsSync(originalSource), false);
   assert.deepEqual(fs.readFileSync(originalTrashPath), originalBytes);
+  const deniedFolderRestore = await request(port, `/trash/${oldFolderTrashItem.id}/restore`, {
+    method: "POST",
+    headers: headers(port, recreatedOwner),
+  });
+  assert.equal(deniedFolderRestore.status, 403, deniedFolderRestore.body);
+  assert.equal(fs.existsSync(originalFolderSource), false);
+  assert.deepEqual(fs.readFileSync(originalFolderTrashPath), originalFolderBytes);
 
   const recreatedBytes = Buffer.from("the recreated account can restore its own file\n");
   const recreatedSource = path.join(uploadDir, "recreated.txt");
@@ -365,4 +393,26 @@ test("trash ownership does not transfer to a same-name account after deletion an
   assert.equal(restoreOwn.status, 200, restoreOwn.body);
   assert.deepEqual(fs.readFileSync(recreatedSource), recreatedBytes);
   assert.deepEqual(fs.readFileSync(originalTrashPath), originalBytes);
+
+  const recreatedFolderBytes = Buffer.from("the recreated account can restore its own folder\n");
+  const recreatedFolderSource = path.join(uploadDir, "recreated-folder", "folder.txt");
+  fs.mkdirSync(path.dirname(recreatedFolderSource), { recursive: true });
+  fs.writeFileSync(recreatedFolderSource, recreatedFolderBytes);
+  const recreatedFolderMove = await request(port, "/folders/recreated-folder", {
+    method: "DELETE",
+    headers: headers(port, recreatedOwner),
+  });
+  assert.equal(recreatedFolderMove.status, 200, recreatedFolderMove.body);
+  const newFolderTrashItem = JSON.parse(recreatedFolderMove.body).trashItem;
+  const newFolderTrashRecord = json(sandboxJson).find((entry) => entry.id === newFolderTrashItem.id);
+  const recreatedFolderTrashPath = path.join(trashRoot, newFolderTrashRecord.trashPath, "uploads", "folder.txt");
+  assert.equal(fs.existsSync(recreatedFolderSource), false);
+  assert.deepEqual(fs.readFileSync(recreatedFolderTrashPath), recreatedFolderBytes);
+  const restoreOwnFolder = await request(port, `/trash/${newFolderTrashItem.id}/restore`, {
+    method: "POST",
+    headers: headers(port, recreatedOwner),
+  });
+  assert.equal(restoreOwnFolder.status, 200, restoreOwnFolder.body);
+  assert.deepEqual(fs.readFileSync(recreatedFolderSource), recreatedFolderBytes);
+  assert.deepEqual(fs.readFileSync(originalFolderTrashPath), originalFolderBytes);
 });
