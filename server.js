@@ -7493,6 +7493,13 @@ function rejectLargeSingleUpload(req, res, next) {
 }
 
 function handleUploadSingle(req, res, next) {
+  const requestBodyTimeout = setTimeout(() => req.destroy(), 5 * 60 * 1000);
+  const clearRequestBodyTimeout = () => clearTimeout(requestBodyTimeout);
+  req.once("end", clearRequestBodyTimeout);
+  req.once("aborted", clearRequestBodyTimeout);
+  req.once("error", clearRequestBodyTimeout);
+  req.once("close", clearRequestBodyTimeout);
+
   upload.single("file")(req, res, (error) => {
     if (!error) {
       const trustedPath = getTrustedUploadStagingPath(req);
