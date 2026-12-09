@@ -132,10 +132,22 @@ test("hostile backup archives are rejected without side effects", async (t) => {
         assert.equal(raw.externalFileAttributes, 0xa1ff0000);
         assert.equal(raw.type, "File");
       }
-      await assert.rejects(validateBackupArchive({ id: "fixture-backup", ...backup }, archive), (error) => error.message.startsWith(category));
+      await assert.rejects(validateBackupArchive({ id: "fixture-backup", ...backup }, archive), (error) => {
+        assert.equal(error.code, "BACKUP_ARCHIVE_INVALID");
+        return error.message.startsWith(category);
+      });
       assert.equal(state(path.join(sandbox, "extracted")), "absent");
       assert.equal(state(path.join(sandbox, "runtime", "data", "backups", ".restore-tmp")), "absent");
       assert.deepEqual(protectedPaths.map(state), before);
     });
   }
+
+  await t.test("malformed ZIP is classified as an invalid backup", async () => {
+    const archive = path.join(sandbox, "malformed.zip");
+    fs.writeFileSync(archive, "not a ZIP archive");
+    await assert.rejects(validateBackupArchive({ id: "fixture-backup" }, archive), (error) => {
+      assert.equal(error.code, "BACKUP_ARCHIVE_INVALID");
+      return true;
+    });
+  });
 });

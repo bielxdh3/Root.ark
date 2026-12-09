@@ -383,6 +383,10 @@ function findDeltaAuditMatches(id) {
   } finally { db.close(); }
 }
 
+function invalidRestoreArchive(message, cause) {
+  return Object.assign(new Error(message, cause ? { cause } : undefined), { code: "BACKUP_ARCHIVE_INVALID" });
+}
+
 function assertJsonRestoreCompatible(extractedRoot) {
   const db = openStore(false);
   let archiveIndex;
@@ -393,11 +397,11 @@ function assertJsonRestoreCompatible(extractedRoot) {
     const find = db?.prepare("SELECT event FROM delta WHERE id=?");
     const testCollision = (entry) => {
       if (typeof entry?.id !== "string" || !entry.id || Buffer.byteLength(entry.id) > MAX_ID_BYTES) {
-        throw new Error("Invalid restored JSON audit identity");
+        throw invalidRestoreArchive("Invalid restored JSON audit identity");
       }
       const delta = find?.get(entry.id);
       if (delta && !sameEvidence(JSON.parse(delta.event), entry)) {
-        throw new Error("JSON restore audit identity collision");
+        throw invalidRestoreArchive("JSON restore audit identity collision");
       }
     };
     // The selected main JSON is bounded by the existing active-audit limit.
@@ -408,17 +412,17 @@ function assertJsonRestoreCompatible(extractedRoot) {
     if (fs.existsSync(candidateMain)) {
       withPinnedJson(candidateMain, (fd) => {
         const fileSize = fs.fstatSync(fd).size;
-        if (fileSize > 512 * 1024 * 1024) throw new Error("Restored active JSON audit history too large");
+        if (fileSize > 512 * 1024 * 1024) throw invalidRestoreArchive("Restored active JSON audit history too large");
         const bytes = fs.readFileSync(fd);
         let entries;
         try { entries = JSON.parse(bytes.toString("utf8")); }
-        catch { throw new Error("Invalid restored active JSON audit history"); }
-        if (!entries || !Array.isArray(entries.logs)) throw new Error("Invalid restored active JSON audit history");
+        catch { throw invalidRestoreArchive("Invalid restored active JSON audit history"); }
+        if (!entries || !Array.isArray(entries.logs)) throw invalidRestoreArchive("Invalid restored active JSON audit history");
         for (const entry of entries.logs) {
           testCollision(entry);
           const previous = mainEvents.get(entry.id);
           if (previous && !sameEvidence(previous, entry)) {
-            throw new Error("Restored active JSON audit identity collision");
+            throw invalidRestoreArchive("Restored active JSON audit identity collision");
           }
           mainEvents.set(entry.id, entry);
         }
@@ -446,30 +450,37 @@ function assertJsonRestoreCompatible(extractedRoot) {
       wantedIds.has = (id) => typeof id === "string" && (mainEvents.has(id) || Boolean(find?.get(id)));
       // Batch inserts into the disposable on-disk B-tree. The capped pager
       // cache bounds RAM while one transaction avoids 1 fsync per legacy ID.
-      archiveIndex.transaction(() => withPinnedJson(candidateArchive, (fd) => {
-        const result = findArchivedRestoreAuditMatches(fd, wantedIds, {
-          onId(id) {
-            if (typeof id !== "string" || !id || Buffer.byteLength(id) > MAX_ID_BYTES) {
-              throw new Error("Invalid restored JSON archive audit identity");
-            }
-            try { insert.run(id); }
-            catch (error) {
-              if (error.code?.startsWith("SQLITE_CONSTRAINT")) {
-                throw new Error("JSON restore audit identity collision", { cause: error });
+      try {
+        archiveIndex.transaction(() => withPinnedJson(candidateArchive, (fd) => {
+          const result = findArchivedRestoreAuditMatches(fd, wantedIds, {
+            onId(id) {
+              if (typeof id !== "string" || !id || Buffer.byteLength(id) > MAX_ID_BYTES) {
+                throw invalidRestoreArchive("Invalid restored JSON archive audit identity");
               }
-              throw error;
-            }
-          },
-          onMatch(event) {
-            testCollision(event);
-            const active = mainEvents.get(event.id);
-            if (active && !sameEvidence(active, event)) {
-              throw new Error("Restored JSON main/archive audit identity collision");
-            }
-          },
-        });
-        return { value: null, bytesRead: result.bytesRead };
-      }))();
+              try { insert.run(id); }
+              catch (error) {
+                if (error.code?.startsWith("SQLITE_CONSTRAINT")) {
+                  throw invalidRestoreArchive("JSON restore audit identity collision", error);
+                }
+                throw error;
+              }
+            },
+            onMatch(event) {
+              testCollision(event);
+              const active = mainEvents.get(event.id);
+              if (active && !sameEvidence(active, event)) {
+                throw invalidRestoreArchive("Restored JSON main/archive audit identity collision");
+              }
+            },
+          });
+          return { value: null, bytesRead: result.bytesRead };
+        }))();
+      } catch (error) {
+        if (error?.code === "JSON_RESTORE_ARCHIVE_INVALID") {
+          throw invalidRestoreArchive("Invalid restored JSON audit archive", error);
+        }
+        throw error;
+      }
     }
   } finally {
     archiveIndex?.close();

@@ -7,7 +7,6 @@ const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
-const net = require("node:net");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
@@ -31,14 +30,19 @@ const send = (port, url, { method = "GET", headers = {}, body } = {}) => new Pro
   req.on("error", reject);
   req.end(body);
 });
-const freePort = () => new Promise((resolve, reject) => {
-  const probe = net.createServer();
-  probe.once("error", reject);
-  probe.listen(0, "127.0.0.1", () => {
-    const port = probe.address().port;
-    probe.close(() => resolve(port));
-  });
-});
+async function waitForServer(child, getStartupLog) {
+  for (let i = 0; i < 240 && child.exitCode === null; i++) {
+    const match = getStartupLog().match(/Servidor rodando em http:\/\/(?:\[[^\]]+\]|[^:\s]+):(\d+)/);
+    if (match) {
+      const port = Number(match[1]);
+      try {
+        if ((await send(port, "/login.html")).status === 200) return port;
+      } catch {}
+    }
+    await new Promise((resolve) => setTimeout(resolve, 75));
+  }
+  throw new Error("server did not start: " + getStartupLog());
+}
 
 async function fixture(t, strict) {
   const dir = createPrivateAuthorityFixture("zk65-w145-auth-metadata-");
@@ -91,8 +95,7 @@ async function fixture(t, strict) {
       folderId: "root", size: 41, reason: "fixture", scanResult: "test" }],
   }));
 
-  const port = await freePort();
-  const env = { ...process.env, NODE_ENV: "test", PORT: String(port),
+  const env = { ...process.env, NODE_ENV: "test", PORT: "0",
     DB_ENABLED: "false", CLOUD_STORAGE_PROVIDER: "local",
     UPLOAD_SCAN_ENABLED: "false", WEBDAV_ENABLED: "false",
     ROOTARK_ZK10_SYNC_CUTOVER_STRICT: strict ? "true" : "off",
@@ -114,13 +117,7 @@ async function fixture(t, strict) {
     }
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
-  let ready = false;
-  for (let i = 0; i < 240 && child.exitCode === null; i++) {
-    try { ready = (await send(port, "/login.html")).status === 200; } catch {}
-    if (ready) break;
-    await new Promise((resolve) => setTimeout(resolve, 75));
-  }
-  assert.ok(ready, "real server startup failure: " + startupLog);
+  const port = await waitForServer(child, () => startupLog);
   const sessions = {};
   for (const [username, password] of Object.entries(passwords)) {
     const body = JSON.stringify({ username, password });

@@ -74,7 +74,10 @@ test("quarantine metadata is read from the validated file descriptor and rejects
       }
       return originalLstatSync.call(this, file, ...args);
     };
-    assert.throws(() => quarantinePaths.readQuarantineMetadata(metadataPath), /not a regular file/);
+    assert.throws(() => quarantinePaths.readQuarantineMetadata(metadataPath), {
+      code: "QUARANTINE_METADATA_INVALID",
+      message: "Quarantine metadata is invalid",
+    });
   } finally {
     fs.readFileSync = originalReadFileSync;
     fs.fstatSync = originalFstatSync;
@@ -111,7 +114,10 @@ test("quarantine readers reject dangling symlinks on Windows", { skip: process.p
       const quarantinePaths = require(${JSON.stringify(path.join(ROOT, "src", "quarantine-paths"))});
       const restoreService = require(${JSON.stringify(path.join(ROOT, "services", "restoreService"))});
       fs.mkdirSync(backupService.BACKUPS_DIR, { recursive: true });
-      assert.throws(() => quarantinePaths.readQuarantineMetadata(path.join(process.cwd(), "data", "quarantine.json")), /not a regular file/);
+      assert.throws(() => quarantinePaths.readQuarantineMetadata(path.join(process.cwd(), "data", "quarantine.json")), {
+        code: "QUARANTINE_METADATA_INVALID",
+        message: "Quarantine metadata is invalid",
+      });
       assert.throws(() => restoreService.recoverQuarantineRestore(), /journal is invalid/);
       assert.equal(require("node:fs").existsSync(${JSON.stringify(stagePath)}), true);
       console.log(JSON.stringify({ ok: true }));
@@ -387,7 +393,11 @@ test("quarantine backup and restore preserve external payloads and reject incomp
         await backupService.createZipArchive(badArchivePath, badManifest, badFiles);
         const badBackup = { id: badManifest.backup_id, filename: path.basename(badArchivePath), type: "manual", status: "success", createdAt: new Date().toISOString(), sizeBytes: fs.statSync(badArchivePath).size, checksum: await backupService.calculateFileHash(badArchivePath), metadata: {} };
         backupRepository.saveBackup(badBackup);
-        await assert.rejects(restoreService.restoreBackup(badBackup.id, { confirmation: "RESTORE", username: "fixture" }), /Quarantine payload is missing/);
+        await assert.rejects(restoreService.restoreBackup(badBackup.id, { confirmation: "RESTORE", username: "fixture" }), (error) => {
+          assert.equal(error.code, "BACKUP_ARCHIVE_INVALID");
+          assert.equal(error.message, "Quarantine archive validation failed");
+          return true;
+        });
         assert.equal(fs.readFileSync(path.join(process.cwd(), "data", "runtime-only.json"), "utf8"), "before");
         assert.deepEqual(JSON.parse(fs.readFileSync(metadataPath, "utf8")), { items: [sameIdSensitiveItem] });
         assert.deepEqual(fs.readFileSync(payloadPath), payloadBytes);

@@ -56,7 +56,7 @@ for (const mode of cases) test(`never-enrolled JSON archive preflight before rea
         let outcome;
         try{ outcome=await restore.restoreBackup(saved.id,{confirmation:'RESTORE',
           failureInjector(step){if(step.startsWith('restore.data.'))destructive++;}}); }
-        catch(e){if(!rejected)throw e;assert.match(String(e.message),/collision|Invalid JSON restore audit history|Invalid restored active JSON audit history/i);}
+        catch(e){if(!rejected)throw e;assert.equal(e.code,'BACKUP_ARCHIVE_INVALID');}
         if(rejected){
           assert.equal(outcome,undefined,'unsafe restore is rejected');
           assert.equal(destructive,0,'preflight rejects before any restore.data operation');

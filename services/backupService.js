@@ -1761,11 +1761,15 @@ function listBackups() {
 function getBackupOrThrow(id) {
   // Includes direct service callers, not only HTTP GET/HEAD downloads.
   assertZk10LegacyBackupNotStrict();
-  if (!/^[a-f0-9-]{36}$/i.test(String(id || ""))) throw new Error("Backup invalido");
+  if (!/^[a-f0-9-]{36}$/i.test(String(id || ""))) {
+    throw Object.assign(new Error("Backup invalido"), { code: "BACKUP_ID_INVALID" });
+  }
   const backup = backupRepository.getBackup(id);
-  if (!backup) throw new Error("Backup nao encontrado");
+  if (!backup) throw Object.assign(new Error("Backup nao encontrado"), { code: "BACKUP_NOT_FOUND" });
   const archivePath = getArchivePath(backup.filename);
-  if (!archivePath || !fs.existsSync(archivePath)) throw new Error("Arquivo de backup nao encontrado");
+  if (!archivePath || !fs.existsSync(archivePath)) {
+    throw Object.assign(new Error("Arquivo de backup nao encontrado"), { code: "BACKUP_ARCHIVE_NOT_FOUND" });
+  }
   return { backup, archivePath };
 }
 
@@ -1845,7 +1849,9 @@ async function deleteBackup(id, options = {}) {
     inventoryLease = await restoreProviderOrphans.acquireInventoryLock();
     const inventory = restoreProviderOrphans.getInventoryStatus(cloudStorage);
     if (inventory.state === "unknown" && inventory.backupId === String(id)) {
-      throw new Error("Backup is the unresolved provider inventory baseline and cannot be deleted");
+      throw Object.assign(new Error("Backup is the unresolved provider inventory baseline and cannot be deleted"), {
+        code: "BACKUP_PROVIDER_BASELINE_UNRESOLVED",
+      });
     }
     const { backup, archivePath } = getBackupOrThrow(id);
     await deleteBackupTransaction(backup, archivePath, inventoryLease);

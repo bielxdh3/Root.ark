@@ -270,3 +270,203 @@ test("backup HEAD metadata checks do not create download audit events", async ()
   await downloadHandler({ method: "GET", params: { id: "fixture-id" } }, response);
   assert.equal(auditEvents.filter((event) => event[0] === "backup.downloaded").length, 1, "GET still records backup downloads");
 });
+
+test("backup route failures return generic server errors and retain sanitized diagnostics", async () => {
+  const handlers = new Map();
+  const auditEvents = [];
+  const diagnostics = [];
+  const internalPath = "C:\\Users\\Jane Doe\\Root.ark\\data\\backup.zip";
+  const internalUncPath = "\\\\fixture-host\\private-share\\Jane Doe\\Root.ark\\data\\backup.zip";
+  let restoreFailure = null;
+  const fail = (statusCode) => Object.assign(new Error(`mocked EIO while reading ${internalPath} and ${internalUncPath}`), {
+    code: "EIO",
+    ...(statusCode ? { statusCode } : {}),
+  });
+  registerBackupRoutes({
+    get(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+    post(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+    delete(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+  }, {
+    auditLog(...event) { auditEvents.push(event); },
+    authenticate() {},
+    backupService: {
+      async createBackup() { throw fail(); },
+      getBackupOrThrow() { throw fail(); },
+      async deleteBackup() { throw fail(); },
+    },
+    getAuditActor() { return { username: "fixture-manager" }; },
+    requireBackupAccess() {},
+    revalidateBackupAccess() { return null; },
+    restoreService: {
+      async getBackupManifest() { throw fail(503); },
+      async restoreBackup() { throw restoreFailure || fail(); },
+      getWholeRestorePhase() { return null; },
+    },
+    waitForRequestQuiescence: async () => true,
+  });
+
+  const requests = [
+    ["POST", "/backups", { body: {}, user: { username: "fixture-manager" } }, 500, "Não foi possível criar o backup."],
+    ["GET", "/backups/:id/download", { method: "GET", params: { id: "fixture-id" } }, 500, "Nao foi possivel baixar o backup."],
+    ["GET", "/backups/:id/manifest", { params: { id: "fixture-id" } }, 503, "Nao foi possivel carregar o manifesto do backup."],
+    ["POST", "/backups/:id/restore", { params: { id: "fixture-id" }, body: { confirmation: "RESTORE" }, user: { username: "fixture-manager" } }, 500, "Nao foi possivel restaurar o backup."],
+    ["DELETE", "/backups/:id", { params: { id: "fixture-id" } }, 500, "Nao foi possivel excluir o backup."],
+  ];
+  const originalConsoleError = console.error;
+  console.error = (...args) => diagnostics.push(args.join(" "));
+  try {
+    for (const [_method, route, request, expectedStatus, expectedError] of requests) {
+      const response = {
+        statusCode: null,
+        body: null,
+        status(code) { this.statusCode = code; return this; },
+        json(body) { this.body = body; return this; },
+      };
+      await handlers.get(route)(request, response);
+      assert.equal(response.statusCode, expectedStatus, `${route} must preserve its internal failure status`);
+      assert.deepEqual(response.body, { error: expectedError });
+      assert.equal(JSON.stringify(response.body).includes(internalPath), false);
+    }
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  restoreFailure = Object.assign(new Error("Confirmacao invalida. Digite RESTORE para restaurar."), {
+    code: "RESTORE_CONFIRMATION_INVALID",
+  });
+  const rejectedRestore = {
+    statusCode: null,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+  await handlers.get("/backups/:id/restore")({
+    params: { id: "fixture-id" },
+    body: { confirmation: "wrong" },
+    user: { username: "fixture-manager" },
+  }, rejectedRestore);
+  assert.equal(rejectedRestore.statusCode, 400, "expected client errors must keep their existing status");
+  assert.deepEqual(rejectedRestore.body, { error: "Confirmacao invalida. Digite RESTORE para restaurar." });
+
+  assert.equal(diagnostics.length, requests.length, "every internal failure must retain a server-side diagnostic");
+  assert(diagnostics.every((entry) => entry.includes("EIO")), "diagnostics should retain the safe error code");
+  assert.equal(diagnostics.join(" ").includes(internalPath), false, "diagnostics must redact private absolute paths");
+  assert.doesNotMatch(diagnostics.join(" "), /Jane Doe|Root\.ark|fixture-host|private-share/,
+    "diagnostics must not retain path fragments with spaces or UNC roots");
+  assert.equal(JSON.stringify(auditEvents).includes(internalPath), false, "audit events must not retain private absolute paths");
+  assert.equal(JSON.stringify(auditEvents).includes(internalUncPath), false, "audit events must not retain UNC paths");
+});
+
+test("unresolved provider baseline deletion keeps its client error contract", async () => {
+  let deleteHandler;
+  const failure = Object.assign(new Error("Backup is the unresolved provider inventory baseline and cannot be deleted"), {
+    code: "BACKUP_PROVIDER_BASELINE_UNRESOLVED",
+  });
+  registerBackupRoutes({
+    get() {},
+    post() {},
+    delete(route, ...handlers) { if (route === "/backups/:id") deleteHandler = handlers.at(-1); },
+  }, {
+    auditLog() {},
+    authenticate() {},
+    backupService: { async deleteBackup() { throw failure; } },
+    getAuditActor() { return { username: "fixture-manager" }; },
+    requireBackupAccess() {},
+    restoreService: {},
+    waitForRequestQuiescence: async () => true,
+  });
+
+  const response = {
+    statusCode: null,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+  await deleteHandler({ params: { id: "fixture-id" } }, response);
+
+  assert.equal(response.statusCode, 400);
+  assert.deepEqual(response.body, { error: failure.message });
+});
+
+test("backup lookup client failures retain their existing route statuses", async () => {
+  const handlers = new Map();
+  const notFound = Object.assign(new Error("Backup nao encontrado"), { code: "BACKUP_NOT_FOUND" });
+  registerBackupRoutes({
+    get(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+    post(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+    delete(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+  }, {
+    auditLog() {},
+    authenticate() {},
+    backupService: {
+      getBackupOrThrow() { throw notFound; },
+      async deleteBackup() { throw notFound; },
+    },
+    getAuditActor() { return { username: "fixture-manager" }; },
+    requireBackupAccess() {},
+    restoreService: { async getBackupManifest() { throw notFound; } },
+    waitForRequestQuiescence: async () => true,
+  });
+
+  for (const [route, request, expectedStatus] of [
+    ["/backups/:id/download", { method: "GET", params: { id: "fixture-id" } }, 404],
+    ["/backups/:id/manifest", { params: { id: "fixture-id" } }, 400],
+    ["/backups/:id", { params: { id: "fixture-id" } }, 400],
+  ]) {
+    const response = {
+      statusCode: null,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; },
+    };
+    await handlers.get(route)(request, response);
+    assert.equal(response.statusCode, expectedStatus);
+    assert.deepEqual(response.body, { error: "Backup nao encontrado" });
+  }
+});
+
+test("restore and manifest validation rejections remain actionable client errors", async () => {
+  const handlers = new Map();
+  const archiveFailure = Object.assign(new Error("unsafe archive path: C:\\private\\backup.zip"), {
+    code: "BACKUP_ARCHIVE_INVALID",
+  });
+  const inventoryFailure = Object.assign(new Error("Cloud provider inventory is unknown after restore; reconciliation is required"), {
+    code: "PROVIDER_INVENTORY_UNKNOWN",
+  });
+  const restoreFailures = [inventoryFailure, archiveFailure];
+  registerBackupRoutes({
+    get(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+    post(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+    delete() {},
+  }, {
+    auditLog() {},
+    authenticate() {},
+    backupService: {},
+    getAuditActor() { return { username: "fixture-manager" }; },
+    requireBackupAccess() {},
+    revalidateBackupAccess() { return null; },
+    restoreService: {
+      async getBackupManifest() { throw archiveFailure; },
+      async restoreBackup() { throw restoreFailures.shift(); },
+      getWholeRestorePhase() { return null; },
+    },
+    waitForRequestQuiescence: async () => true,
+  });
+
+  for (const [route, request, expectedError] of [
+    ["/backups/:id/manifest", { params: { id: "fixture-id" } }, "Nao foi possivel validar o arquivo do backup."],
+    ["/backups/:id/restore", { params: { id: "fixture-id" }, body: { confirmation: "RESTORE" }, user: { username: "fixture-manager" } }, inventoryFailure.message],
+    ["/backups/:id/restore", { params: { id: "fixture-id" }, body: { confirmation: "RESTORE" }, user: { username: "fixture-manager" } }, "Nao foi possivel validar o arquivo do backup."],
+  ]) {
+    const response = {
+      statusCode: null,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; },
+    };
+    await handlers.get(route)(request, response);
+    assert.equal(response.statusCode, 400);
+    assert.deepEqual(response.body, { error: expectedError });
+    assert.equal(JSON.stringify(response.body).includes("C:\\private"), false);
+  }
+});

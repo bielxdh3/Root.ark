@@ -1,5 +1,24 @@
 const { isZk10LegacyBackupStrict } = require("../services/zk10LegacyBackupDeny");
 
+function safeBackupErrorCode(error, fallback = "BACKUP_OPERATION_FAILED") {
+  return typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : fallback;
+}
+
+function logBackupFailure(operation, error) {
+  console.error(`[backup] ${operation} failed (${safeBackupErrorCode(error)})`);
+}
+
+function respondBackupFailure(res, error, operation, message, clientStatuses = {}, clientMessages = {}) {
+  const clientStatus = Object.hasOwn(clientStatuses, error?.code) ? clientStatuses[error.code] : null;
+  if (clientStatus) return res.status(clientStatus).json({ error: clientMessages[error.code] || error.message });
+
+  logBackupFailure(operation, error);
+  const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode <= 599
+    ? error.statusCode
+    : 500;
+  return res.status(status).json({ error: message });
+}
+
 function registerBackupRoutes(app, context) {
   const {
     auditLog,
@@ -65,14 +84,14 @@ function registerBackupRoutes(app, context) {
         });
         return;
       }
-      const errorCode = typeof error.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code)
-        ? error.code
-        : "BACKUP_CREATE_FAILED";
+      const errorCode = safeBackupErrorCode(error, "BACKUP_CREATE_FAILED");
       const locked = errorCode === "BACKUP_LOCKED";
+      if (!locked) logBackupFailure("create", error);
       auditLog("backup.failed", getAuditActor(req), { type: "backup", id: error.backup?.id || null }, "created", "failure", {
         errorCode,
       });
-      res.status(locked ? 409 : 500).json({
+      const status = locked ? 409 : Number.isInteger(error.statusCode) && error.statusCode >= 500 && error.statusCode <= 599 ? error.statusCode : 500;
+      res.status(status).json({
         error: locked ? "Já existe uma operação de backup em andamento. Tente novamente." : "Não foi possível criar o backup.",
       });
     }
@@ -88,7 +107,11 @@ function registerBackupRoutes(app, context) {
       }
       res.download(archivePath, backup.filename);
     } catch (error) {
-      res.status(404).json({ error: error.message });
+      respondBackupFailure(res, error, "download", "Nao foi possivel baixar o backup.", {
+        BACKUP_ID_INVALID: 404,
+        BACKUP_NOT_FOUND: 404,
+        BACKUP_ARCHIVE_NOT_FOUND: 404,
+      });
     }
   });
 
@@ -97,7 +120,16 @@ function registerBackupRoutes(app, context) {
       const manifest = await restoreService.getBackupManifest(req.params.id);
       res.json(manifest);
     } catch (error) {
-      res.status(400).json({ error: error.message });
+      respondBackupFailure(res, error, "manifest", "Nao foi possivel carregar o manifesto do backup.", {
+        BACKUP_ID_INVALID: 400,
+        BACKUP_NOT_FOUND: 400,
+        BACKUP_ARCHIVE_NOT_FOUND: 400,
+        BACKUP_ARCHIVE_INVALID: 400,
+        SYNC_ATTESTATION_FAILED: 400,
+      }, {
+        BACKUP_ARCHIVE_INVALID: "Nao foi possivel validar o arquivo do backup.",
+        SYNC_ATTESTATION_FAILED: "Nao foi possivel validar o arquivo do backup.",
+      });
     }
   });
 
@@ -142,28 +174,44 @@ function registerBackupRoutes(app, context) {
       // failed event for a restore already committed as restart_required.
       if (!restorePhase && !error.restoreOutcomeRecorded) {
         auditLog("backup.restore.failed", getAuditActor(req), { type: "backup", id: req.params.id }, "restore", "failure", {
-          error: error.code === "RESTORE_AUTHORIZATION_REVOKED" ? error.code : error.message,
+          error: safeBackupErrorCode(error, "BACKUP_RESTORE_FAILED"),
           cleanupPending: Boolean(error.authorizationCleanupPending),
         });
       }
       if (restorePhase === "restart_required") {
+        logBackupFailure("restore", error);
         res.status(503).json({
           error: "Backup restaurado, mas a limpeza temporária falhou. Reinicie todas as instâncias; o serviço tentará remover a área temporária antes de aceitar novas solicitações.",
           restartRequired: true,
           cleanupPending: true,
         });
       } else if (restorePhase) {
+        logBackupFailure("restore", error);
         res.status(503).json({
           error: "A restauração permanece bloqueada para recuperação. Reinicie todas as instâncias e revise o estado antes de tentar novamente.",
           recoveryRequired: true,
         });
       } else if (error.code === "RESTORE_AUTHORIZATION_REVOKED") {
+        if (error.statusCode >= 500) logBackupFailure("restore-authorization", error);
         res.status(error.statusCode).json({
           error: error.message,
           ...(error.authorizationCleanupPending ? { cleanupPending: true } : {}),
         });
       } else {
-        res.status(error.code === "BACKUP_LOCKED" ? 409 : 400).json({ error: error.message });
+        respondBackupFailure(res, error, "restore", "Nao foi possivel restaurar o backup.", {
+          BACKUP_LOCKED: 409,
+          BACKUP_ID_INVALID: 400,
+          BACKUP_NOT_FOUND: 400,
+          BACKUP_ARCHIVE_NOT_FOUND: 400,
+          BACKUP_ARCHIVE_INVALID: 400,
+          SYNC_ATTESTATION_FAILED: 400,
+          PROVIDER_INVENTORY_UNKNOWN: 400,
+          RESTORE_CONFIRMATION_INVALID: 400,
+          RESTORE_RESTART_REQUIRED: 400,
+        }, {
+          BACKUP_ARCHIVE_INVALID: "Nao foi possivel validar o arquivo do backup.",
+          SYNC_ATTESTATION_FAILED: "Nao foi possivel validar o arquivo do backup.",
+        });
       }
     }
   });
@@ -176,7 +224,13 @@ function registerBackupRoutes(app, context) {
       });
       res.json({ message: "Backup excluido", backup });
     } catch (error) {
-      res.status(error.code === "BACKUP_LOCKED" ? 409 : 400).json({ error: error.message });
+      respondBackupFailure(res, error, "delete", "Nao foi possivel excluir o backup.", {
+        BACKUP_LOCKED: 409,
+        BACKUP_ID_INVALID: 400,
+        BACKUP_NOT_FOUND: 400,
+        BACKUP_ARCHIVE_NOT_FOUND: 400,
+        BACKUP_PROVIDER_BASELINE_UNRESOLVED: 400,
+      });
     }
   });
 }
