@@ -21,6 +21,7 @@ if (ROOTARK_RESTORE_INSTANCE_COUNT !== "1") {
   throw new Error("Multiple server instances are unsupported while authentication state is process-local.");
 }
 const express = require("express");
+const { PUBLISHED_SAMPLE_PASSWORDS, isAccountPasswordAllowed } = require("./src/services/accountPasswordPolicy");
 const { shouldDeferZk1JsonParsing } = require("./src/middlewares/zk1DeferredJsonParsing");
 const { rateLimit } = require("express-rate-limit");
 const UploadChunkSlidingWindowStore = require("./src/middlewares/uploadChunkSlidingWindowStore");
@@ -254,7 +255,6 @@ const UPLOAD_SUSPICIOUS_EXTENSIONS = new Set(
 );
 const NODE_ENV = String(process.env.NODE_ENV || "").trim().toLowerCase();
 const IS_PRODUCTION = NODE_ENV === "production";
-const PUBLISHED_SAMPLE_PASSWORDS = ["admin123", "user123"];
 if (!new Set(["clamav", "disabled"]).has(UPLOAD_SCAN_PROVIDER)) {
   throw new Error("UPLOAD_SCAN_PROVIDER must be 'clamav' or the explicit development-only value 'disabled'");
 }
@@ -756,10 +756,6 @@ function hasPublishedSampleCredentials(users) {
   return users.some((user) => PUBLISHED_SAMPLE_PASSWORDS.some((password) => bcrypt.compareSync(password, String(user?.password || ""))));
 }
 
-function isPublishedSamplePassword(password) {
-  return typeof password === "string" && PUBLISHED_SAMPLE_PASSWORDS.includes(password);
-}
-
 function getDefaultUsers() {
   if (!developmentBootstrapDefaultsEnabled()) {
     throw new Error("No users are configured. Provide an explicit user seed or enable local development bootstrap.");
@@ -770,7 +766,7 @@ function getDefaultUsers() {
   if (NODE_ENV === "development") {
     adminPassword = process.env.ROOTARK_DEV_BOOTSTRAP_ADMIN_PASSWORD || "";
     userPassword = process.env.ROOTARK_DEV_BOOTSTRAP_USER_PASSWORD || "";
-    if ([adminPassword, userPassword].some((password) => password.length < 16 || isPublishedSamplePassword(password)) || adminPassword === userPassword) {
+    if ([adminPassword, userPassword].some((password) => !isAccountPasswordAllowed(password)) || adminPassword === userPassword) {
       throw new Error("Development bootstrap requires distinct passwords of at least 16 characters that are not published samples.");
     }
   }
@@ -7131,8 +7127,8 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   if (isAdminEscalationBlocked(req, role)) {
     return res.status(403).json({ error: "Somente administradores podem criar administradores" });
   }
-  if (isPublishedSamplePassword(password)) {
-    return res.status(400).json({ error: "Senha de amostra publicada nao permitida" });
+  if (!isAccountPasswordAllowed(password)) {
+    return res.status(400).json({ error: "Senha deve ter pelo menos 16 caracteres e nao pode ser uma senha de amostra publicada" });
   }
 
   if (loadUsers().find((u) => u.username === username)) {
@@ -7189,8 +7185,8 @@ app.put("/users/:username", authenticate, requirePermission("manageUsers"), asyn
   }
 
   const { password, role, permissions } = req.body;
-  if (isPublishedSamplePassword(password)) {
-    return res.status(400).json({ error: "Senha de amostra publicada nao permitida" });
+  if (password && !isAccountPasswordAllowed(password)) {
+    return res.status(400).json({ error: "Senha deve ter pelo menos 16 caracteres e nao pode ser uma senha de amostra publicada" });
   }
   let passwordHash = null;
   if (password) {
