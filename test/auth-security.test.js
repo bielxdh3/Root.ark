@@ -148,6 +148,78 @@ test("revoked and disabled users cannot use old tokens", () => {
   assert.equal(authenticateRequest({ user: { username: "alice", sessionVersion: 3 } }).code, 401);
 });
 
+test("user creation and password updates enforce the 16-character account password policy", { timeout: 30_000 }, async (t) => {
+  const adminPassword = crypto.randomBytes(24).toString("base64url");
+  const admin = {
+    username: "admin",
+    password: bcrypt.hashSync(adminPassword, 10),
+    role: "admin",
+    permissions: { manageUsers: true },
+    sessionVersion: 0,
+  };
+  const cwd = createSandbox([admin]);
+  const port = await getUnusedPort();
+  const jwtSecret = crypto.randomBytes(48).toString("base64url");
+  const child = spawn(process.execPath, [SERVER], {
+    cwd,
+    env: { ...process.env, PORT: String(port), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", JWT_SECRET: jwtSecret },
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  t.after(async () => {
+    if (child.exitCode === null) {
+      await new Promise((resolve) => {
+        child.once("exit", resolve);
+        child.kill();
+      });
+    }
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+
+  assert.equal((await waitForServer(port)).status, 200);
+  const session = await login(port, "admin", adminPassword);
+  const headers = {
+    cookie: session.cookie,
+    origin: `http://127.0.0.1:${port}`,
+    "x-csrf-token": session.csrf,
+    "content-type": "application/json",
+  };
+  const shortPassword = "x".repeat(15);
+  const createShortBody = JSON.stringify({ username: "short-password-user", password: shortPassword, role: "user" });
+  const createShort = await request(port, "/users", {
+    method: "POST",
+    headers: { ...headers, "content-length": Buffer.byteLength(createShortBody) },
+    body: createShortBody,
+  });
+  const updateShortBody = JSON.stringify({ password: shortPassword });
+  const updateShort = await request(port, "/users/admin", {
+    method: "PUT",
+    headers: { ...headers, "content-length": Buffer.byteLength(updateShortBody) },
+    body: updateShortBody,
+  });
+  assert.deepEqual([createShort.status, updateShort.status], [400, 400]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(cwd, "data", "users.json"), "utf8")).some((user) => user.username === "short-password-user"), false);
+  assert.ok((await login(port, "admin", adminPassword)).cookie);
+
+  const boundaryPassword = "p".repeat(16);
+  const createBoundaryBody = JSON.stringify({ username: "boundary-password-user", password: boundaryPassword, role: "user" });
+  const createBoundary = await request(port, "/users", {
+    method: "POST",
+    headers: { ...headers, "content-length": Buffer.byteLength(createBoundaryBody) },
+    body: createBoundaryBody,
+  });
+  assert.equal(createBoundary.status, 201);
+
+  const updateBoundaryBody = JSON.stringify({ password: boundaryPassword });
+  const updateBoundary = await request(port, "/users/admin", {
+    method: "PUT",
+    headers: { ...headers, "content-length": Buffer.byteLength(updateBoundaryBody) },
+    body: updateBoundaryBody,
+  });
+  assert.equal(updateBoundary.status, 200);
+  assert.ok((await login(port, "admin", boundaryPassword)).cookie);
+});
+
 test("deleted usernames cannot resurrect old HTTP or WebSocket sessions", { timeout: 30_000 }, async (t) => {
   const password = crypto.randomBytes(24).toString("base64url");
   const recreatedPassword = crypto.randomBytes(24).toString("base64url");
