@@ -2,6 +2,35 @@
 
 Date: 2026-12-07
 
+## 2026-12-10 acceptance map
+
+This current checkpoint supersedes the branch and `Root/main` snapshots in the historical sections below. The task branch and published `Root/main` were both `5978eb7a252f4f35db7193ebed0770f0b410a228` when checked. Issue #63 remains open. PR #353 (architecture proposal) and PR #397 (search and related regression tests) are merged; both are evidence for the boundaries below, not authorization for general protected search. The repository had no open pull requests at this check, so no equivalent open #63 PR was present.
+
+### Boundary and evidence map
+
+| Surface | Current behavior and evidence | Acceptance state |
+| --- | --- | --- |
+| Ordinary filename search | The SQLite FTS5 index covers server-readable basenames. Search still runs the existing visibility checks and literal substring filter. `test/issue-63-fts-search.test.js` covers FTS matching, folder scope, literal hostile input, protected-row exclusion, and reconciliation; `test/issue-63-ordinary-search-http.test.js` covers authenticated match/miss and anonymous denial. | Existing behavior only. FTS and HTTP tests were not rerun on this checkpoint because the native `better-sqlite3` module is absent from this checkout. |
+| Legacy encrypted-file names on `/files/search` | `listSearchVisibleFiles()` excludes metadata-marked encrypted names from FTS rows, then deliberately retains those files as candidates; `handleFileSearch()` receives `q` in the ordinary GET route and filters candidate names. This is existing generic-search behavior. | Owner must classify these legacy records as server-readable names or part of the protected corpus before changing this route or claiming it satisfies protected-query privacy. This PR leaves it unchanged. |
+| Protected local index and query | Protected local search authenticates the signed listing, opens only locally with the supplied key, and compares the term locally. The listing reader is called with an empty search term. After correcting the isolated source copy to include the batch search's imported preview helper, the focused run of `test/issue-63-protected-local-search.test.js` and `test/issue-63-local-content-batch.test.js` passed **32/32** on Node 22.23.5 in a network-isolated container with a read-only source mount and bounded temporary storage/resources; the initial incomplete copy failed before that file reached its assertions. | Existing local boundary has focused regression evidence. This does not approve a broader searchable corpus or offline behavior. |
+| Browser result flow and actual HTTP/FTS integration | Repository tests cover browser selection and the ordinary HTTP path, but neither browser execution nor the FTS HTTP test was run for this checkpoint. | Current-owner browser/device acceptance and exact-head FTS/HTTP validation remain open. |
+
+The protected-query checks above prove local behavior for the covered client paths; they do not resolve the legacy encrypted-name classification or establish a policy for every route. Do not send protected query text to `/files/search`, and do not widen its encrypted-name behavior as part of this acceptance update.
+
+### Owner decisions required before a broader implementation issue
+
+These remain explicit owner choices, not defaults supplied by this report:
+
+1. Protected corpus: searchable fields and file-format allow-list, including whether legacy encrypted-file names belong to the protected corpus.
+2. Query policy: supported matching modes, normalization, length bounds, and the accepted query/result leakage budget.
+3. Offline authorization: whether offline search is permitted, its lease/freshness rules, and what cached results may remain visible.
+4. Device behavior: whether indexes remain device-local or may transfer, and the authorization and revocation rules for any transfer.
+5. Index lifecycle: key/envelope and version binding, rebuild and invalidation events, deletion/retention semantics, and treatment of history, trash, and revoked devices.
+6. Resource and acceptance bounds: maximum index size, work/time and memory limits, performance targets, and owner-run browser/device/operational checks.
+7. Separate implementation authorization with a scoped issue, threat model, acceptance criteria, and regression plan.
+
+No product policy or route behavior is changed by this map. Keep Issue #63 open until its owner decisions and the implementation and manual acceptance gates are recorded. The next eligible step is owner resolution of the numbered choices; the validation evidence alone does not close the plan-tree item.
+
 ## Reviewed state
 
 - Proposal reviewed read-only at PR #353 head `2eed7879f4444fc6c06c21c2e294b4e784d5b38e`, file `docs/architecture/protected-search-architecture-proposal.md`; PR base SHA reported by GitHub: `cdde98f82cb6cd81573d0aca90d0355db9ce7ba5`.
