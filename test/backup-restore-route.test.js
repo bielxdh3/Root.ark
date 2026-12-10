@@ -4,7 +4,25 @@ const http = require("node:http");
 const { once } = require("node:events");
 const { rateLimit } = require("express-rate-limit");
 const test = require("node:test");
-const registerBackupRoutes = require("../src/routes/backups");
+const registerBackupRoutesImpl = require("../src/routes/backups");
+const testRestoreRequestBudget = rateLimit({ windowMs: 60_000, limit: 1_000 });
+
+function registerBackupRoutes(app, context) {
+  assert.equal(typeof context.restoreRequestBudget, "function",
+    "every backup route test must provide its restore request budget");
+  const validatingApp = new Proxy(app, {
+    get(target, method, receiver) {
+      const register = Reflect.get(target, method, receiver);
+      if (!new Set(["get", "post", "delete"]).has(method)) return register;
+      return (route, ...handlers) => {
+        assert.ok(handlers.every((handler) => typeof handler === "function"),
+          `${route} must register only callable handlers`);
+        return register.call(target, route, ...handlers);
+      };
+    },
+  });
+  return registerBackupRoutesImpl(validatingApp, context);
+}
 
 test("restore route applies its request budget after the existing authorization gates", () => {
   const routes = new Map();
@@ -129,6 +147,7 @@ test("created backup with a post-processing failure returns a structured warning
     backupService: { async createBackup() { throw failure; } },
     getAuditActor() { return { username: "fixture-manager" }; },
     requireBackupAccess() {},
+    restoreRequestBudget: testRestoreRequestBudget,
     restoreService: {},
     waitForRequestQuiescence: async () => true,
   });
@@ -166,6 +185,7 @@ test("failed backup creation returns a stable error without filesystem details i
     backupService: { async createBackup() { throw failure; } },
     getAuditActor() { return { username: "fixture-manager" }; },
     requireBackupAccess() {},
+    restoreRequestBudget: testRestoreRequestBudget,
     restoreService: {},
     waitForRequestQuiescence: async () => true,
   });
@@ -201,6 +221,7 @@ test("committed restore cleanup failure returns restart-required service unavail
     backupService: {},
     getAuditActor() { return { username: "fixture-manager" }; },
     requireBackupAccess() {},
+    restoreRequestBudget: testRestoreRequestBudget,
     restoreService: {
       async restoreBackup() { throw new Error("injected staging cleanup failure"); },
       getWholeRestorePhase() { return "restart_required"; },
@@ -254,6 +275,7 @@ test("backup restore revalidates current authorization after request quiescence"
         backupService: {},
         getAuditActor() { return { username: "fixture-manager" }; },
         requireBackupAccess() {},
+        restoreRequestBudget: testRestoreRequestBudget,
         revalidateBackupAccess() {
           return authorizationRevoked ? scenario : null;
         },
@@ -316,6 +338,7 @@ test("backup restore reports a sanitized 503 when authorization cleanup is pendi
     backupService: {},
     getAuditActor() { return { username: "fixture-manager" }; },
     requireBackupAccess() {},
+    restoreRequestBudget: testRestoreRequestBudget,
     revalidateBackupAccess() { return null; },
     restoreService: {
       async restoreBackup() {
@@ -365,6 +388,7 @@ test("backup HEAD metadata checks do not create download audit events", async ()
     },
     getAuditActor() { return { username: "fixture-manager" }; },
     requireBackupAccess() {},
+    restoreRequestBudget: testRestoreRequestBudget,
     restoreService: {},
     waitForRequestQuiescence: async () => true,
   });
@@ -401,6 +425,7 @@ test("backup route failures return generic server errors and retain sanitized di
     },
     getAuditActor() { return { username: "fixture-manager" }; },
     requireBackupAccess() {},
+    restoreRequestBudget: testRestoreRequestBudget,
     revalidateBackupAccess() { return null; },
     restoreService: {
       async getBackupManifest() { throw fail(503); },
@@ -477,6 +502,7 @@ test("unresolved provider baseline deletion keeps its client error contract", as
     backupService: { async deleteBackup() { throw failure; } },
     getAuditActor() { return { username: "fixture-manager" }; },
     requireBackupAccess() {},
+    restoreRequestBudget: testRestoreRequestBudget,
     restoreService: {},
     waitForRequestQuiescence: async () => true,
   });
@@ -509,6 +535,7 @@ test("backup lookup client failures retain their existing route statuses", async
     },
     getAuditActor() { return { username: "fixture-manager" }; },
     requireBackupAccess() {},
+    restoreRequestBudget: testRestoreRequestBudget,
     restoreService: { async getBackupManifest() { throw notFound; } },
     waitForRequestQuiescence: async () => true,
   });
@@ -549,6 +576,7 @@ test("restore and manifest validation rejections remain actionable client errors
     backupService: {},
     getAuditActor() { return { username: "fixture-manager" }; },
     requireBackupAccess() {},
+    restoreRequestBudget: testRestoreRequestBudget,
     revalidateBackupAccess() { return null; },
     restoreService: {
       async getBackupManifest() { throw archiveFailure; },
