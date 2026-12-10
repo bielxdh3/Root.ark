@@ -553,6 +553,7 @@ Prerequisites: critical security fixes complete and disposable local workspace a
 ### Phase 3.2: Trash and file lifecycle
 
 - `[BLOCKED]` Verify file and folder move to trash.
+- `[IMPLEMENTED-UNVERIFIED]` Issue #394 adds rollback when trash-registry persistence fails during file or folder deletion, preserving file data and metadata while keeping public-link revocation conservative. `test/trash-persistence-failure.test.js` reproduced both missing-source failures on the current base; green verification is blocked by the unresponsive isolated Docker runner.
 - `[BLOCKED]` Verify restore conflicts and metadata preservation.
 - `[BLOCKED]` Verify permanent-delete authorization.
 - `[BLOCKED]` Verify public links, preview, download, versions, and cloud references do not bypass trash state.
