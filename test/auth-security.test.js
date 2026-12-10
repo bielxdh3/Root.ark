@@ -480,7 +480,7 @@ test("demoting an administrator clears role-derived permissions from persisted u
   };
   assert.equal(JSON.parse(response.body).user.role, "user");
   assert.deepEqual(JSON.parse(response.body).user.permissions, expectedPermissions);
-  const persistedUsers = JSON.parse(fs.readFileSync(path.join(cwd, "data", "users.json"), "utf8"));
+  const persistedUsers = JSON.parse(fs.readFileSync(path.join(cwd, "data", "users.local.json"), "utf8"));
   assert.deepEqual(persistedUsers.find((user) => user.username === "former-admin").permissions, expectedPermissions);
 });
 
