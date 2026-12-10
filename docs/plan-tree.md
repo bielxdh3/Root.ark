@@ -286,6 +286,11 @@ Reviewed against published `Root/main` `5e2a6542114ce9b0df77e822d1941a727a0cc7d3
 - The signed client-side per-object restore flow exists, but it does not provide atomic batch/global rollback or independent off-host recovery custody.
 - The [issue #67 acceptance-evidence map](validation/2026-12-07-issue-67-acceptance-evidence.md) evaluates each issue criterion against `Root/main` `063615dc903ef63cbadd608b9ce2eb39f86a5f88`; it records partial foundations separately from unmet protected-retention and external-custody gates. This is documentation only and does not close the issue.
 
+## 2026-12-10 Issue #67 SQLite recovery-spend parity checkpoint
+
+- `[PARTIAL TEST EVIDENCE]` Disposable integration test `test/issue-67-sqlite-resume-migration-restart.test.js` passed **1/1** on Windows Node 24.14.1. It migrates a disposable SQLite database from schema version 7 through versions 8–10, compares the recovery-factor update with the JSON account-proof helper, then reopens SQLite and retries a staged JSON resume after a simulated final JSON write failure; the SQLite grant returns `already` and the recovery factor remains consumed once. The Node 22 container attempt timed out without a test verdict; Node 22 local validation remains open.
+- This is one bounded parity/restart case, not full JSON/SQLite parity or production SQLite approval. Issue [#67](https://github.com/bielxdh3/Root.ark/issues/67) remains open; protected retention policy, recovery authority, off-host custody, anti-rollback, and operational durability acceptance remain unresolved.
+
 ## Current execution overlay — 2026-11-06 (unmerged drafts)
 
 The July–October closure history below is preserved for provenance, not as the active roadmap. The [ongoing main mission](rootark-main-execution-mission.md) and [exact-HEAD evidence matrix](validation/2026-11-06-rootark-wave-execution-status.md) now track the functional drafts and their remaining acceptance gates:
@@ -817,7 +822,7 @@ All items below are candidates, not commitments.
 
 Issues #1, #2, #3, #4, #6, #7, #9, #10, and #11 were closed in the live repository state by 2026-08-17; their dated checkpoint notes remain historical evidence and do not imply that separately tracked future features are implemented.
 
-1. `[NEXT]` Measure JSON/SQLite parity and migration/restart behavior with disposable fixtures; native binding availability and final SQLite production policy remain open.
+1. `[PARTIAL]` Issue #67 now has bounded disposable-fixture evidence for recovery-proof parity and schema v8 migration/restart behavior (2026-12-10 checkpoint above). Continue measuring broader JSON/SQLite parity; native binding availability and final SQLite production policy remain open.
 2. `[DONE]` Structured product discovery Rounds 1 through 3 and decision D-010 are recorded; Issues #4 and #10 were closed on 2026-08-17. Future implementation still requires a separate approved issue and its prerequisites; Issues #63 and #64 do not authorize implementation.
 3. `[BLOCKED]` Approve individual future features only after stabilization and discovery. Issues #6 and #9 were closed on 2026-08-17; any remaining or new feature work still requires its prerequisites, owner decisions, and a separate approved issue.
 
