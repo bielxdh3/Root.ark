@@ -68,6 +68,7 @@ for (const { interruptCleanup, failureAt } of [
         const app=express();app.use(express.json());
         register(app,{auditLog,authenticate(req,res,next){req.user=actor;next();},
           requireBackupAccess(req,res,next){next();},getAuditActor(){return actor;},backupService:backup,
+          restoreRequestBudget: require('express-rate-limit').rateLimit({windowMs:60_000,limit:1_000}),
           revalidateBackupAccess(){return null;},waitForRequestQuiescence:async()=>true,
           restoreService:{...restore,restoreBackup(id,opts){return restore.restoreBackup(id,{
             ...opts,failureInjector(phase){if(phase===${JSON.stringify(failureAt)})throw Error('INJECTED_JSON_RESTORE_FAILURE');}});}}});

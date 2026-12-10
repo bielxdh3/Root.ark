@@ -28,6 +28,7 @@ for (const { injectFailure, strictMode, beforeMutation = false } of [
     // The disposable cwd has no node_modules. Resolve the real checkout's
     // dependency before spawning, rather than relying on NODE_PATH in CI.
     const express=require(${JSON.stringify(require.resolve("express"))});
+    const rateLimit=require(${JSON.stringify(require.resolve("express-rate-limit"))}).rateLimit;
     const {runMigrations}=require(${JSON.stringify(path.join(project,"db","migrations"))});
     const {createSyncSqliteAccountWriteFence}=require(${JSON.stringify(path.join(project,"src","services","syncSqliteAccountWriteFence"))});
     const backup=require(${JSON.stringify(path.join(project,"services","backupService"))});
@@ -58,6 +59,7 @@ for (const { injectFailure, strictMode, beforeMutation = false } of [
       const app=express();app.use(express.json());
       register(app,{auditLog,authenticate(req,res,next){req.user=actor;next();},
         requireBackupAccess(req,res,next){next();},getAuditActor(){return actor;},backupService:backup,
+        restoreRequestBudget:rateLimit({windowMs:60_000,limit:1_000}),
         revalidateBackupAccess(){return null;},waitForRequestQuiescence:async()=>true,
         restoreService:{...restore,restoreBackup(id,opts){return restore.restoreBackup(id,{
           ...opts,...(injectFailure?{failureInjector(phase){if(phase===(beforeMutation?'restore.coordinator.persisted':'restore.sqlite.committed'))throw Error('INJECTED_RESTORE');}}:{})});}}});

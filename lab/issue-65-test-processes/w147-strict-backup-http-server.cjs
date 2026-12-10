@@ -4,6 +4,7 @@
 const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
 const express = require("express");
+const { rateLimit } = require("express-rate-limit");
 const fs = require("node:fs");
 const jwt = require("jsonwebtoken");
 const path = require("node:path");
@@ -34,6 +35,7 @@ registerBackupRoutes(app, {
   getAuditActor: (req) => ({ username: req.user.username, role: "user" }),
   requireBackupAccess: (req, res, next) => req.user.permissions.manageBackups
     ? next() : res.status(403).json({ error: "permission denied" }),
+  restoreRequestBudget: rateLimit({ windowMs: 60_000, limit: 1_000 }),
   revalidateBackupAccess: async () => null,
   waitForRequestQuiescence: async () => {},
 });

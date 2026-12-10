@@ -6440,6 +6440,7 @@ const pendingRepairRateLimit = createRouteRateLimit();
 const approveRateLimit = createRouteRateLimit();
 const rejectRateLimit = createRouteRateLimit();
 const deleteRateLimit = createRouteRateLimit();
+const backupRestoreRateLimit = createRouteRateLimit();
 const renameRateLimit = createRouteRateLimit();
 const moveRateLimit = createRouteRateLimit();
 const fileAccessRateLimit = createRouteRateLimit();
@@ -12731,6 +12732,7 @@ registerBackupRoutes(app, {
   getAuditActor,
   requireBackupAccess,
   revalidateBackupAccess,
+  restoreRequestBudget: backupRestoreRateLimit,
   restoreService,
   waitForRequestQuiescence: (requestLeasePath) => restoreRequestGate.waitForQuiescence(requestLeasePath),
 });

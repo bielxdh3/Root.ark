@@ -27,6 +27,7 @@ function registerBackupRoutes(app, context) {
     getAuditActor,
     requireBackupAccess,
     revalidateBackupAccess,
+    restoreRequestBudget,
     restoreService,
     waitForRequestQuiescence,
   } = context;
@@ -133,7 +134,7 @@ function registerBackupRoutes(app, context) {
     }
   });
 
-  app.post("/backups/:id/restore", ...access, async (req, res) => {
+  app.post("/backups/:id/restore", ...access, restoreRequestBudget, async (req, res) => {
     auditLog("backup.restore.started", getAuditActor(req), { type: "backup", id: req.params.id }, "restore", "partial", {});
     try {
       const result = await restoreService.restoreBackup(req.params.id, {
