@@ -89,6 +89,14 @@ test("rate limits are passed directly to each protected route handler", () => {
     }
     for (const handler of handlers) assert.ok(source.includes(handler), `missing direct middleware on ${handler}`);
   }
+
+  const backupRoutes = fs.readFileSync(path.join(ROOT, "src", "routes", "backups.js"), "utf8");
+  assert.ok(source.includes("const backupRestoreRateLimit = createRouteRateLimit();"),
+    "whole restore must have its own route request budget");
+  assert.ok(source.includes("restoreRequestBudget: backupRestoreRateLimit,"),
+    "the server must pass the configured restore budget to the backup routes");
+  assert.ok(backupRoutes.includes('app.post("/backups/:id/restore", ...access, restoreRequestBudget,'),
+    "the restore-specific budget must stay behind the existing route authorization gates");
 });
 
 function request(port, requestPath, method = "GET", headers = {}, body) {
