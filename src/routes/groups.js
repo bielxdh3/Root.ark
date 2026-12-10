@@ -111,6 +111,20 @@ class AtomicGroupsStore {
     return clone(next.groups[id]);
   }
 
+  removeMember(username) {
+    const next = clone(this.state);
+    const now = new Date().toISOString();
+    let removed = 0;
+    for (const [id, group] of Object.entries(next.groups)) {
+      if (!Array.isArray(group.members) || !group.members.includes(username)) continue;
+      const members = group.members.filter((member) => member !== username);
+      next.groups[id] = { ...group, members, keyEpoch: (group.keyEpoch || 1) + 1, keyManifest: null, updatedAt: now };
+      removed += group.members.length - members.length;
+    }
+    if (removed) this.save(next);
+    return removed;
+  }
+
   setKeyManifest(id, manifest) {
     const current = this.state.groups[id];
     if (!current) return null;

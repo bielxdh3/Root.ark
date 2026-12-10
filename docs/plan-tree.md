@@ -766,6 +766,7 @@ All items below are candidates, not commitments.
 - `[ACCEPTED-LOCAL]` 2FA/TOTP Issue #9 is implemented and security-reviewed within the bounded local scope; final independent evidence is 52/52 focused and 616/616 broad tests, with remote/publication/release acceptance remaining separate.
 - `[DO NOT IMPLEMENT YET]` Recovery and session-management UI.
 - `[ACCEPTED-LOCAL]` Phase 13 adds authenticated group CRUD/membership with an atomic JSON store; `manageUsers` is required and folder `groupIds` add membership access without changing individual sharing.
+- `[IMPLEMENTED-UNVERIFIED]` Issue #394 removes a deleted account's persisted group memberships and invalidates affected key manifests by advancing their epochs before deleting the user record. `test/auth-security.test.js` and `test/issue-394-group-membership-deletion.test.js` cover account recreation and store persistence; local green verification remains blocked by the isolated HTTP harness connection refusal and Docker runner availability.
 
 ### Search and previews
 
