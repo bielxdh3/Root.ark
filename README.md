@@ -277,7 +277,8 @@ See [SECURITY.md](SECURITY.md) for responsible vulnerability reporting.
 - [ ] Harden deployment defaults and document a reviewed production profile ([single-instance profile](docs/security/single-instance-execution-profile.md) documented; real deployment acceptance pending)
 - [ ] Complete ransomware protection, protected retention and disaster recovery (Issue #67)
 - [ ] Complete advanced protected search and its encrypted-index lifecycle (Issue #63)
-- [ ] Complete protected recipient sharing and production acceptance (Issue #68)
+- [ ] Offer recipient-bound share links as a second option next to open links, after sign-in powered by Virki (Issue #68)
+- [ ] Add Root.ark sign-in powered by Virki
 - [ ] Qualify native Windows Files On-Demand hydration and Android device security for release
 - [ ] Evaluate secure peer-to-peer transfers (Issue #242; research only)
 - [ ] Strengthen suspicious-file isolation and scanning integrations
