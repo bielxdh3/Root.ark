@@ -409,6 +409,81 @@ test("permission removal revokes an existing browser session before a protected 
   assert.match(denied.body, /Token invalido ou expirado/);
 });
 
+test("demoting an administrator clears role-derived permissions from persisted user data", { timeout: 30_000 }, async (t) => {
+  const password = crypto.randomBytes(24).toString("base64url");
+  const adminPermissions = {
+    upload: true,
+    approve: true,
+    delete: true,
+    listFiles: true,
+    listPending: true,
+    manageUsers: true,
+    createFolders: true,
+    viewAnalytics: true,
+    viewAuditLogs: true,
+    manageBackups: true,
+    manageTrash: true,
+  };
+  const users = ["operator", "former-admin"].map((username) => ({
+    username,
+    password: bcrypt.hashSync(password, 10),
+    role: "admin",
+    permissions: { ...adminPermissions },
+    sessionVersion: 0,
+  }));
+  const cwd = createSandbox(users);
+  const port = await getUnusedPort();
+  const child = spawn(process.execPath, [SERVER], {
+    cwd,
+    env: { ...process.env, PORT: String(port), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") },
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  t.after(async () => {
+    if (child.exitCode === null) {
+      await new Promise((resolve) => {
+        child.once("exit", resolve);
+        child.kill();
+      });
+    }
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+
+  assert.equal((await waitForServer(port)).status, 200);
+  const operator = await login(port, "operator", password);
+  const body = JSON.stringify({ role: "user" });
+  const response = await request(port, "/users/former-admin", {
+    method: "PUT",
+    headers: {
+      cookie: operator.cookie,
+      origin: `http://127.0.0.1:${port}`,
+      "x-csrf-token": operator.csrf,
+      "content-type": "application/json",
+      "content-length": Buffer.byteLength(body),
+    },
+    body,
+  });
+
+  assert.equal(response.status, 200);
+  const expectedPermissions = {
+    upload: false,
+    approve: false,
+    delete: false,
+    listFiles: true,
+    listPending: false,
+    manageUsers: false,
+    createFolders: false,
+    viewAnalytics: false,
+    viewAuditLogs: false,
+    manageBackups: false,
+    manageTrash: false,
+  };
+  assert.equal(JSON.parse(response.body).user.role, "user");
+  assert.deepEqual(JSON.parse(response.body).user.permissions, expectedPermissions);
+  const persistedUsers = JSON.parse(fs.readFileSync(path.join(cwd, "data", "users.json"), "utf8"));
+  assert.deepEqual(persistedUsers.find((user) => user.username === "former-admin").permissions, expectedPermissions);
+});
+
 test("permission removal closes an active WebSocket before its next authenticated message", { timeout: 30_000 }, async (t) => {
   const password = crypto.randomBytes(24).toString("base64url");
   const users = ["admin", "agent"].map((username) => ({
