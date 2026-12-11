@@ -11,6 +11,7 @@ const os = require("node:os");
 const path = require("node:path");
 const WebSocket = require("ws");
 const { createAuthenticate, getClientIp, getExpectedOrigin } = require("../src/middlewares/auth");
+const { privateAuthorityDirectory } = require("./support/issue-65-private-authority-directory");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -101,8 +102,7 @@ function waitForWebSocketClose(socket, timeout = 2_000) {
   });
 }
 
-function createSandbox(users) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-permission-removal-"));
+function createSandbox(users, dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-permission-removal-"))) {
   fs.mkdirSync(path.join(dir, "data"));
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify(users));
   fs.symlinkSync(PUBLIC, path.join(dir, "public"), "junction");
@@ -371,7 +371,7 @@ test("deleting and recreating an account does not restore its retained group aut
       { username: "admin", password: bcrypt.hashSync(password, 10), role: "admin", permissions: { manageUsers: true }, sessionVersion: 0 },
       { username: "agent", password: bcrypt.hashSync(password, 10), role: "user", permissions: {}, sessionVersion: 0 },
     ];
-    const cwd = createSandbox(users);
+    const cwd = createSandbox(users, privateAuthorityDirectory("rootark-issue-394-account-recreation-"));
     const groupId = "group-retained-resource";
     fs.writeFileSync(path.join(cwd, "data", "groups.json"), JSON.stringify({
       version: 1,
