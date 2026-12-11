@@ -7218,9 +7218,11 @@ app.put("/users/:username", authenticate, requirePermission("manageUsers"), asyn
     }
   }
   const before = JSON.parse(JSON.stringify(users[idx]));
+  const demotedFromAdmin = before.role === "admin" && role && role !== "admin";
   const sessionChanged = Boolean(password || (role && role !== users[idx].role) || (permissions && Object.entries(permissions).some(([key, value]) => users[idx].permissions?.[key] !== value)) || req.body.disabled !== undefined && Boolean(req.body.disabled) !== Boolean(users[idx].disabled));
   if (passwordHash) users[idx].password = passwordHash;
   if (role) users[idx].role = role;
+  if (demotedFromAdmin) users[idx].permissions = getBasePermissions();
   if (permissions) users[idx].permissions = { ...users[idx].permissions, ...permissions };
   if (req.body.disabled !== undefined) users[idx].disabled = Boolean(req.body.disabled);
   if (sessionChanged) users[idx].sessionVersion = (users[idx].sessionVersion || 0) + 1;
