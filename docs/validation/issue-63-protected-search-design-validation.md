@@ -2,6 +2,15 @@
 
 Date: 2026-12-07
 
+## 2026-12-11 exact-head regression check
+
+- The published checkpoint branch `bielxdh3/gptelson-root63-ready-backlog` was at `5224d0c258868995fbc7364dc1adda5e7f096efd`; PR #409 merged it through `4df7f47b63239ba2fb20f5832397d02b1852e572`. Its only checkpoint commit records this validation map, and the checkpoint is already contained in published `Root/main` at `2c8ec1c048a2ad1ff318597709f6109ea5ba9d7c`. This worker branch began at local `28747c6ebdac873650e2d5a3c6193824e7cc9985` and was fast-forwarded to that published base before validation.
+- On Windows Node `v24.14.1`, `test/issue-63-protected-local-search.test.js` and `test/issue-63-local-content-batch.test.js` passed **32/32**. This includes the empty server-side search-term assertion and protected content search using local matching.
+- After `npm rebuild better-sqlite3` succeeded, `test/issue-63-fts-search.test.js` and `test/issue-63-encrypted-index-invalidation.test.js` passed **12/12**. These exercise the existing ordinary-name trigram index, protected-row exclusion, hostile literal queries, reconciliation, and metadata-update invalidation.
+- `test/issue-63-ordinary-search-http.test.js` seeded its disposable SQLite fixture but failed before issuing requests because its disposable server did not listen. The HTTP route's match, miss, and anonymous-denial assertions therefore remain unverified on this worktree. The two real Edge browser tests, `test/issue-63-browser-result-select.test.js` and `test/issue-63-browser-catalog-refresh.test.js`, each timed out at 40 seconds.
+
+No product code, search policy, or FTS/advanced-filter behavior changed in this checkpoint. Remote CI and current-owner browser/device/operational acceptance remain unconfirmed. The unresolved owner decision about whether legacy encrypted-file names on `/files/search` are server-readable or protected remains as described below; this check does not change that route or claim broader protected-search acceptance.
+
 ## 2026-12-10 acceptance map
 
 This current checkpoint supersedes the branch and `Root/main` snapshots in the historical sections below. The task branch and published `Root/main` were both `5978eb7a252f4f35db7193ebed0770f0b410a228` when checked. Issue #63 remains open. PR #353 (architecture proposal) and PR #397 (search and related regression tests) are merged; both are evidence for the boundaries below, not authorization for general protected search. The repository had no open pull requests at this check, so no equivalent open #63 PR was present.
