@@ -41,8 +41,8 @@ function request(port, requestPath, { method = "GET", headers = {}, body } = {})
   });
 }
 
-async function waitForServer(port) {
-  const deadline = Date.now() + 10_000;
+async function waitForServer(port, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
   let lastError;
   while (Date.now() < deadline) {
     try {
@@ -412,7 +412,8 @@ test("deleting and recreating an account does not restore its retained group aut
     });
 
     stage = "SERVER_READY";
-    assert.equal((await waitForServer(port)).status, 200);
+    // Startup runs Windows ACL PowerShell checks bounded at 12 seconds.
+    assert.equal((await waitForServer(port, 20_000)).status, 200);
     stage = "AGENT_LOGIN";
     const agent = await login(port, "agent", password);
     stage = "BASELINE_GROUP_ACCESS";
