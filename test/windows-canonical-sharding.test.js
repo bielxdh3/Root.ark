@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { canonicalTestArgs, createTapProgressRecorder, parseIssue394AccountRecreateDiagnostic,
-  parseIssue394AccountRecreateChildDiagnostic } = require("../scripts/run-windows-canonical-tests");
+  parseIssue394AccountRecreateChildDiagnostic, classifyIssue394StartupStderr } = require("../scripts/run-windows-canonical-tests");
 const { requireAllCanonicalShards } = require("../scripts/check-windows-ci-results");
 
 test("canonical runner defaults to full npm test and accepts only the two fixed shards", () => {
@@ -48,20 +48,24 @@ test("account recreation child status accepts only fixed lifecycle values for th
   const pending = { nameHash: hash(title), pathHash: hash(file), accountRecreation: { stage: "SERVER_READY", code: "NETWORK" } };
 
   assert.equal(typeof parseIssue394AccountRecreateChildDiagnostic, "function");
+  assert.equal(classifyIssue394StartupStderr("Error: listen EADDRINUSE: address in use at C:\\private"), "EADDRINUSE");
+  assert.equal(classifyIssue394StartupStderr("Error: startup failed for C:\\private token=not-for-logs"), "OTHER");
+  assert.equal(classifyIssue394StartupStderr(""), "NONE");
   assert.deepEqual(parseIssue394AccountRecreateChildDiagnostic(
-    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes", pending),
-  { spawn: "spawned", exitCode: null, signal: "none", close: "open", alive: true });
+    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=EADDRINUSE", pending),
+  { spawn: "spawned", exitCode: null, signal: "none", close: "open", alive: true, stderrCode: "EADDRINUSE" });
   assert.deepEqual(parseIssue394AccountRecreateChildDiagnostic(
-    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=3221225477 signal=SIGABRT close=closed alive=no", pending),
-  { spawn: "spawned", exitCode: 3221225477, signal: "SIGABRT", close: "closed", alive: false });
+    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=3221225477 signal=SIGABRT close=closed alive=no stderrCode=ERR_MODULE_NOT_FOUND", pending),
+  { spawn: "spawned", exitCode: 3221225477, signal: "SIGABRT", close: "closed", alive: false, stderrCode: "ERR_MODULE_NOT_FOUND" });
 
   for (const [line, identity] of [
-    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes path=C:\\private", pending],
-    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=anything exitCode=none signal=none close=open alive=yes", pending],
-    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=4294967296 signal=none close=closed alive=no", pending],
-    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=SIGOTHER close=open alive=yes", pending],
-    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes", { ...pending, accountRecreation: { stage: "AGENT_LOGIN", code: "NETWORK" } }],
-    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes", { ...pending, pathHash: hash("test/other.test.js") }],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=EADDRINUSE path=C:\\private", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=anything exitCode=none signal=none close=open alive=yes stderrCode=none", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=4294967296 signal=none close=closed alive=no stderrCode=none", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=SIGOTHER close=open alive=yes stderrCode=none", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=none", { ...pending, accountRecreation: { stage: "AGENT_LOGIN", code: "NETWORK" } }],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=none", { ...pending, pathHash: hash("test/other.test.js") }],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=C:\\private", pending],
   ]) assert.equal(parseIssue394AccountRecreateChildDiagnostic(line, identity), null);
 
   const output = [];
@@ -74,11 +78,12 @@ test("account recreation child status accepts only fixed lifecycle values for th
   tracker.accept("  error: 'connect ECONNREFUSED'");
   tracker.accept("  ...");
   tracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=SERVER_READY code=NETWORK");
-  tracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes");
+  tracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=EADDRINUSE");
   tracker.finish();
   const detail = output.find((line) => line.startsWith("FAIL detail index=1"));
   assert.match(detail, /groupRecreationChildSpawn=spawned groupRecreationChildExitCode=none/);
   assert.match(detail, /groupRecreationChildSignal=none groupRecreationChildClose=open groupRecreationChildAlive=yes/);
+  assert.match(detail, /groupRecreationStderrCode=EADDRINUSE/);
   assert.equal(detail.includes("/repo/"), false);
 });
 

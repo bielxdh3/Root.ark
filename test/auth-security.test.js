@@ -11,6 +11,7 @@ const os = require("node:os");
 const path = require("node:path");
 const WebSocket = require("ws");
 const { createAuthenticate, getClientIp, getExpectedOrigin } = require("../src/middlewares/auth");
+const { classifyIssue394StartupStderr } = require("../scripts/run-windows-canonical-tests");
 const { privateAuthorityDirectory } = require("./support/issue-65-private-authority-directory");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -364,6 +365,7 @@ test("deleting and recreating an account does not restore its retained group aut
   let child;
   let childSpawnState = "not_started";
   let childCloseState = "open";
+  let startupStderr = "";
   try {
     const password = crypto.randomBytes(24).toString("base64url");
     const recreatedPassword = crypto.randomBytes(24).toString("base64url");
@@ -398,12 +400,16 @@ test("deleting and recreating an account does not restore its retained group aut
         ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
         JWT_SECRET: jwtSecret,
       },
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,
     });
     child.once("spawn", () => { childSpawnState = "spawned"; });
     child.once("error", () => { childSpawnState = "error"; });
     child.once("close", () => { childCloseState = "closed"; });
+    child.stderr.on("data", (chunk) => {
+      if (stage === "SERVER_READY" && startupStderr.length < 4096)
+        startupStderr += chunk.toString("utf8").slice(0, 4096 - startupStderr.length);
+    });
     t.after(async () => {
       if (child.exitCode === null) {
         await new Promise((resolve) => { child.once("exit", resolve); child.kill(); });
@@ -465,7 +471,8 @@ test("deleting and recreating an account does not restore its retained group aut
         const allowedSignals = new Set(["SIGABRT", "SIGBREAK", "SIGFPE", "SIGILL", "SIGINT", "SIGKILL", "SIGQUIT", "SIGSEGV", "SIGTERM"]);
         const signal = allowedSignals.has(child?.signalCode) ? child.signalCode : child?.signalCode ? "other" : "none";
         const alive = child?.pid !== undefined && child.exitCode === null && child.signalCode === null;
-        t.diagnostic(`ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=${childSpawnState} exitCode=${exitCode} signal=${signal} close=${childCloseState} alive=${alive ? "yes" : "no"}`);
+        const stderrCode = classifyIssue394StartupStderr(startupStderr);
+        t.diagnostic(`ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=${childSpawnState} exitCode=${exitCode} signal=${signal} close=${childCloseState} alive=${alive ? "yes" : "no"} stderrCode=${stderrCode}`);
       }
     }
     throw error;
