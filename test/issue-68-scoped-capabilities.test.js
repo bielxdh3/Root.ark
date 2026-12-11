@@ -40,6 +40,37 @@ function request(port, requestPath, { method = "GET", headers = {}, body = "", s
   });
 }
 
+test("issue 68: anonymous bearer exchange is rate limited without revealing the token", {
+  timeout: 60_000,
+}, async (t) => {
+  const { port, origin } = await startFixture(t, "json", { ROUTE_RATE_LIMIT_MAX: "1" }, { skipLogin: true });
+  const token = `C${"0".repeat(47)}`;
+  const body = JSON.stringify({ token });
+  const exchange = () => request(port, "/share/c/exchange", {
+    method: "POST",
+    headers: {
+      origin,
+      "content-type": "application/json",
+      "content-length": Buffer.byteLength(body),
+    },
+    body,
+  });
+
+  const first = await exchange();
+  assert.equal(first.status, 404, first.body);
+  assert.equal(first.headers["set-cookie"], undefined,
+    "a public bearer lookup must not create an authenticated or viewer session on a miss");
+  assert.equal(first.headers["cache-control"], "no-store");
+  assert.equal(first.headers["referrer-policy"], "no-referrer");
+  assert.doesNotMatch(first.body, new RegExp(token));
+
+  const throttled = await exchange();
+  assert.equal(throttled.status, 429, throttled.body);
+  assert.equal(throttled.headers["cache-control"], "no-store");
+  assert.equal(throttled.headers["referrer-policy"], "no-referrer");
+  assert.doesNotMatch(throttled.body, new RegExp(token));
+});
+
 for (const mode of ["json", "sqlite"]) {
   test(`P2: separately authenticated case-colliding account cannot revoke issuer capability (${mode})`,
     { timeout: 60_000 }, async (t) => {
