@@ -2,6 +2,20 @@
 
 Date: 2026-12-07
 
+## 2026-12-11 follow-up: ordinary HTTP and Edge fixtures
+
+- Starting branch and published `Root/main` were both `2c8ec1c048a2ad1ff318597709f6109ea5ba9d7c`; this is after merged PR #409. The task branch was clean before this follow-up.
+- The current `test/issue-63-real-edge-revision-index.test.js` reproduced a Windows `EBUSY` opening Edge's `DevToolsActivePort`: it checked for the file and then opened it directly. The existing shared `readEdgeDevToolsPort()` treats `EBUSY` as a transient not-ready state. The fixture now uses that reader, and `test/issue-65-edge-devtools-port-readiness.test.js` has a regression asserting the Issue 63 fixture keeps using it. That assertion failed before the fixture edit and passed after it; all five readiness tests passed.
+- The corrected real revision-index Edge run advanced beyond port discovery but timed out at the CDP navigation stage after 85 seconds; the test runner only finished canceling the still-pending test after about 194 seconds. The current replacement-consent Edge run separately timed out during Edge startup before exposing a usable DevTools port (53 seconds). Edge is installed on this Windows machine, but neither run produced browser acceptance. The earlier report's `issue-63-browser-result-select` and `issue-63-browser-catalog-refresh` paths are absent on this current `Root/main`; the current real-browser fixtures are the revision-index and replacement-consent tests.
+- The ordinary HTTP test was not rerun. Orca's setup runner's `npm install` remained active in this worktree, and `better-sqlite3` was unavailable, so the disposable HTTP fixture could not be seeded. Its earlier “did not listen” result remains undiagnosed; no route assertion or auth behavior is claimed from this follow-up.
+- No server route, auth code, CI workflow, search policy, or FTS5/advanced-filter implementation changed. Issue #63 remains open and its implementation gate remains in force. Remote CI and manual browser/device acceptance were not run.
+
+### Consolidation candidates
+
+1. Route every real Edge fixture through the shared transient-read-safe DevTools port helper; this follow-up fixed the revision-index fixture, and the replacement-consent fixture already uses it.
+2. Add bounded CDP command waits and guaranteed cleanup to the revision-index fixture; its current page-control await can outlive the test timeout and delay suite exit.
+3. Add sanitized startup/exit diagnostics to the ordinary HTTP fixture so a future run distinguishes a child startup failure from a listener timeout without exposing fixture credentials or environment values.
+
 ## 2026-12-10 acceptance map
 
 This current checkpoint supersedes the branch and `Root/main` snapshots in the historical sections below. The task branch and published `Root/main` were both `5978eb7a252f4f35db7193ebed0770f0b410a228` when checked. Issue #63 remains open. PR #353 (architecture proposal) and PR #397 (search and related regression tests) are merged; both are evidence for the boundaries below, not authorization for general protected search. The repository had no open pull requests at this check, so no equivalent open #63 PR was present.

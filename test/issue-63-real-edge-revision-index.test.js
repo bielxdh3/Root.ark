@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
 const { spawn, execFileSync } = require("node:child_process");
+const { readEdgeDevToolsPort } = require("./support/issue-65-edge-devtools-port");
 
 test("real Edge IndexedDB protects 128 historical revisions across signed CAS, pages and session expiry", {
   timeout: 85_000,
@@ -444,12 +445,7 @@ test("real Edge IndexedDB protects 128 historical revisions across signed CAS, p
       throw Error("EDGE_REVISION_TIMEOUT");
     };
     stage = "port";
-    const port = await waitFor(() => {
-      const file = path.join(profile, "DevToolsActivePort");
-      if (!fs.existsSync(file)) return null;
-      const value = Number(fs.readFileSync(file, "utf8").split(/\r?\n/)[0]);
-      return Number.isSafeInteger(value) && value > 0 ? value : null;
-    });
+    const port = await waitFor(() => readEdgeDevToolsPort(profile));
     stage = "target";
     const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     const tab = tabs.find((item) => item.type === "page");
