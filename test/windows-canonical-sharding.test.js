@@ -8,7 +8,8 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { canonicalTestArgs, createTapProgressRecorder, parseIssue394AccountRecreateDiagnostic,
-  parseIssue394AccountRecreateChildDiagnostic, classifyIssue394StartupStderr } = require("../scripts/run-windows-canonical-tests");
+  parseIssue394AccountRecreateChildDiagnostic, classifyIssue394StartupStderr,
+  issue394StartupStderrDetails } = require("../scripts/run-windows-canonical-tests");
 const { requireAllCanonicalShards } = require("../scripts/check-windows-ci-results");
 
 test("canonical runner defaults to full npm test and accepts only the two fixed shards", () => {
@@ -53,12 +54,21 @@ test("account recreation child status accepts only fixed lifecycle values for th
   const rawRestoreStartupStderr = "[restore] startup acknowledgement or provider inventory initialization failed; startup blocked: Error: private path C:\\Users\\fixture\\restore.json token=not-for-logs";
   assert.equal(classifyIssue394StartupStderr(rawRestoreStartupStderr), "RESTORE_ACK_GATE");
   assert.equal(classifyIssue394StartupStderr(""), "NONE");
+  assert.deepEqual(issue394StartupStderrDetails(
+    "TypeError: private path C:\\Users\\fixture\\restore.json token=not-for-logs\n"
+      + "    at startup (C:\\Users\\fixture\\server.js:14128:9)"),
+  { errorType: "TypeError", frame: "server.js:14128" });
+  assert.deepEqual(issue394StartupStderrDetails(
+    "Error: private path C:\\Users\\fixture\\restore.json token=not-for-logs"),
+  { errorType: "Error", frame: "none" });
   assert.deepEqual(parseIssue394AccountRecreateChildDiagnostic(
-    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=EADDRINUSE", pending),
-  { spawn: "spawned", exitCode: null, signal: "none", close: "open", alive: true, stderrCode: "EADDRINUSE" });
+    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=EADDRINUSE stderrType=TypeError stderrFrame=server.js:14128", pending),
+  { spawn: "spawned", exitCode: null, signal: "none", close: "open", alive: true, stderrCode: "EADDRINUSE",
+    stderrType: "TypeError", stderrFrame: "server.js:14128" });
   assert.deepEqual(parseIssue394AccountRecreateChildDiagnostic(
-    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=3221225477 signal=SIGABRT close=closed alive=no stderrCode=ERR_MODULE_NOT_FOUND", pending),
-  { spawn: "spawned", exitCode: 3221225477, signal: "SIGABRT", close: "closed", alive: false, stderrCode: "ERR_MODULE_NOT_FOUND" });
+    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=3221225477 signal=SIGABRT close=closed alive=no stderrCode=ERR_MODULE_NOT_FOUND stderrType=Error stderrFrame=none", pending),
+  { spawn: "spawned", exitCode: 3221225477, signal: "SIGABRT", close: "closed", alive: false,
+    stderrCode: "ERR_MODULE_NOT_FOUND", stderrType: "Error", stderrFrame: "none" });
 
   for (const [line, identity] of [
     ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=EADDRINUSE path=C:\\private", pending],
@@ -67,7 +77,9 @@ test("account recreation child status accepts only fixed lifecycle values for th
     ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=SIGOTHER close=open alive=yes stderrCode=none", pending],
     ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=none", { ...pending, accountRecreation: { stage: "AGENT_LOGIN", code: "NETWORK" } }],
     ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=none", { ...pending, pathHash: hash("test/other.test.js") }],
-    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=C:\\private", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=C:\\private stderrType=Error stderrFrame=none", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=none stderrType=Other stderrFrame=none", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=none stderrType=Error stderrFrame=C:\\private", pending],
   ]) assert.equal(parseIssue394AccountRecreateChildDiagnostic(line, identity), null);
 
   const output = [];
@@ -80,12 +92,13 @@ test("account recreation child status accepts only fixed lifecycle values for th
   tracker.accept("  error: 'connect ECONNREFUSED'");
   tracker.accept("  ...");
   tracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=SERVER_READY code=NETWORK");
-  tracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=EADDRINUSE");
+  tracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=EADDRINUSE stderrType=TypeError stderrFrame=server.js:14128");
   tracker.finish();
   const detail = output.find((line) => line.startsWith("FAIL detail index=1"));
   assert.match(detail, /groupRecreationChildSpawn=spawned groupRecreationChildExitCode=none/);
   assert.match(detail, /groupRecreationChildSignal=none groupRecreationChildClose=open groupRecreationChildAlive=yes/);
   assert.match(detail, /groupRecreationStderrCode=EADDRINUSE/);
+  assert.match(detail, /groupRecreationStderrType=TypeError groupRecreationStderrFrame=server\.js:14128/);
   assert.equal(detail.includes("/repo/"), false);
 
   const safeOutput = [];
@@ -98,10 +111,12 @@ test("account recreation child status accepts only fixed lifecycle values for th
   safeTracker.accept("  error: 'connect ECONNREFUSED'");
   safeTracker.accept("  ...");
   safeTracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=SERVER_READY code=NETWORK");
-  safeTracker.accept(`# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=1 signal=none close=closed alive=no stderrCode=${classifyIssue394StartupStderr(rawRestoreStartupStderr)}`);
+  const safeStderr = issue394StartupStderrDetails(rawRestoreStartupStderr);
+  safeTracker.accept(`# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=1 signal=none close=closed alive=no stderrCode=${classifyIssue394StartupStderr(rawRestoreStartupStderr)} stderrType=${safeStderr.errorType} stderrFrame=${safeStderr.frame}`);
   safeTracker.finish();
   const safeDetail = safeOutput.find((line) => line.startsWith("FAIL detail index=1"));
   assert.match(safeDetail, /groupRecreationStderrCode=RESTORE_ACK_GATE/);
+  assert.match(safeDetail, /groupRecreationStderrType=Error groupRecreationStderrFrame=none/);
   assert.equal(safeDetail.includes("C:\\Users\\fixture\\restore.json"), false);
   assert.equal(safeDetail.includes("not-for-logs"), false);
   assert.equal(safeDetail.includes(rawRestoreStartupStderr), false);

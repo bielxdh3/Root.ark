@@ -11,7 +11,7 @@ const os = require("node:os");
 const path = require("node:path");
 const WebSocket = require("ws");
 const { createAuthenticate, getClientIp, getExpectedOrigin } = require("../src/middlewares/auth");
-const { classifyIssue394StartupStderr } = require("../scripts/run-windows-canonical-tests");
+const { classifyIssue394StartupStderr, issue394StartupStderrDetails } = require("../scripts/run-windows-canonical-tests");
 const { privateAuthorityDirectory } = require("./support/issue-65-private-authority-directory");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -472,7 +472,8 @@ test("deleting and recreating an account does not restore its retained group aut
         const signal = allowedSignals.has(child?.signalCode) ? child.signalCode : child?.signalCode ? "other" : "none";
         const alive = child?.pid !== undefined && child.exitCode === null && child.signalCode === null;
         const stderrCode = classifyIssue394StartupStderr(startupStderr);
-        t.diagnostic(`ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=${childSpawnState} exitCode=${exitCode} signal=${signal} close=${childCloseState} alive=${alive ? "yes" : "no"} stderrCode=${stderrCode}`);
+        const stderrDetails = issue394StartupStderrDetails(startupStderr);
+        t.diagnostic(`ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=${childSpawnState} exitCode=${exitCode} signal=${signal} close=${childCloseState} alive=${alive ? "yes" : "no"} stderrCode=${stderrCode} stderrType=${stderrDetails.errorType} stderrFrame=${stderrDetails.frame}`);
       }
     }
     throw error;
