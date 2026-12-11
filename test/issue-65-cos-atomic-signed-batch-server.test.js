@@ -155,7 +155,9 @@ test("real HTTP signed DELETE+MOVE commits atomically under one durable disk sta
 });
 
 test("#67 retention capacity rejects a signed DELETE+MOVE without committing either object", async (t) => {
-  const f = await fixture(t);
+  const f = await fixture(t, {
+    burstGuard: createSyncBurstGuard({ maxDestructive: 1000, maxPerObject: 1000 }),
+  });
   for (let counter = 2; counter <= 32; counter += 1) {
     const update = await f.make("update", "a", counter, "retention-" + counter);
     assert.equal((await f.send("/sync/v1/objects", update)).status, 201);
