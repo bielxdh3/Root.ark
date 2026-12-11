@@ -361,6 +361,9 @@ test("deleting a user removes only that username from JSON file and folder acces
 
 test("deleting and recreating an account does not restore its retained group authorization", { timeout: 30_000 }, async (t) => {
   let stage = "FIXTURE_SETUP";
+  let child;
+  let childSpawnState = "not_started";
+  let childCloseState = "open";
   try {
     const password = crypto.randomBytes(24).toString("base64url");
     const recreatedPassword = crypto.randomBytes(24).toString("base64url");
@@ -380,7 +383,7 @@ test("deleting and recreating an account does not restore its retained group aut
     const port = await getUnusedPort();
     const jwtSecret = crypto.randomBytes(48).toString("base64url");
     stage = "SERVER_START";
-    const child = spawn(process.execPath, [SERVER], {
+    child = spawn(process.execPath, [SERVER], {
       cwd,
       env: {
         SystemRoot: process.env.SystemRoot,
@@ -398,6 +401,9 @@ test("deleting and recreating an account does not restore its retained group aut
       stdio: "ignore",
       windowsHide: true,
     });
+    child.once("spawn", () => { childSpawnState = "spawned"; });
+    child.once("error", () => { childSpawnState = "error"; });
+    child.once("close", () => { childCloseState = "closed"; });
     t.after(async () => {
       if (child.exitCode === null) {
         await new Promise((resolve) => { child.once("exit", resolve); child.kill(); });
@@ -453,6 +459,13 @@ test("deleting and recreating an account does not restore its retained group aut
         : ["ETIMEDOUT", "ECONNREFUSED", "ECONNRESET"].includes(error?.code) ? "NETWORK"
           : ["ENOENT", "EACCES", "EPERM"].includes(error?.code) ? "FILESYSTEM" : "RUNTIME";
       t.diagnostic(`ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=${stage} code=${code}`);
+      if (stage === "SERVER_READY") {
+        const exitCode = Number.isInteger(child?.exitCode) ? child.exitCode : "none";
+        const allowedSignals = new Set(["SIGABRT", "SIGBREAK", "SIGFPE", "SIGILL", "SIGINT", "SIGKILL", "SIGQUIT", "SIGSEGV", "SIGTERM"]);
+        const signal = allowedSignals.has(child?.signalCode) ? child.signalCode : child?.signalCode ? "other" : "none";
+        const alive = child?.pid !== undefined && child.exitCode === null && child.signalCode === null;
+        t.diagnostic(`ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=${childSpawnState} exitCode=${exitCode} signal=${signal} close=${childCloseState} alive=${alive ? "yes" : "no"}`);
+      }
     }
     throw error;
   }
