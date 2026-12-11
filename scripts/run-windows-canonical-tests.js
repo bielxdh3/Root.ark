@@ -41,7 +41,7 @@ const ISSUE394_ACCOUNT_RECREATE_CODES = new Set(["ASSERTION", "NETWORK", "FILESY
 const ISSUE394_ACCOUNT_RECREATE_DIAGNOSTIC = /^# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=([A-Z_]{1,40}) code=([A-Z_]{1,16})$/;
 const ISSUE394_STARTUP_STDERR_CODES = new Set(["EADDRINUSE", "EACCES", "ECONNREFUSED", "ECONNRESET", "EEXIST", "EIO",
   "EMFILE", "ENFILE", "ENOENT", "ENOTDIR", "EPERM", "ETIMEDOUT", "ERR_DLOPEN_FAILED", "ERR_INVALID_ARG_TYPE",
-  "ERR_INVALID_ARG_VALUE", "ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND"]);
+  "ERR_INVALID_ARG_VALUE", "ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND", "RESTORE_ACK_GATE", "RESTORE_INIT_GATE"]);
 const ISSUE394_ACCOUNT_RECREATE_CHILD_DIAGNOSTIC = new RegExp([
   "^# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1",
   "spawn=(not_started|spawned|error)",
@@ -49,7 +49,7 @@ const ISSUE394_ACCOUNT_RECREATE_CHILD_DIAGNOSTIC = new RegExp([
   "signal=(none|other|SIGABRT|SIGBREAK|SIGFPE|SIGILL|SIGINT|SIGKILL|SIGQUIT|SIGSEGV|SIGTERM)",
   "close=(open|closed)",
   "alive=(yes|no)",
-  "stderrCode=(NONE|OTHER|EADDRINUSE|EACCES|ECONNREFUSED|ECONNRESET|EEXIST|EIO|EMFILE|ENFILE|ENOENT|ENOTDIR|EPERM|ETIMEDOUT|ERR_DLOPEN_FAILED|ERR_INVALID_ARG_TYPE|ERR_INVALID_ARG_VALUE|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)$",
+  "stderrCode=(NONE|OTHER|EADDRINUSE|EACCES|ECONNREFUSED|ECONNRESET|EEXIST|EIO|EMFILE|ENFILE|ENOENT|ENOTDIR|EPERM|ETIMEDOUT|ERR_DLOPEN_FAILED|ERR_INVALID_ARG_TYPE|ERR_INVALID_ARG_VALUE|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|RESTORE_ACK_GATE|RESTORE_INIT_GATE)$",
 ].join(" "));
 const ISSUE394_ACCOUNT_RECREATE_TITLE_HASH = hash(ISSUE394_ACCOUNT_RECREATE_TITLE);
 const ISSUE394_ACCOUNT_RECREATE_PATH_HASH = hash(ISSUE394_ACCOUNT_RECREATE_PATH);
@@ -67,6 +67,8 @@ function parseIssue394AccountRecreateDiagnostic(line, pending) {
 
 function classifyIssue394StartupStderr(stderr) {
   if (typeof stderr !== "string" || stderr.length === 0) return "NONE";
+  if (/^\[restore\] startup acknowledgement or provider inventory initialization failed; startup blocked:/m.test(stderr)) return "RESTORE_ACK_GATE";
+  if (/^\[restore\] backup history recovery or provider inventory initialization failed; startup blocked:/m.test(stderr)) return "RESTORE_INIT_GATE";
   if (/\bCannot find module\b/.test(stderr)) return "MODULE_NOT_FOUND";
   const codes = stderr.match(/\b(?:ERR_[A-Z0-9_]{1,48}|[A-Z][A-Z0-9_]{1,40})\b/g) || [];
   return codes.find((code) => ISSUE394_STARTUP_STDERR_CODES.has(code)) || "OTHER";

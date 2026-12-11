@@ -50,6 +50,8 @@ test("account recreation child status accepts only fixed lifecycle values for th
   assert.equal(typeof parseIssue394AccountRecreateChildDiagnostic, "function");
   assert.equal(classifyIssue394StartupStderr("Error: listen EADDRINUSE: address in use at C:\\private"), "EADDRINUSE");
   assert.equal(classifyIssue394StartupStderr("Error: startup failed for C:\\private token=not-for-logs"), "OTHER");
+  const rawRestoreStartupStderr = "[restore] startup acknowledgement or provider inventory initialization failed; startup blocked: Error: private path C:\\Users\\fixture\\restore.json token=not-for-logs";
+  assert.equal(classifyIssue394StartupStderr(rawRestoreStartupStderr), "RESTORE_ACK_GATE");
   assert.equal(classifyIssue394StartupStderr(""), "NONE");
   assert.deepEqual(parseIssue394AccountRecreateChildDiagnostic(
     "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=EADDRINUSE", pending),
@@ -85,6 +87,24 @@ test("account recreation child status accepts only fixed lifecycle values for th
   assert.match(detail, /groupRecreationChildSignal=none groupRecreationChildClose=open groupRecreationChildAlive=yes/);
   assert.match(detail, /groupRecreationStderrCode=EADDRINUSE/);
   assert.equal(detail.includes("/repo/"), false);
+
+  const safeOutput = [];
+  const safeTracker = createTapProgressRecorder((line) => safeOutput.push(line));
+  safeTracker.accept(`not ok 1 - ${title}`);
+  safeTracker.accept("  ---");
+  safeTracker.accept("  location: '/repo/test/auth-security.test.js:362:1'");
+  safeTracker.accept("  failureType: 'testCodeFailure'");
+  safeTracker.accept("  code: 'ERR_TEST_FAILURE'");
+  safeTracker.accept("  error: 'connect ECONNREFUSED'");
+  safeTracker.accept("  ...");
+  safeTracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=SERVER_READY code=NETWORK");
+  safeTracker.accept(`# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=1 signal=none close=closed alive=no stderrCode=${classifyIssue394StartupStderr(rawRestoreStartupStderr)}`);
+  safeTracker.finish();
+  const safeDetail = safeOutput.find((line) => line.startsWith("FAIL detail index=1"));
+  assert.match(safeDetail, /groupRecreationStderrCode=RESTORE_ACK_GATE/);
+  assert.equal(safeDetail.includes("C:\\Users\\fixture\\restore.json"), false);
+  assert.equal(safeDetail.includes("not-for-logs"), false);
+  assert.equal(safeDetail.includes(rawRestoreStartupStderr), false);
 });
 
 test("Node's fixed shards partition the same discovered test files without omissions or duplicates", (t) => {
