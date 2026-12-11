@@ -391,7 +391,7 @@ test("issue 67 history route: reports nominal expiry without implying a hard exp
   assert.equal(typeof history.versionRetention[0].retainedByPausedDevice, "boolean");
 });
 
-test("issue 67 history route: reports paused-device retention beyond nominal expiry", async (t) => {
+test("issue 67 history route: preserves paused-device retention and rejects over-cap writes", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-paused-expiry-metadata-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
   const burstGuard = createSyncBurstGuard({ maxDestructive: 31, maxPerObject: 31, windowMs: 600000, env: {} });
@@ -427,12 +427,14 @@ test("issue 67 history route: reports paused-device retention beyond nominal exp
     revision: { counter: 33, deviceId: "device-b" }, baseRevision: previous.revision,
     metadata: { path: "f1.txt", name: "f1.txt", size: 7 }, plaintext: Buffer.from("updated"), fileKey: key,
   });
-  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", otherDeviceUpdate)).status, 201);
+  const rejected = await jsonRequest(port, "/sync/v1/objects", "POST", otherDeviceUpdate);
+  assert.equal(rejected.status, 507);
+  assert.equal(rejected.body.code, "SYNC_RECOVERY_CAPACITY");
 
   const response = await fetch("http://127.0.0.1:" + port + "/sync/v1/objects/object-1/history");
   assert.equal(response.status, 200);
   const history = await response.json();
-  assert.equal(history.versions.length, 33, "a paused-device exception may exceed the nominal history cap");
+  assert.equal(history.versions.length, 32, "paused-device protection must not exceed the history cap");
   assert.ok(Array.isArray(history.versionRetention), "the route provides per-version retention metadata");
   assert.equal(history.versions[0].versionId, first.versionId);
   assert.deepEqual(history.versionRetention[0], {
@@ -441,8 +443,8 @@ test("issue 67 history route: reports paused-device retention beyond nominal exp
   });
   assert.deepEqual(Object.keys(history.versionRetention[0]).sort(), ["nominalExpiresAt", "retainedByPausedDevice"]);
   assert.deepEqual(history.versionRetention.at(-1), {
-    nominalExpiresAt: 14001,
-    retainedByPausedDevice: false,
+    nominalExpiresAt: 11000,
+    retainedByPausedDevice: true,
   });
 });
 
@@ -638,20 +640,21 @@ test("issue 67 route: after a per-object pause and password resume the next over
   assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", update(18))).status, 201);
 });
 
-test("issue 67 store: 40 edits within the retention window keep the first version and history at the cap", async (t) => {
+test("issue 67 store: in-window history is retained and overflow waits for safe pruning", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-anchor-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
-  const clock = 1700000000000;
+  let clock = 1700000000000;
+  const retentionMs = 24 * 60 * 60 * 1000;
   const store = await new SyncObjectStore(path.join(dir, "objects.json"), {
     burstGuard: createSyncBurstGuard({ maxDestructive: 100000, maxPerObject: 100000, env: {} }),
-    retentionMs: 24 * 60 * 60 * 1000,
+    retentionMs,
     now: () => clock,
   }).open();
   const key = crypto.randomBytes(32);
   const created = createFor(1, key);
   assert.equal((await store.put("alice", created)).kind, "stored");
   let previous = created;
-  for (let counter = 2; counter <= 41; counter += 1) {
+  for (let counter = 2; counter <= 32; counter += 1) {
     const update = protocol.createOperation({
       operation: "update", objectId: "object-1", fileId: "file-1", versionId: `version-1-${counter}`, operationId: `update-${counter}`,
       deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private", revision: { counter, deviceId: "device-a" },
@@ -660,10 +663,72 @@ test("issue 67 store: 40 edits within the retention window keep the first versio
     assert.equal((await store.put("alice", update)).kind, "stored");
     previous = update;
   }
+  const overflow = protocol.createOperation({
+    operation: "update", objectId: "object-1", fileId: "file-1", versionId: "version-1-33", operationId: "update-33",
+    deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private", revision: { counter: 33, deviceId: "device-a" },
+    baseRevision: previous.revision, metadata: { path: "f1.txt", name: "f1.txt", size: 4 }, plaintext: Buffer.from("v33"), fileKey: key,
+  });
+  assert.equal((await store.put("alice", overflow)).kind, "retention_capacity");
   const history = store.history("alice", "object-1");
   assert.equal(history.length, 32);
   assert.equal(history[0].versionId, created.versionId);
   assert.equal(history[history.length - 1].versionId, previous.versionId);
+  assert.equal(store.list("alice", "object-1")[0].versionId, previous.versionId);
+
+  clock += retentionMs + 2;
+  assert.equal((await store.put("alice", overflow)).kind, "stored");
+  assert.equal(store.history("alice", "object-1").length, 32);
+  assert.equal(store.history("alice", "object-1").at(-1).versionId, overflow.versionId);
+});
+
+test("issue 67 route: returns recoverable capacity without replacing current data", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-retention-http-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const { port, route } = await startServer(t, {
+    storagePath: path.join(dir, "objects.json"),
+    burstGuard: createSyncBurstGuard({ maxDestructive: 1000, maxPerObject: 1000, env: {} }),
+  });
+  let clock = 1700000000000;
+  const retentionMs = 24 * 60 * 60 * 1000;
+  route.store.retentionMs = retentionMs;
+  route.store.now = () => clock;
+  const key = crypto.randomBytes(32);
+  const created = createFor(1, key);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", created)).status, 201);
+  let previous = created;
+  for (let counter = 2; counter <= 32; counter += 1) {
+    clock += 1000;
+    const update = protocol.createOperation({
+      operation: "update", objectId: "object-1", fileId: "file-1", versionId: "version-1-" + counter,
+      operationId: "http-update-" + counter, deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision: previous.revision,
+      metadata: { path: "f1.txt", name: "f1.txt", size: 4 }, plaintext: Buffer.from("v" + counter), fileKey: key,
+    });
+    assert.equal((await route.store.put("alice", update)).kind, "stored");
+    previous = update;
+  }
+  const overflow = protocol.createOperation({
+    operation: "update", objectId: "object-1", fileId: "file-1", versionId: "version-1-33",
+    operationId: "http-update-33", deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 33, deviceId: "device-a" }, baseRevision: previous.revision,
+    metadata: { path: "f1.txt", name: "f1.txt", size: 4 }, plaintext: Buffer.from("v33"), fileKey: key,
+  });
+
+  clock += 1000;
+  const rejected = await jsonRequest(port, "/sync/v1/objects", "POST", overflow);
+  assert.equal(rejected.status, 507);
+  assert.equal(rejected.body.code, "SYNC_RECOVERY_CAPACITY");
+  const current = await request(port, "/sync/v1/objects/object-1", { method: "GET" });
+  assert.equal(current.body.versionId, previous.versionId);
+  const history = await request(port, "/sync/v1/objects/object-1/history", { method: "GET" });
+  assert.equal(history.body.versions.length, 32);
+  assert.equal(history.body.versions[0].versionId, created.versionId);
+
+  clock += retentionMs + 2;
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", overflow)).status, 201,
+    "the same operation proceeds after the configured retention window expires");
+  assert.equal(route.store.list("alice", "object-1")[0].versionId, overflow.versionId);
+  assert.ok(route.store.history("alice", "object-1").length <= 32);
 });
 
 test("issue 67 route: rapid overwrites of one object pause the device before the pre-attack version is pruned", async (t) => {
@@ -698,7 +763,7 @@ test("issue 67 route: rapid overwrites of one object pause the device before the
   assert.equal(history[0].tag, created.tag);
 });
 
-test("issue 67 store: pre-window checkpoint survives pruning and history stays bounded", async (t) => {
+test("issue 67 store: the newest expired checkpoint survives safe pruning", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-checkpoint-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
   let clock = 1700000000000;
@@ -712,7 +777,7 @@ test("issue 67 store: pre-window checkpoint survives pruning and history stays b
   assert.equal((await store.put("alice", created)).kind, "stored");
   clock += 25 * 60 * 60 * 1000;
   let previous = created;
-  for (let counter = 2; counter <= 80; counter += 1) {
+  for (let counter = 2; counter <= 32; counter += 1) {
     const update = protocol.createOperation({
       operation: "update", objectId: "object-1", fileId: "file-1", versionId: `version-1-${counter}`, operationId: `update-${counter}`,
       deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private", revision: { counter, deviceId: "device-a" },
@@ -721,18 +786,32 @@ test("issue 67 store: pre-window checkpoint survives pruning and history stays b
     assert.equal((await store.put("alice", update)).kind, "stored");
     previous = update;
   }
+  const overflow = protocol.createOperation({
+    operation: "update", objectId: "object-1", fileId: "file-1", versionId: "version-1-33", operationId: "update-33",
+    deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private", revision: { counter: 33, deviceId: "device-a" },
+    baseRevision: previous.revision, metadata: { path: "f1.txt", name: "f1.txt", size: 4 }, plaintext: Buffer.from("v33"), fileKey: key,
+  });
+  assert.equal((await store.put("alice", overflow)).kind, "retention_capacity",
+    "the expired checkpoint and all 31 in-window versions must remain recoverable");
+
+  clock += 24 * 60 * 60 * 1000 + 2;
+  assert.equal((await store.put("alice", overflow)).kind, "stored",
+    "expired unpaused history can be pruned to make room");
   const history = store.history("alice", "object-1");
   assert.equal(history.length, 32);
-  assert.equal(history[0].versionId, created.versionId);
-  assert.equal(history[history.length - 1].versionId, previous.versionId);
+  assert.equal(history[0].versionId, "version-1-2");
+  assert.equal(history[history.length - 1].versionId, overflow.versionId);
 });
 
 test("issue 67 store: paused-device versions return to ordinary pruning after resume", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-paused-prune-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  let clock = 1700000000000;
+  const retentionMs = 24 * 60 * 60 * 1000;
   const store = await new SyncObjectStore(path.join(dir, "objects.json"), {
     burstGuard: createSyncBurstGuard({ maxDestructive: 100000, maxPerObject: 100000, env: {} }),
-    now: () => 1700000000000,
+    retentionMs,
+    now: () => clock,
   }).open();
   const key = crypto.randomBytes(32);
   const created = createFor(1, key);
@@ -752,9 +831,11 @@ test("issue 67 store: paused-device versions return to ordinary pruning after re
     const user = store.user(next, "alice");
     user.pausedDevices = { "d:device-a": { pausedAt: new Date().toISOString(), reason: "test", limit: 1, windowMs: 1 } };
   });
-  // Device-b keeps overwriting the object far past the history cap.
+  // Expired versions from the paused device remain protected; they may force
+  // capacity rejection until resume removes the pause exception.
+  clock += retentionMs + 1;
   let prior = previous;
-  for (let counter = 4; counter <= 60; counter += 1) {
+  for (let counter = 4; counter <= 32; counter += 1) {
     const update = protocol.createOperation({
       operation: "update", objectId: "object-1", fileId: "file-1", versionId: `version-1-${counter}`, operationId: `update-b-${counter}`,
       deviceId: "device-b", keyEpoch: "epoch-1", compartmentId: "private", revision: { counter, deviceId: "device-b" },
@@ -768,6 +849,14 @@ test("issue 67 store: paused-device versions return to ordinary pruning after re
   assert.ok(versionIds.includes("version-1-1"));
   assert.ok(versionIds.includes("version-1-2"));
   assert.ok(versionIds.includes("version-1-3"));
+  const overflow = protocol.createOperation({
+    operation: "update", objectId: "object-1", fileId: "file-1", versionId: "version-1-33", operationId: "update-b-33",
+    deviceId: "device-b", keyEpoch: "epoch-1", compartmentId: "private", revision: { counter: 33, deviceId: "device-b" },
+    baseRevision: prior.revision, metadata: { path: "f1.txt", name: "f1.txt", size: 4 }, plaintext: Buffer.from("b33"), fileKey: key,
+  });
+  assert.equal((await store.put("alice", overflow)).kind, "retention_capacity");
+  assert.deepEqual(store.history("alice", "object-1").map((entry) => entry.versionId), versionIds,
+    "capacity rejection must preserve paused-device history and current data");
 
   assert.deepEqual(await store.resumeDevice("alice", "device-a"), { wasPaused: true });
   assert.equal(store.history("alice", "object-1").length, pausedHistory.length,
@@ -775,18 +864,13 @@ test("issue 67 store: paused-device versions return to ordinary pruning after re
   assert.ok(store.historyWithRetention("alice", "object-1").versionRetention.every((entry) => !entry.retainedByPausedDevice),
     "resumed-device versions no longer use the pause exception");
 
-  const resumedUpdate = protocol.createOperation({
-    operation: "update", objectId: "object-1", fileId: "file-1", versionId: "version-1-61", operationId: "update-b-61",
-    deviceId: "device-b", keyEpoch: "epoch-1", compartmentId: "private", revision: { counter: 61, deviceId: "device-b" },
-    baseRevision: prior.revision, metadata: { path: "f1.txt", name: "f1.txt", size: 4 }, plaintext: Buffer.from("b61"), fileKey: key,
-  });
-  assert.equal((await store.put("alice", resumedUpdate)).kind, "stored");
+  assert.equal((await store.put("alice", overflow)).kind, "stored");
   const resumedHistory = store.history("alice", "object-1").map((entry) => entry.versionId);
   assert.equal(resumedHistory.length, 32);
-  assert.ok(resumedHistory.includes("version-1-1"), "the oldest checkpoint remains recoverable");
-  assert.ok(!resumedHistory.includes("version-1-2"));
-  assert.ok(!resumedHistory.includes("version-1-3"));
-  assert.equal(resumedHistory.at(-1), "version-1-61");
+  assert.ok(resumedHistory.includes("version-1-2"), "the newest expired checkpoint remains recoverable");
+  assert.ok(!resumedHistory.includes("version-1-1"), "ordinary pruning can remove an expired version after resume");
+  assert.ok(resumedHistory.includes("version-1-3"));
+  assert.equal(resumedHistory.at(-1), "version-1-33");
 });
 
 test("issue 67 resume 2FA: password alone is refused, a wrong TOTP is refused, the correct TOTP resumes", async (t) => {

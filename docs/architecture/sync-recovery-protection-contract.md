@@ -6,7 +6,7 @@ Related decisions: issue #67, the Zero-Knowledge baseline in `zero-knowledge-mig
 
 ## Current evidence and boundary
 
-The repository has ordinary file version history, trash, and instance backup/restore. Those systems do not by themselves prove that an authorized sync client cannot remove every useful recovery point through ordinary overwrite or delete operations. The sync route now has metadata-only burst detection and a durable per-device pause, and the client has a signed per-object historical restore flow. These are partial foundations: they do not provide an immutable off-host recovery archive, a protected-retention policy, or complete issue #67 acceptance evidence.
+The repository has ordinary file version history, trash, and instance backup/restore. Those systems do not by themselves prove that an authorized sync client cannot remove every useful recovery point through ordinary overwrite or delete operations. The sync route has metadata-only burst detection and a durable per-device pause, the client has a signed per-object historical restore flow, and per-object history now rejects writes that would shorten the configured retention window or exceed its 32-version bound. These are partial foundations: they do not provide an immutable off-host recovery archive, an approved protected-retention policy, or complete issue #67 acceptance evidence.
 
 The implementation must be designed with the Zero-Knowledge protocol, existing versioning/trash, backup restore, storage adapters, audit, and device authorization. It must not create a second incompatible content store or silently change normal retention/deletion behavior.
 
@@ -62,11 +62,11 @@ The identity permitted to resume a paused scope or select a restore generation, 
 
 ## Explicit non-claims
 
-This proposal describes the complete target architecture, not the complete product implementation. The current route detects bounded metadata bursts and pauses a device, and a signed per-object restore workflow exists in the client. There is still no immutable archive, protected-retention policy, integrated review UI, or atomic batch/global rollback. The current implementation does not provide server-side content scanning, prove plaintext recovery from server checksums, establish cryptographic erasure, certify external backup coverage, or prove production provider behavior. Those claims require implementation, approved policy, and exact-head evidence.
+This proposal describes the complete target architecture, not the complete product implementation. The current route detects bounded metadata bursts and pauses a device, applies a fail-closed per-object retention/capacity guard, and the client has a signed per-object restore workflow. There is still no immutable archive, owner-approved protected-retention policy, integrated review UI, or atomic batch/global rollback. The current implementation does not provide server-side content scanning, prove plaintext recovery from server checksums, establish cryptographic erasure, certify external backup coverage, or prove production provider behavior. Those claims require implementation, approved policy, and exact-head evidence.
 
 ## Implementation status: bounded foundations for issue #67
 
-The following describes the sync-route and history behavior at the reviewed `Root/main` baseline `5e2a6542114ce9b0df77e822d1941a727a0cc7d3` (2026-12-07). It is partial implementation, not issue completion or a change to approved product policy.
+The following describes the sync-route and history behavior at `Root/main` baseline `2c8ec1c048a2ad1ff318597709f6109ea5ba9d7c` (2026-12-11), plus the fail-closed retention correction on the #67 task branch. It is partial implementation, not issue completion or a change to approved product policy.
 
 ### Burst counters and pause
 
@@ -80,9 +80,9 @@ The following describes the sync-route and history behavior at the reviewed `Roo
 
 ### Nominal retention and pruning
 
-- `SYNC_RECOVERY_RETENTION_MS` defaults to 86400000 (24 hours), and `MAX_HISTORY_PER_OBJECT` is 32. `nominalExpiresAt` in history responses is advisory metadata, not a hard deletion deadline; an expired record can remain when the history has not overflowed.
-- Pruning runs when a new version makes history exceed 32 entries. It keeps the newest 31 versions and one checkpoint: the newest earlier version older than the retention cutoff, or the oldest version if none is older. Therefore intermediate versions may be pruned before the nominal 24-hour window ends when the entry bound is exceeded; the nominal duration is not a minimum protected horizon.
-- Versions created by a currently paused device are exempt from pruning. This exception can make history exceed 32 entries, so 32 is not a strict storage cap. `versionTimes` is stored alongside history, outside the attested version records. Focused tests cover 40 edits within the nominal window, older-checkpoint selection, paused-device preservation, nominal-expiry metadata, and a paused-device history over 32 entries.
+- `SYNC_RECOVERY_RETENTION_MS` defaults to 86400000 (24 hours), and `MAX_HISTORY_PER_OBJECT` is 32. `nominalExpiresAt` in history responses remains advisory metadata; an expired record may remain when history has not overflowed.
+- When adding a version would exceed 32 entries, pruning keeps the newest 31 versions and the newest earlier checkpoint outside the configured window, or the oldest version if none is outside it. It also preserves versions created by a currently paused device. If pruning would drop any in-window version, or the retained paused/checkpoint set would still exceed 32, the mutation is rejected with HTTP 507 and `SYNC_RECOVERY_CAPACITY` before object, history, revision, or replay state changes. Burst-attempt counters may still advance as server-side protection state.
+- The 32-version cap is strict for admitted writes. Expired unpaused history can be pruned to make room; in-window and paused-device history cannot be silently shortened. `versionTimes` is stored alongside history, outside the attested version records. Focused tests cover in-window overflow and retry after expiry, safe checkpoint pruning, paused-device capacity rejection and cleanup after resume, and nominal-expiry metadata.
 
 ### Remaining policy and custody gaps
 
