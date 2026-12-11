@@ -39,6 +39,14 @@ const ISSUE394_ACCOUNT_RECREATE_STAGES = new Set(["FIXTURE_SETUP", "PORT_ALLOCAT
   "GROUP_MEMBERSHIP_CLEARED", "GROUP_KEY_EPOCH_ADVANCED", "GROUP_KEY_MANIFEST_INVALIDATED"]);
 const ISSUE394_ACCOUNT_RECREATE_CODES = new Set(["ASSERTION", "NETWORK", "FILESYSTEM", "RUNTIME"]);
 const ISSUE394_ACCOUNT_RECREATE_DIAGNOSTIC = /^# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=([A-Z_]{1,40}) code=([A-Z_]{1,16})$/;
+const ISSUE394_ACCOUNT_RECREATE_CHILD_DIAGNOSTIC = new RegExp([
+  "^# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1",
+  "spawn=(not_started|spawned|error)",
+  "exitCode=(none|0|[1-9][0-9]{0,9})",
+  "signal=(none|other|SIGABRT|SIGBREAK|SIGFPE|SIGILL|SIGINT|SIGKILL|SIGQUIT|SIGSEGV|SIGTERM)",
+  "close=(open|closed)",
+  "alive=(yes|no)$",
+].join(" "));
 const ISSUE394_ACCOUNT_RECREATE_TITLE_HASH = hash(ISSUE394_ACCOUNT_RECREATE_TITLE);
 const ISSUE394_ACCOUNT_RECREATE_PATH_HASH = hash(ISSUE394_ACCOUNT_RECREATE_PATH);
 
@@ -51,6 +59,19 @@ function parseIssue394AccountRecreateDiagnostic(line, pending) {
     || pending.nameHash !== ISSUE394_ACCOUNT_RECREATE_TITLE_HASH
     || pending.pathHash !== ISSUE394_ACCOUNT_RECREATE_PATH_HASH) return null;
   return { stage, code };
+}
+
+function parseIssue394AccountRecreateChildDiagnostic(line, pending) {
+  if (!pending || typeof line !== "string" || line.length > 200
+    || pending.nameHash !== ISSUE394_ACCOUNT_RECREATE_TITLE_HASH
+    || pending.pathHash !== ISSUE394_ACCOUNT_RECREATE_PATH_HASH
+    || pending.accountRecreation?.stage !== "SERVER_READY"
+    || pending.accountRecreation?.code !== "NETWORK") return null;
+  const match = ISSUE394_ACCOUNT_RECREATE_CHILD_DIAGNOSTIC.exec(line);
+  if (!match) return null;
+  const exitCode = match[2] === "none" ? null : Number(match[2]);
+  if (exitCode !== null && (!Number.isSafeInteger(exitCode) || exitCode > 0xffffffff)) return null;
+  return { spawn: match[1], exitCode, signal: match[3], close: match[4], alive: match[5] === "yes" };
 }
 
 function parseIssue65FixtureEntryDiagnostic(line, pending) {
@@ -164,6 +185,12 @@ function createTapProgressRecorder(write) {
         ? ` fixtureStage=${pending.fixtureEntry.stage} fixtureError=${pending.fixtureEntry.code} fixtureId=${pending.fixtureEntry.fixtureId}` : "";
       const accountRecreation = pending.accountRecreation
         ? ` groupRecreationStage=${pending.accountRecreation.stage} groupRecreationError=${pending.accountRecreation.code}` : "";
+      const accountRecreationChild = pending.accountRecreationChild
+        ? ` groupRecreationChildSpawn=${pending.accountRecreationChild.spawn}`
+          + ` groupRecreationChildExitCode=${pending.accountRecreationChild.exitCode ?? "none"}`
+          + ` groupRecreationChildSignal=${pending.accountRecreationChild.signal}`
+          + ` groupRecreationChildClose=${pending.accountRecreationChild.close}`
+          + ` groupRecreationChildAlive=${pending.accountRecreationChild.alive ? "yes" : "no"}` : "";
       // Node 22 reports a failed test-file process as an ERR_TEST_FAILURE
       // under the file's escaped TAP label. Its numeric exit status is the
       // only safe additional clue about this aggregate failure.
@@ -173,7 +200,7 @@ function createTapProgressRecorder(write) {
       const assertion = pending.assertionLine === null ? "" : ` assertionLine=${pending.assertionLine}`;
       const message = pending.messageHash ? ` errorSha256=${pending.messageHash}` : "";
       const operator = pending.operator ? ` operator=${pending.operator}` : "";
-      write(`FAIL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} failureType=${pending.failureType} code=${pending.code} category=${category}${moduleExit}${location}${assertion}${message}${operator}${acl}${edge}${fixture}${accountRecreation}`);
+      write(`FAIL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} failureType=${pending.failureType} code=${pending.code} category=${category}${moduleExit}${location}${assertion}${message}${operator}${acl}${edge}${fixture}${accountRecreation}${accountRecreationChild}`);
       detailed++;
     } else if (pending.acl && verifiedAclOverflowDetails < 4) {
       // Numerous unrelated failed tests must not suppress the bounded, strictly
@@ -360,6 +387,8 @@ function createTapProgressRecorder(write) {
         if (fixtureEntry) pending.fixtureEntry = fixtureEntry;
         const accountRecreation = parseIssue394AccountRecreateDiagnostic(line, pending);
         if (accountRecreation) pending.accountRecreation = accountRecreation;
+        const accountRecreationChild = parseIssue394AccountRecreateChildDiagnostic(line, pending);
+        if (accountRecreationChild) pending.accountRecreationChild = accountRecreationChild;
       }
       if (/^1\.\.\d+$/.test(line)) state.plan = true;
       const tests = /^# tests (\d+)$/.exec(line);
@@ -587,5 +616,6 @@ function run() {
 if (require.main === module) run();
 
 module.exports = { createTapProgressRecorder, createCanonicalTapLineAcceptor, parseIssue394AccountRecreateDiagnostic,
+  parseIssue394AccountRecreateChildDiagnostic,
   createChildProcessProgress, canonicalWindowsTestEnvironment, resolveWindowsTempRoot,
   canonicalTestArgs };

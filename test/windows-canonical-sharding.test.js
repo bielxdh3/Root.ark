@@ -7,7 +7,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { canonicalTestArgs, parseIssue394AccountRecreateDiagnostic } = require("../scripts/run-windows-canonical-tests");
+const { canonicalTestArgs, createTapProgressRecorder, parseIssue394AccountRecreateDiagnostic,
+  parseIssue394AccountRecreateChildDiagnostic } = require("../scripts/run-windows-canonical-tests");
 const { requireAllCanonicalShards } = require("../scripts/check-windows-ci-results");
 
 test("canonical runner defaults to full npm test and accepts only the two fixed shards", () => {
@@ -38,6 +39,47 @@ test("account recreation failure stages are accepted only for the exact test and
     ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=ACCOUNT_DELETE_STATUS code=ASSERTION", { ...pending, pathHash: hash("test/other.test.js") }],
     ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=ACCOUNT_DELETE_STATUS code=ASSERTION", { ...pending, nameHash: hash(`${title} altered`) }],
   ]) assert.equal(parseIssue394AccountRecreateDiagnostic(line, identity), null);
+});
+
+test("account recreation child status accepts only fixed lifecycle values for the exact readiness failure", () => {
+  const title = "deleting and recreating an account does not restore its retained group authorization";
+  const file = "test/auth-security.test.js";
+  const hash = (value) => createHash("sha256").update(value).digest("hex").slice(0, 24);
+  const pending = { nameHash: hash(title), pathHash: hash(file), accountRecreation: { stage: "SERVER_READY", code: "NETWORK" } };
+
+  assert.equal(typeof parseIssue394AccountRecreateChildDiagnostic, "function");
+  assert.deepEqual(parseIssue394AccountRecreateChildDiagnostic(
+    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes", pending),
+  { spawn: "spawned", exitCode: null, signal: "none", close: "open", alive: true });
+  assert.deepEqual(parseIssue394AccountRecreateChildDiagnostic(
+    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=3221225477 signal=SIGABRT close=closed alive=no", pending),
+  { spawn: "spawned", exitCode: 3221225477, signal: "SIGABRT", close: "closed", alive: false });
+
+  for (const [line, identity] of [
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes path=C:\\private", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=anything exitCode=none signal=none close=open alive=yes", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=4294967296 signal=none close=closed alive=no", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=SIGOTHER close=open alive=yes", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes", { ...pending, accountRecreation: { stage: "AGENT_LOGIN", code: "NETWORK" } }],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes", { ...pending, pathHash: hash("test/other.test.js") }],
+  ]) assert.equal(parseIssue394AccountRecreateChildDiagnostic(line, identity), null);
+
+  const output = [];
+  const tracker = createTapProgressRecorder((line) => output.push(line));
+  tracker.accept(`not ok 1 - ${title}`);
+  tracker.accept("  ---");
+  tracker.accept("  location: '/repo/test/auth-security.test.js:362:1'");
+  tracker.accept("  failureType: 'testCodeFailure'");
+  tracker.accept("  code: 'ERR_TEST_FAILURE'");
+  tracker.accept("  error: 'connect ECONNREFUSED'");
+  tracker.accept("  ...");
+  tracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=SERVER_READY code=NETWORK");
+  tracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes");
+  tracker.finish();
+  const detail = output.find((line) => line.startsWith("FAIL detail index=1"));
+  assert.match(detail, /groupRecreationChildSpawn=spawned groupRecreationChildExitCode=none/);
+  assert.match(detail, /groupRecreationChildSignal=none groupRecreationChildClose=open groupRecreationChildAlive=yes/);
+  assert.equal(detail.includes("/repo/"), false);
 });
 
 test("Node's fixed shards partition the same discovered test files without omissions or duplicates", (t) => {
