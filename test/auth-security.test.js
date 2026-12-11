@@ -474,7 +474,7 @@ test("deleting and recreating an account does not restore its retained group aut
         const alive = child?.pid !== undefined && child.exitCode === null && child.signalCode === null;
         const stderrCode = classifyIssue394StartupStderr(startupStderr);
         const stderrDetails = issue394StartupStderrDetails(startupStderr);
-        t.diagnostic(`ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=${childSpawnState} exitCode=${exitCode} signal=${signal} close=${childCloseState} alive=${alive ? "yes" : "no"} stderrCode=${stderrCode} stderrType=${stderrDetails.errorType} stderrFrame=${stderrDetails.frame}`);
+        t.diagnostic(`ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=${childSpawnState} exitCode=${exitCode} signal=${signal} close=${childCloseState} alive=${alive ? "yes" : "no"} stderrCode=${stderrCode} stderrType=${stderrDetails.errorType} stderrFrame=${stderrDetails.frame} stderrCallerFrame=${stderrDetails.callerFrame}`);
       }
     }
     throw error;

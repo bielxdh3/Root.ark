@@ -43,7 +43,8 @@ const ISSUE394_STARTUP_ERROR_TYPES = new Set(["Error", "AggregateError", "Assert
   "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
 const ISSUE394_STARTUP_STDERR_CODES = new Set(["EADDRINUSE", "EACCES", "ECONNREFUSED", "ECONNRESET", "EEXIST", "EIO",
   "EMFILE", "ENFILE", "ENOENT", "ENOTDIR", "EPERM", "ETIMEDOUT", "ERR_DLOPEN_FAILED", "ERR_INVALID_ARG_TYPE",
-  "ERR_INVALID_ARG_VALUE", "ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND", "RESTORE_ACK_GATE", "RESTORE_INIT_GATE"]);
+  "ERR_INVALID_ARG_VALUE", "ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND", "RESTORE_ACK_GATE", "RESTORE_INIT_GATE",
+  "CHUNK_ACL_UNTRUSTED_PRINCIPAL", "CHUNK_ACL_VALIDATION_FAILED"]);
 const ISSUE394_ACCOUNT_RECREATE_CHILD_DIAGNOSTIC = new RegExp([
   "^# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1",
   "spawn=(not_started|spawned|error)",
@@ -51,9 +52,10 @@ const ISSUE394_ACCOUNT_RECREATE_CHILD_DIAGNOSTIC = new RegExp([
   "signal=(none|other|SIGABRT|SIGBREAK|SIGFPE|SIGILL|SIGINT|SIGKILL|SIGQUIT|SIGSEGV|SIGTERM)",
   "close=(open|closed)",
   "alive=(yes|no)",
-  "stderrCode=(NONE|OTHER|EADDRINUSE|EACCES|ECONNREFUSED|ECONNRESET|EEXIST|EIO|EMFILE|ENFILE|ENOENT|ENOTDIR|EPERM|ETIMEDOUT|ERR_DLOPEN_FAILED|ERR_INVALID_ARG_TYPE|ERR_INVALID_ARG_VALUE|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|RESTORE_ACK_GATE|RESTORE_INIT_GATE)",
+  "stderrCode=(NONE|OTHER|EADDRINUSE|EACCES|ECONNREFUSED|ECONNRESET|EEXIST|EIO|EMFILE|ENFILE|ENOENT|ENOTDIR|EPERM|ETIMEDOUT|ERR_DLOPEN_FAILED|ERR_INVALID_ARG_TYPE|ERR_INVALID_ARG_VALUE|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|RESTORE_ACK_GATE|RESTORE_INIT_GATE|CHUNK_ACL_UNTRUSTED_PRINCIPAL|CHUNK_ACL_VALIDATION_FAILED)",
   "stderrType=(NONE|Error|AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError)",
-  "stderrFrame=(none|[A-Za-z0-9_.-]{1,80}\\.js:[1-9][0-9]{0,6})$",
+  "stderrFrame=(none|[A-Za-z0-9_.-]{1,80}\\.js:[1-9][0-9]{0,6})",
+  "stderrCallerFrame=(none|[A-Za-z0-9_.-]{1,80}\\.js:[1-9][0-9]{0,6})$",
 ].join(" "));
 const ISSUE394_ACCOUNT_RECREATE_TITLE_HASH = hash(ISSUE394_ACCOUNT_RECREATE_TITLE);
 const ISSUE394_ACCOUNT_RECREATE_PATH_HASH = hash(ISSUE394_ACCOUNT_RECREATE_PATH);
@@ -73,27 +75,40 @@ function classifyIssue394StartupStderr(stderr) {
   if (typeof stderr !== "string" || stderr.length === 0) return "NONE";
   if (/^\[restore\] startup acknowledgement or provider inventory initialization failed; startup blocked:/m.test(stderr)) return "RESTORE_ACK_GATE";
   if (/^\[restore\] backup history recovery or provider inventory initialization failed; startup blocked:/m.test(stderr)) return "RESTORE_INIT_GATE";
+  if (/\bUntrusted principal can replace chunk staging path\b/.test(stderr)) return "CHUNK_ACL_UNTRUSTED_PRINCIPAL";
+  if (/\bWindows chunk staging ACL validation failed\b/.test(stderr)) return "CHUNK_ACL_VALIDATION_FAILED";
   if (/\bCannot find module\b/.test(stderr)) return "MODULE_NOT_FOUND";
   const codes = stderr.match(/\b(?:ERR_[A-Z0-9_]{1,48}|[A-Z][A-Z0-9_]{1,40})\b/g) || [];
   return codes.find((code) => ISSUE394_STARTUP_STDERR_CODES.has(code)) || "OTHER";
 }
 
 function issue394StartupStderrDetails(stderr) {
-  if (typeof stderr !== "string" || stderr.length === 0) return { errorType: "NONE", frame: "none" };
+  if (typeof stderr !== "string" || stderr.length === 0)
+    return { errorType: "NONE", frame: "none", callerFrame: "none" };
   const typeMatch = stderr.match(/\b(AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError|Error):/);
   let frame = "none";
+  let callerFrame = "none";
+  let sawChunkAclFrame = false;
   for (const line of stderr.split(/\r?\n/)) {
     const match = /^\s*at\s+(?:.*[\\/])?([A-Za-z0-9_.-]{1,80}\.js):(\d{1,7}):\d{1,7}\)?$/.exec(line);
     if (match) {
-      frame = `${match[1]}:${match[2]}`;
-      break;
+      const currentFrame = `${match[1]}:${match[2]}`;
+      if (frame === "none") frame = currentFrame;
+      if (match[1] === "chunkUploadWindowsAcl.js") {
+        sawChunkAclFrame = true;
+        continue;
+      }
+      if (sawChunkAclFrame) {
+        callerFrame = currentFrame;
+        break;
+      }
     }
   }
-  return { errorType: typeMatch && ISSUE394_STARTUP_ERROR_TYPES.has(typeMatch[1]) ? typeMatch[1] : "NONE", frame };
+  return { errorType: typeMatch && ISSUE394_STARTUP_ERROR_TYPES.has(typeMatch[1]) ? typeMatch[1] : "NONE", frame, callerFrame };
 }
 
 function parseIssue394AccountRecreateChildDiagnostic(line, pending) {
-  if (!pending || typeof line !== "string" || line.length > 300
+  if (!pending || typeof line !== "string" || line.length > 440
     || pending.nameHash !== ISSUE394_ACCOUNT_RECREATE_TITLE_HASH
     || pending.pathHash !== ISSUE394_ACCOUNT_RECREATE_PATH_HASH
     || pending.accountRecreation?.stage !== "SERVER_READY"
@@ -103,7 +118,7 @@ function parseIssue394AccountRecreateChildDiagnostic(line, pending) {
   const exitCode = match[2] === "none" ? null : Number(match[2]);
   if (exitCode !== null && (!Number.isSafeInteger(exitCode) || exitCode > 0xffffffff)) return null;
   return { spawn: match[1], exitCode, signal: match[3], close: match[4], alive: match[5] === "yes",
-    stderrCode: match[6], stderrType: match[7], stderrFrame: match[8] };
+    stderrCode: match[6], stderrType: match[7], stderrFrame: match[8], stderrCallerFrame: match[9] };
 }
 
 function parseIssue65FixtureEntryDiagnostic(line, pending) {
@@ -225,7 +240,8 @@ function createTapProgressRecorder(write) {
           + ` groupRecreationChildAlive=${pending.accountRecreationChild.alive ? "yes" : "no"}`
           + ` groupRecreationStderrCode=${pending.accountRecreationChild.stderrCode}`
           + ` groupRecreationStderrType=${pending.accountRecreationChild.stderrType}`
-          + ` groupRecreationStderrFrame=${pending.accountRecreationChild.stderrFrame}` : "";
+          + ` groupRecreationStderrFrame=${pending.accountRecreationChild.stderrFrame}`
+          + ` groupRecreationStderrCallerFrame=${pending.accountRecreationChild.stderrCallerFrame}` : "";
       // Node 22 reports a failed test-file process as an ERR_TEST_FAILURE
       // under the file's escaped TAP label. Its numeric exit status is the
       // only safe additional clue about this aggregate failure.
