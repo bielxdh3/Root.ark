@@ -29,6 +29,29 @@ const ISSUE65_FIXTURE_PATH = "test/issue-65-zk10-strict-legacy-upload-ingress.te
 const ISSUE65_FIXTURE_TITLE_HASH = hash(ISSUE65_FIXTURE_TITLE);
 const ISSUE65_FIXTURE_PATH_HASH = hash(ISSUE65_FIXTURE_PATH);
 const ISSUE65_FIXTURE_DIAGNOSTIC = /^# ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_FILE_OPEN code=ENOENT fixtureId=([a-f0-9]{16})$/;
+const ISSUE394_ACCOUNT_RECREATE_TITLE = "deleting and recreating an account does not restore its retained group authorization";
+const ISSUE394_ACCOUNT_RECREATE_PATH = "test/auth-security.test.js";
+const ISSUE394_ACCOUNT_RECREATE_STAGES = new Set(["FIXTURE_SETUP", "PORT_ALLOCATION", "SERVER_START",
+  "SERVER_READY", "AGENT_LOGIN", "BASELINE_GROUP_ACCESS", "BASELINE_GROUP_ACCESS_STATUS",
+  "ADMIN_LOGIN", "ACCOUNT_DELETE", "ACCOUNT_DELETE_STATUS", "ACCOUNT_RECREATE",
+  "ACCOUNT_RECREATE_STATUS", "RECREATED_LOGIN", "SESSION_VERSION_ADVANCED",
+  "RECREATED_GROUP_ACCESS", "RECREATED_GROUP_ACCESS_STATUS", "PERSISTED_GROUP_STATE",
+  "GROUP_MEMBERSHIP_CLEARED", "GROUP_KEY_EPOCH_ADVANCED", "GROUP_KEY_MANIFEST_INVALIDATED"]);
+const ISSUE394_ACCOUNT_RECREATE_CODES = new Set(["ASSERTION", "NETWORK", "FILESYSTEM", "RUNTIME"]);
+const ISSUE394_ACCOUNT_RECREATE_DIAGNOSTIC = /^# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=([A-Z_]{1,40}) code=([A-Z_]{1,16})$/;
+const ISSUE394_ACCOUNT_RECREATE_TITLE_HASH = hash(ISSUE394_ACCOUNT_RECREATE_TITLE);
+const ISSUE394_ACCOUNT_RECREATE_PATH_HASH = hash(ISSUE394_ACCOUNT_RECREATE_PATH);
+
+function parseIssue394AccountRecreateDiagnostic(line, pending) {
+  if (!pending || typeof line !== "string" || line.length > 160) return null;
+  const match = ISSUE394_ACCOUNT_RECREATE_DIAGNOSTIC.exec(line);
+  if (!match) return null;
+  const [, stage, code] = match;
+  if (!ISSUE394_ACCOUNT_RECREATE_STAGES.has(stage) || !ISSUE394_ACCOUNT_RECREATE_CODES.has(code)
+    || pending.nameHash !== ISSUE394_ACCOUNT_RECREATE_TITLE_HASH
+    || pending.pathHash !== ISSUE394_ACCOUNT_RECREATE_PATH_HASH) return null;
+  return { stage, code };
+}
 
 function parseIssue65FixtureEntryDiagnostic(line, pending) {
   if (!pending || pending.nameHash !== ISSUE65_FIXTURE_TITLE_HASH
@@ -139,6 +162,8 @@ function createTapProgressRecorder(write) {
         ? ` edgeStage=${pending.edge.stage} edgeError=${pending.edge.code}` : "";
       const fixture = pending.fixtureEntry
         ? ` fixtureStage=${pending.fixtureEntry.stage} fixtureError=${pending.fixtureEntry.code} fixtureId=${pending.fixtureEntry.fixtureId}` : "";
+      const accountRecreation = pending.accountRecreation
+        ? ` groupRecreationStage=${pending.accountRecreation.stage} groupRecreationError=${pending.accountRecreation.code}` : "";
       // Node 22 reports a failed test-file process as an ERR_TEST_FAILURE
       // under the file's escaped TAP label. Its numeric exit status is the
       // only safe additional clue about this aggregate failure.
@@ -148,7 +173,7 @@ function createTapProgressRecorder(write) {
       const assertion = pending.assertionLine === null ? "" : ` assertionLine=${pending.assertionLine}`;
       const message = pending.messageHash ? ` errorSha256=${pending.messageHash}` : "";
       const operator = pending.operator ? ` operator=${pending.operator}` : "";
-      write(`FAIL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} failureType=${pending.failureType} code=${pending.code} category=${category}${moduleExit}${location}${assertion}${message}${operator}${acl}${edge}${fixture}`);
+      write(`FAIL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} failureType=${pending.failureType} code=${pending.code} category=${category}${moduleExit}${location}${assertion}${message}${operator}${acl}${edge}${fixture}${accountRecreation}`);
       detailed++;
     } else if (pending.acl && verifiedAclOverflowDetails < 4) {
       // Numerous unrelated failed tests must not suppress the bounded, strictly
@@ -333,6 +358,8 @@ function createTapProgressRecorder(write) {
           && edge.caseId === "ISSUE63_REPLACEMENT")) pending.edge = edge;
         const fixtureEntry = parseIssue65FixtureEntryDiagnostic(line, pending);
         if (fixtureEntry) pending.fixtureEntry = fixtureEntry;
+        const accountRecreation = parseIssue394AccountRecreateDiagnostic(line, pending);
+        if (accountRecreation) pending.accountRecreation = accountRecreation;
       }
       if (/^1\.\.\d+$/.test(line)) state.plan = true;
       const tests = /^# tests (\d+)$/.exec(line);
@@ -559,6 +586,6 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { createTapProgressRecorder, createCanonicalTapLineAcceptor,
+module.exports = { createTapProgressRecorder, createCanonicalTapLineAcceptor, parseIssue394AccountRecreateDiagnostic,
   createChildProcessProgress, canonicalWindowsTestEnvironment, resolveWindowsTempRoot,
   canonicalTestArgs };

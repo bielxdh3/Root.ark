@@ -1,12 +1,13 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { canonicalTestArgs } = require("../scripts/run-windows-canonical-tests");
+const { canonicalTestArgs, parseIssue394AccountRecreateDiagnostic } = require("../scripts/run-windows-canonical-tests");
 const { requireAllCanonicalShards } = require("../scripts/check-windows-ci-results");
 
 test("canonical runner defaults to full npm test and accepts only the two fixed shards", () => {
@@ -19,6 +20,24 @@ test("canonical runner defaults to full npm test and accepts only the two fixed 
     ["--test-name-pattern=anything"], ["--shard=1/2", "other.test.js"]]) {
     assert.throws(() => canonicalTestArgs(args));
   }
+});
+
+test("account recreation failure stages are accepted only for the exact test and fixed labels", () => {
+  const title = "deleting and recreating an account does not restore its retained group authorization";
+  const file = "test/auth-security.test.js";
+  const hash = (value) => createHash("sha256").update(value).digest("hex").slice(0, 24);
+  const pending = { nameHash: hash(title), pathHash: hash(file) };
+
+  assert.deepEqual(parseIssue394AccountRecreateDiagnostic(
+    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=ACCOUNT_DELETE_STATUS code=ASSERTION", pending),
+  { stage: "ACCOUNT_DELETE_STATUS", code: "ASSERTION" });
+  for (const [line, identity] of [
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=ACCOUNT_DELETE_STATUS code=ASSERTION path=C:\\private", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=SECRET_PATH code=ASSERTION", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=ACCOUNT_DELETE_STATUS code=SECRET", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=ACCOUNT_DELETE_STATUS code=ASSERTION", { ...pending, pathHash: hash("test/other.test.js") }],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=ACCOUNT_DELETE_STATUS code=ASSERTION", { ...pending, nameHash: hash(`${title} altered`) }],
+  ]) assert.equal(parseIssue394AccountRecreateDiagnostic(line, identity), null);
 });
 
 test("Node's fixed shards partition the same discovered test files without omissions or duplicates", (t) => {

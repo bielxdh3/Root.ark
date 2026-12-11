@@ -360,68 +360,102 @@ test("deleting a user removes only that username from JSON file and folder acces
 });
 
 test("deleting and recreating an account does not restore its retained group authorization", { timeout: 30_000 }, async (t) => {
-  const password = crypto.randomBytes(24).toString("base64url");
-  const recreatedPassword = crypto.randomBytes(24).toString("base64url");
-  const users = [
-    { username: "admin", password: bcrypt.hashSync(password, 10), role: "admin", permissions: { manageUsers: true }, sessionVersion: 0 },
-    { username: "agent", password: bcrypt.hashSync(password, 10), role: "user", permissions: {}, sessionVersion: 0 },
-  ];
-  const cwd = createSandbox(users);
-  const groupId = "group-retained-resource";
-  fs.writeFileSync(path.join(cwd, "data", "groups.json"), JSON.stringify({
-    version: 1,
-    groups: {
-      [groupId]: { id: groupId, name: "shared", members: ["agent"], keyEpoch: 1, keyManifest: null },
-    },
-  }));
-  const port = await getUnusedPort();
-  const jwtSecret = crypto.randomBytes(48).toString("base64url");
-  const child = spawn(process.execPath, [SERVER], {
-    cwd,
-    env: {
-      SystemRoot: process.env.SystemRoot,
-      SystemDrive: process.env.SystemDrive,
-      PATH: path.dirname(process.execPath),
-      HOME: cwd,
-      USERPROFILE: cwd,
-      TEMP: cwd,
-      TMP: cwd,
-      PORT: String(port),
-      DB_ENABLED: "false",
-      ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
-      JWT_SECRET: jwtSecret,
-    },
-    stdio: "ignore",
-    windowsHide: true,
-  });
-  t.after(async () => {
-    if (child.exitCode === null) {
-      await new Promise((resolve) => { child.once("exit", resolve); child.kill(); });
+  let stage = "FIXTURE_SETUP";
+  try {
+    const password = crypto.randomBytes(24).toString("base64url");
+    const recreatedPassword = crypto.randomBytes(24).toString("base64url");
+    const users = [
+      { username: "admin", password: bcrypt.hashSync(password, 10), role: "admin", permissions: { manageUsers: true }, sessionVersion: 0 },
+      { username: "agent", password: bcrypt.hashSync(password, 10), role: "user", permissions: {}, sessionVersion: 0 },
+    ];
+    const cwd = createSandbox(users);
+    const groupId = "group-retained-resource";
+    fs.writeFileSync(path.join(cwd, "data", "groups.json"), JSON.stringify({
+      version: 1,
+      groups: {
+        [groupId]: { id: groupId, name: "shared", members: ["agent"], keyEpoch: 1, keyManifest: null },
+      },
+    }));
+    stage = "PORT_ALLOCATION";
+    const port = await getUnusedPort();
+    const jwtSecret = crypto.randomBytes(48).toString("base64url");
+    stage = "SERVER_START";
+    const child = spawn(process.execPath, [SERVER], {
+      cwd,
+      env: {
+        SystemRoot: process.env.SystemRoot,
+        SystemDrive: process.env.SystemDrive,
+        PATH: path.dirname(process.execPath),
+        HOME: cwd,
+        USERPROFILE: cwd,
+        TEMP: cwd,
+        TMP: cwd,
+        PORT: String(port),
+        DB_ENABLED: "false",
+        ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
+        JWT_SECRET: jwtSecret,
+      },
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    t.after(async () => {
+      if (child.exitCode === null) {
+        await new Promise((resolve) => { child.once("exit", resolve); child.kill(); });
+      }
+      fs.rmSync(cwd, { recursive: true, force: true });
+    });
+
+    stage = "SERVER_READY";
+    assert.equal((await waitForServer(port)).status, 200);
+    stage = "AGENT_LOGIN";
+    const agent = await login(port, "agent", password);
+    stage = "BASELINE_GROUP_ACCESS";
+    const initialManifest = await request(port, `/groups/${groupId}/key-manifest`, { headers: { cookie: agent.cookie } });
+    stage = "BASELINE_GROUP_ACCESS_STATUS";
+    assert.equal(initialManifest.status, 200);
+
+    stage = "ADMIN_LOGIN";
+    const admin = await login(port, "admin", password);
+    const adminHeaders = { cookie: admin.cookie, origin: `http://127.0.0.1:${port}`, "x-csrf-token": admin.csrf };
+    stage = "ACCOUNT_DELETE";
+    const deleteResponse = await request(port, "/users/agent", { method: "DELETE", headers: adminHeaders });
+    stage = "ACCOUNT_DELETE_STATUS";
+    assert.equal(deleteResponse.status, 200);
+    const createBody = JSON.stringify({ username: "agent", password: recreatedPassword, role: "user" });
+    stage = "ACCOUNT_RECREATE";
+    const createResponse = await request(port, "/users", {
+      method: "POST",
+      headers: { ...adminHeaders, "content-type": "application/json", "content-length": Buffer.byteLength(createBody) },
+      body: createBody,
+    });
+    stage = "ACCOUNT_RECREATE_STATUS";
+    assert.equal(createResponse.status, 201);
+
+    stage = "RECREATED_LOGIN";
+    const recreated = await login(port, "agent", recreatedPassword);
+    stage = "SESSION_VERSION_ADVANCED";
+    assert.ok(recreated.sessionVersion > agent.sessionVersion);
+    stage = "RECREATED_GROUP_ACCESS";
+    const recreatedManifest = await request(port, `/groups/${groupId}/key-manifest`, { headers: { cookie: recreated.cookie } });
+    stage = "RECREATED_GROUP_ACCESS_STATUS";
+    assert.equal(recreatedManifest.status, 403);
+    stage = "PERSISTED_GROUP_STATE";
+    const savedGroups = JSON.parse(fs.readFileSync(path.join(cwd, "data", "groups.json"), "utf8"));
+    stage = "GROUP_MEMBERSHIP_CLEARED";
+    assert.deepEqual(savedGroups.groups[groupId].members, []);
+    stage = "GROUP_KEY_EPOCH_ADVANCED";
+    assert.equal(savedGroups.groups[groupId].keyEpoch, 2);
+    stage = "GROUP_KEY_MANIFEST_INVALIDATED";
+    assert.equal(savedGroups.groups[groupId].keyManifest, null);
+  } catch (error) {
+    if (process.platform === "win32") {
+      const code = error?.code === "ERR_ASSERTION" || error?.name === "AssertionError" ? "ASSERTION"
+        : ["ETIMEDOUT", "ECONNREFUSED", "ECONNRESET"].includes(error?.code) ? "NETWORK"
+          : ["ENOENT", "EACCES", "EPERM"].includes(error?.code) ? "FILESYSTEM" : "RUNTIME";
+      t.diagnostic(`ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=${stage} code=${code}`);
     }
-    fs.rmSync(cwd, { recursive: true, force: true });
-  });
-
-  assert.equal((await waitForServer(port)).status, 200);
-  const agent = await login(port, "agent", password);
-  assert.equal((await request(port, `/groups/${groupId}/key-manifest`, { headers: { cookie: agent.cookie } })).status, 200);
-
-  const admin = await login(port, "admin", password);
-  const adminHeaders = { cookie: admin.cookie, origin: `http://127.0.0.1:${port}`, "x-csrf-token": admin.csrf };
-  assert.equal((await request(port, "/users/agent", { method: "DELETE", headers: adminHeaders })).status, 200);
-  const createBody = JSON.stringify({ username: "agent", password: recreatedPassword, role: "user" });
-  assert.equal((await request(port, "/users", {
-    method: "POST",
-    headers: { ...adminHeaders, "content-type": "application/json", "content-length": Buffer.byteLength(createBody) },
-    body: createBody,
-  })).status, 201);
-
-  const recreated = await login(port, "agent", recreatedPassword);
-  assert.ok(recreated.sessionVersion > agent.sessionVersion);
-  assert.equal((await request(port, `/groups/${groupId}/key-manifest`, { headers: { cookie: recreated.cookie } })).status, 403);
-  const savedGroups = JSON.parse(fs.readFileSync(path.join(cwd, "data", "groups.json"), "utf8"));
-  assert.deepEqual(savedGroups.groups[groupId].members, []);
-  assert.equal(savedGroups.groups[groupId].keyEpoch, 2);
-  assert.equal(savedGroups.groups[groupId].keyManifest, null);
+    throw error;
+  }
 });
 
 test("permission removal revokes an existing browser session before a protected HTTP handler", { timeout: 30_000 }, async (t) => {
