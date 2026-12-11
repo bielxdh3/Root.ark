@@ -102,8 +102,8 @@ async function requestJson(port, method, pathname, body, headers = {}) {
   });
 }
 
-async function waitForServer(port, secrets) {
-  const deadline = Date.now() + TIMEOUT_MS;
+async function waitForServer(port, secrets, timeoutMs = TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs;
   let lastError;
   while (Date.now() < deadline) {
     try {
@@ -543,7 +543,7 @@ test("production refuses crossed sample passwords regardless of username pairing
   assert.equal(fs.existsSync(path.join(cwd, "data", "users.local.json")), true);
 });
 
-test("published sample passwords cannot authenticate or be installed through a local reverse proxy", { timeout: 45_000 }, async (t) => {
+test("account password mutations enforce bootstrap password requirements through a local reverse proxy", { timeout: 45_000 }, async (t) => {
   const cwd = createSandbox();
   const adminPassword = crypto.randomBytes(24).toString("base64url");
   const userPassword = crypto.randomBytes(24).toString("base64url");
@@ -566,7 +566,13 @@ test("published sample passwords cannot authenticate or be installed through a l
     await stop(launched.child, [adminPassword, userPassword, jwtSecret]);
     fs.rmSync(cwd, { recursive: true, force: true });
   });
-  assert.equal(await waitForServer(port, [adminPassword, userPassword, jwtSecret]), 200);
+  const secrets = [adminPassword, userPassword, jwtSecret];
+  try {
+    assert.equal(await waitForServer(port, secrets, 30_000), 200);
+  } catch (error) {
+    const startupOutput = sanitize(launched.output(), secrets);
+    throw new Error(startupOutput ? `${error.message}; server startup output: ${startupOutput}` : error.message);
+  }
 
   proxy = http.createServer((req, res) => {
     const upstream = http.request({ host: "127.0.0.1", port, path: req.url, method: req.method, headers: req.headers }, (response) => {
@@ -591,9 +597,21 @@ test("published sample passwords cannot authenticate or be installed through a l
   const create = await requestJson(proxyPort, "POST", "/users", { username: "proxy-sample", password: "admin123", role: "user" }, headers);
   assert.equal(update.status, 400);
   assert.equal(create.status, 400);
+
+  const shortPassword = crypto.randomBytes(8).toString("hex").slice(0, 15);
+  await t.test("POST /users rejects a non-sample password shorter than the bootstrap minimum", async () => {
+    const response = await requestJson(proxyPort, "POST", "/users", { username: "proxy-short", password: shortPassword, role: "user" }, headers);
+    assert.equal(response.status, 400);
+  });
+  await t.test("PUT /users/:username rejects a non-sample password shorter than the bootstrap minimum", async () => {
+    const response = await requestJson(proxyPort, "PUT", "/users/admin", { password: shortPassword }, headers);
+    assert.equal(response.status, 400);
+  });
+
   const users = JSON.parse(fs.readFileSync(path.join(cwd, "data", "users.local.json"), "utf8"));
   assert.equal(bcrypt.compareSync(adminPassword, users.find((user) => user.username === "admin").password), true);
   assert.equal(users.some((user) => user.username === "proxy-sample"), false);
+  assert.equal(users.some((user) => user.username === "proxy-short"), false);
 });
 
 test("production startup fails when session cookies are explicitly configured without Secure", { timeout: 30_000 }, async (t) => {

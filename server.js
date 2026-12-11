@@ -255,6 +255,7 @@ const UPLOAD_SUSPICIOUS_EXTENSIONS = new Set(
 const NODE_ENV = String(process.env.NODE_ENV || "").trim().toLowerCase();
 const IS_PRODUCTION = NODE_ENV === "production";
 const PUBLISHED_SAMPLE_PASSWORDS = ["admin123", "user123"];
+const MINIMUM_ACCOUNT_PASSWORD_LENGTH = 16;
 if (!new Set(["clamav", "disabled"]).has(UPLOAD_SCAN_PROVIDER)) {
   throw new Error("UPLOAD_SCAN_PROVIDER must be 'clamav' or the explicit development-only value 'disabled'");
 }
@@ -760,6 +761,10 @@ function isPublishedSamplePassword(password) {
   return typeof password === "string" && PUBLISHED_SAMPLE_PASSWORDS.includes(password);
 }
 
+function hasMinimumAccountPasswordLength(password) {
+  return typeof password === "string" && password.length >= MINIMUM_ACCOUNT_PASSWORD_LENGTH;
+}
+
 function getDefaultUsers() {
   if (!developmentBootstrapDefaultsEnabled()) {
     throw new Error("No users are configured. Provide an explicit user seed or enable local development bootstrap.");
@@ -770,7 +775,7 @@ function getDefaultUsers() {
   if (NODE_ENV === "development") {
     adminPassword = process.env.ROOTARK_DEV_BOOTSTRAP_ADMIN_PASSWORD || "";
     userPassword = process.env.ROOTARK_DEV_BOOTSTRAP_USER_PASSWORD || "";
-    if ([adminPassword, userPassword].some((password) => password.length < 16 || isPublishedSamplePassword(password)) || adminPassword === userPassword) {
+    if ([adminPassword, userPassword].some((password) => !hasMinimumAccountPasswordLength(password) || isPublishedSamplePassword(password)) || adminPassword === userPassword) {
       throw new Error("Development bootstrap requires distinct passwords of at least 16 characters that are not published samples.");
     }
   }
@@ -7135,6 +7140,9 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   if (isPublishedSamplePassword(password)) {
     return res.status(400).json({ error: "Senha de amostra publicada nao permitida" });
   }
+  if (!hasMinimumAccountPasswordLength(password)) {
+    return res.status(400).json({ error: "Senha deve ter pelo menos 16 caracteres" });
+  }
 
   if (loadUsers().find((u) => u.username === username)) {
     return res.status(409).json({ error: "Usuario ja existe" });
@@ -7192,6 +7200,9 @@ app.put("/users/:username", authenticate, requirePermission("manageUsers"), asyn
   const { password, role, permissions } = req.body;
   if (isPublishedSamplePassword(password)) {
     return res.status(400).json({ error: "Senha de amostra publicada nao permitida" });
+  }
+  if (password && !hasMinimumAccountPasswordLength(password)) {
+    return res.status(400).json({ error: "Senha deve ter pelo menos 16 caracteres" });
   }
   let passwordHash = null;
   if (password) {
