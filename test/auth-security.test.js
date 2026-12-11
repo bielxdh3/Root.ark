@@ -12,6 +12,7 @@ const path = require("node:path");
 const WebSocket = require("ws");
 const { createAuthenticate, getClientIp, getExpectedOrigin } = require("../src/middlewares/auth");
 const { classifyIssue394StartupStderr, issue394StartupStderrDetails } = require("../scripts/run-windows-canonical-tests");
+const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
 const { privateAuthorityDirectory } = require("./support/issue-65-private-authority-directory");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -103,8 +104,13 @@ function waitForWebSocketClose(socket, timeout = 2_000) {
   });
 }
 
-function createSandbox(users, dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-permission-removal-"))) {
-  fs.mkdirSync(path.join(dir, "data"));
+function createSandbox(users, dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-permission-removal-")),
+  { protectDataDirectory = false } = {}) {
+  const dataDirectory = path.join(dir, "data");
+  // The JSON audit lock creates a restricted directory below data on Windows.
+  // Give this disposable fixture ancestor an explicit trusted ACL first.
+  if (protectDataDirectory && process.platform === "win32") ensureWindowsChunkUploadRoot(dataDirectory);
+  else fs.mkdirSync(dataDirectory);
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify(users));
   fs.symlinkSync(PUBLIC, path.join(dir, "public"), "junction");
   return dir;
@@ -373,7 +379,9 @@ test("deleting and recreating an account does not restore its retained group aut
       { username: "admin", password: bcrypt.hashSync(password, 10), role: "admin", permissions: { manageUsers: true }, sessionVersion: 0 },
       { username: "agent", password: bcrypt.hashSync(password, 10), role: "user", permissions: {}, sessionVersion: 0 },
     ];
-    const cwd = createSandbox(users, privateAuthorityDirectory("rootark-issue-394-account-recreation-"));
+    const cwd = createSandbox(users, privateAuthorityDirectory("rootark-issue-394-account-recreation-"), {
+      protectDataDirectory: true,
+    });
     const groupId = "group-retained-resource";
     fs.writeFileSync(path.join(cwd, "data", "groups.json"), JSON.stringify({
       version: 1,
