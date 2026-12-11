@@ -51,6 +51,7 @@ test("account recreation child status accepts only fixed lifecycle values for th
   assert.equal(typeof parseIssue394AccountRecreateChildDiagnostic, "function");
   assert.equal(classifyIssue394StartupStderr("Error: listen EADDRINUSE: address in use at C:\\private"), "EADDRINUSE");
   assert.equal(classifyIssue394StartupStderr("Error: Untrusted principal can replace chunk staging path"), "CHUNK_ACL_UNTRUSTED_PRINCIPAL");
+  assert.equal(classifyIssue394StartupStderr("Error: Windows chunk staging ACL validation timed out"), "CHUNK_ACL_EXEC_TIMEOUT");
   assert.equal(classifyIssue394StartupStderr("Error: Windows chunk staging ACL validation failed"), "CHUNK_ACL_VALIDATION_FAILED");
   assert.equal(classifyIssue394StartupStderr("Error: startup failed for C:\\private token=not-for-logs"), "OTHER");
   const rawRestoreStartupStderr = "[restore] startup acknowledgement or provider inventory initialization failed; startup blocked: Error: private path C:\\Users\\fixture\\restore.json token=not-for-logs";

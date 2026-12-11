@@ -235,10 +235,12 @@ function runAclScript(rootDir, action) {
   try {
     // Pin every ACL action, not only authority verification, while retaining
     // the existing bounded subprocess execution and output limits.
-    return execFileSync(TRUSTED_POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encoded], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: 12000, maxBuffer: 32 * 1024 }).trim();
+    return execFileSync(TRUSTED_POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encoded], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: 30000, maxBuffer: 32 * 1024 }).trim();
   } catch (error) {
     const detail = String(error.stdout || error.stderr || "").match(/Untrusted principal can replace[^"_<\r\n]*/)?.[0];
-    throw new Error(detail || "Windows chunk staging ACL validation failed");
+    const failure = detail || (error.code === "ETIMEDOUT"
+      ? "Windows chunk staging ACL validation timed out" : "Windows chunk staging ACL validation failed");
+    throw new Error(failure);
   }
 }
 

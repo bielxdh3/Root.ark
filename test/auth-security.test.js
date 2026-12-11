@@ -427,7 +427,7 @@ test("deleting and recreating an account does not restore its retained group aut
     });
 
     stage = "SERVER_READY";
-    // Startup may perform two Windows ACL PowerShell checks, each bounded at 12 seconds.
+    // Startup may perform two Windows ACL PowerShell checks, each bounded at 30 seconds.
     assert.equal((await waitForServer(port, 40_000)).status, 200);
     stage = "AGENT_LOGIN";
     const agent = await login(port, "agent", password);

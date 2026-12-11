@@ -44,7 +44,7 @@ const ISSUE394_STARTUP_ERROR_TYPES = new Set(["Error", "AggregateError", "Assert
 const ISSUE394_STARTUP_STDERR_CODES = new Set(["EADDRINUSE", "EACCES", "ECONNREFUSED", "ECONNRESET", "EEXIST", "EIO",
   "EMFILE", "ENFILE", "ENOENT", "ENOTDIR", "EPERM", "ETIMEDOUT", "ERR_DLOPEN_FAILED", "ERR_INVALID_ARG_TYPE",
   "ERR_INVALID_ARG_VALUE", "ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND", "RESTORE_ACK_GATE", "RESTORE_INIT_GATE",
-  "CHUNK_ACL_UNTRUSTED_PRINCIPAL", "CHUNK_ACL_VALIDATION_FAILED"]);
+  "CHUNK_ACL_UNTRUSTED_PRINCIPAL", "CHUNK_ACL_VALIDATION_FAILED", "CHUNK_ACL_EXEC_TIMEOUT"]);
 const ISSUE394_ACCOUNT_RECREATE_CHILD_DIAGNOSTIC = new RegExp([
   "^# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1",
   "spawn=(not_started|spawned|error)",
@@ -52,7 +52,7 @@ const ISSUE394_ACCOUNT_RECREATE_CHILD_DIAGNOSTIC = new RegExp([
   "signal=(none|other|SIGABRT|SIGBREAK|SIGFPE|SIGILL|SIGINT|SIGKILL|SIGQUIT|SIGSEGV|SIGTERM)",
   "close=(open|closed)",
   "alive=(yes|no)",
-  "stderrCode=(NONE|OTHER|EADDRINUSE|EACCES|ECONNREFUSED|ECONNRESET|EEXIST|EIO|EMFILE|ENFILE|ENOENT|ENOTDIR|EPERM|ETIMEDOUT|ERR_DLOPEN_FAILED|ERR_INVALID_ARG_TYPE|ERR_INVALID_ARG_VALUE|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|RESTORE_ACK_GATE|RESTORE_INIT_GATE|CHUNK_ACL_UNTRUSTED_PRINCIPAL|CHUNK_ACL_VALIDATION_FAILED)",
+  "stderrCode=(NONE|OTHER|EADDRINUSE|EACCES|ECONNREFUSED|ECONNRESET|EEXIST|EIO|EMFILE|ENFILE|ENOENT|ENOTDIR|EPERM|ETIMEDOUT|ERR_DLOPEN_FAILED|ERR_INVALID_ARG_TYPE|ERR_INVALID_ARG_VALUE|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|RESTORE_ACK_GATE|RESTORE_INIT_GATE|CHUNK_ACL_UNTRUSTED_PRINCIPAL|CHUNK_ACL_VALIDATION_FAILED|CHUNK_ACL_EXEC_TIMEOUT)",
   "stderrType=(NONE|Error|AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError)",
   "stderrFrame=(none|[A-Za-z0-9_.-]{1,80}\\.js:[1-9][0-9]{0,6})",
   "stderrCallerFrame=(none|[A-Za-z0-9_.-]{1,80}\\.js:[1-9][0-9]{0,6})$",
@@ -76,6 +76,7 @@ function classifyIssue394StartupStderr(stderr) {
   if (/^\[restore\] startup acknowledgement or provider inventory initialization failed; startup blocked:/m.test(stderr)) return "RESTORE_ACK_GATE";
   if (/^\[restore\] backup history recovery or provider inventory initialization failed; startup blocked:/m.test(stderr)) return "RESTORE_INIT_GATE";
   if (/\bUntrusted principal can replace chunk staging path\b/.test(stderr)) return "CHUNK_ACL_UNTRUSTED_PRINCIPAL";
+  if (/\bWindows chunk staging ACL validation timed out\b/.test(stderr)) return "CHUNK_ACL_EXEC_TIMEOUT";
   if (/\bWindows chunk staging ACL validation failed\b/.test(stderr)) return "CHUNK_ACL_VALIDATION_FAILED";
   if (/\bCannot find module\b/.test(stderr)) return "MODULE_NOT_FOUND";
   const codes = stderr.match(/\b(?:ERR_[A-Z0-9_]{1,48}|[A-Z][A-Z0-9_]{1,40})\b/g) || [];
