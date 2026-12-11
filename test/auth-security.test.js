@@ -393,6 +393,7 @@ test("deleting and recreating an account does not restore its retained group aut
         PATH: path.dirname(process.execPath),
         HOME: cwd,
         USERPROFILE: cwd,
+        LOCALAPPDATA: cwd,
         TEMP: cwd,
         TMP: cwd,
         PORT: String(port),
