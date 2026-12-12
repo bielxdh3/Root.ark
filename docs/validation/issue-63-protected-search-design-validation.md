@@ -2,6 +2,14 @@
 
 Date: 2026-12-07
 
+## 2026-12-12 fixture hardening (consolidation candidates 2 and 3)
+
+- Branch `bielxdh3/gptelson-63-resume-1211` continues the 2026-12-11 follow-up (`8e107ee5`) merged with `Root/main@45c62081`. Test fixtures only: no server route, auth, CI workflow, search policy or FTS5 behavior changed.
+- `test/issue-63-real-edge-revision-index.test.js` now bounds the `/json/list` fetch, the WebSocket open and every CDP command (10 seconds each), and rejects pending commands when the socket closes. A silent browser can therefore no longer hold an await past the test timeout and skip the `finally` cleanup that stops Edge and removes the profile.
+- `test/issue-63-ordinary-search-http.test.js` now reports the seeding child's output and the server's exit status plus a bounded output tail when startup fails. The shared helper `test/support/disposable-server-output.js` redacts fixture passwords, the JWT secret, the sandbox and repository paths, including their JSON-escaped forms.
+- `test/issue-63-search-fixture-hardening.test.js` adds one regression test per change. With `test/issue-65-edge-devtools-port-readiness.test.js`, 7/7 passed on Windows Node `v24.14.1`; the pre-change fixtures lack the asserted patterns.
+- The new diagnostics showed the ordinary HTTP fixture failing at seeding because this worktree has no built `better-sqlite3` binding. This explains the earlier undiagnosed "did not listen" result for this environment. `npm rebuild better-sqlite3` compiled from source and was stopped after 280 seconds while the machine was low on memory. The HTTP, FTS and real Edge runs were therefore not repeated here, and their route and browser acceptance is not claimed.
+
 ## 2026-12-11 follow-up: ordinary HTTP and Edge fixtures
 
 - Starting branch and published `Root/main` were both `2c8ec1c048a2ad1ff318597709f6109ea5ba9d7c`; this is after merged PR #409. The task branch was clean before this follow-up.

@@ -444,18 +444,28 @@ test("real Edge IndexedDB protects 128 historical revisions across signed CAS, p
       }
       throw Error("EDGE_REVISION_TIMEOUT");
     };
+    // Every CDP await is bounded so a silent browser cannot outlive the test
+    // timeout and skip the cleanup in the finally block below.
+    const bounded = (promise, ms = 10000) => {
+      let timer;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error("EDGE_REVISION_TIMEOUT")), ms);
+      });
+      return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+    };
     stage = "port";
     const port = await waitFor(() => readEdgeDevToolsPort(profile));
     stage = "target";
-    const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    const tabs = await bounded((await fetch(`http://127.0.0.1:${port}/json/list`,
+      { signal: AbortSignal.timeout(10000) })).json());
     const tab = tabs.find((item) => item.type === "page");
     assert.ok(tab?.webSocketDebuggerUrl);
     stage = "websocket";
     socket = new WebSocket(tab.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
+    await bounded(new Promise((resolve, reject) => {
       socket.addEventListener("open", resolve, { once: true });
       socket.addEventListener("error", reject, { once: true });
-    });
+    }));
     const pending = new Map();
     let sequence = 0;
     socket.addEventListener("message", ({ data }) => {
@@ -466,11 +476,18 @@ test("real Edge IndexedDB protects 128 historical revisions across signed CAS, p
       if (message.error) item.reject(Error(message.error.message));
       else item.resolve(message.result);
     });
-    const send = (method, params = {}) => new Promise((resolve, reject) => {
-      const id = ++sequence;
-      pending.set(id, { resolve, reject });
-      socket.send(JSON.stringify({ id, method, params }));
+    socket.addEventListener("close", () => {
+      for (const item of pending.values()) item.reject(Error("EDGE_REVISION_SOCKET_CLOSED"));
+      pending.clear();
     });
+    const send = (method, params = {}) => {
+      const id = ++sequence;
+      const reply = new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        socket.send(JSON.stringify({ id, method, params }));
+      });
+      return bounded(reply).finally(() => pending.delete(id));
+    };
     stage = "navigate";
     await send("Page.enable");
     await send("Runtime.enable");
