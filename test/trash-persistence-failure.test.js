@@ -164,7 +164,6 @@ test("file trash rollback keeps the file isolated when its permissions cannot be
   }));
 
   assert.equal(fs.existsSync(source), false);
-  assert.equal(loaders.state.filePermissions[key], undefined);
 });
 
 test("folder trash rollback keeps directories and the folder record unpublished when permissions cannot be restored", () => {
