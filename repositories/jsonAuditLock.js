@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const Database = require("better-sqlite3");
 const { resolveRuntimePath } = require("../src/runtime-paths");
-const { ensureWindowsChunkUploadRoot, verifyWindowsChunkUploadTree } =
+const { ensureAndVerifyWindowsChunkUploadRoot } =
   require("../services/chunkUploadWindowsAcl");
 
 // Separate from the backup metadata lease: whole-restore recovery can already
@@ -17,8 +17,7 @@ function withJsonAuditLock(callback, { allowCoordinator = false } = {}) {
   const directory = path.dirname(JSON_AUDIT_COORDINATION_FILE);
   if (process.platform === "win32") {
     if (!privateDirectoryVerified) {
-      ensureWindowsChunkUploadRoot(directory);
-      verifyWindowsChunkUploadTree(directory);
+      ensureAndVerifyWindowsChunkUploadRoot(directory);
       privateDirectoryVerified = true;
     }
   } else {

@@ -230,21 +230,33 @@ const COMPACT_NATIVE_ACL = NATIVE_ACL.replace(/^[ \t]*\/\/[^\r\n]*\r?\n/gm, "")
 
 function runAclScript(rootDir, action) {
   const escapedRoot = rootDir.replace(/'/g, "''");
-  const script = `Add-Type -TypeDefinition @'\n${COMPACT_NATIVE_ACL}\n'@\n[RootarkChunkAclNative]::Ensure('${escapedRoot}', '${action}')`;
+  const aclActions = action === "create-and-verify"
+    ? `[void][RootarkChunkAclNative]::Ensure('${escapedRoot}', 'create')\n[RootarkChunkAclNative]::Ensure('${escapedRoot}', 'verify')`
+    : `[RootarkChunkAclNative]::Ensure('${escapedRoot}', '${action}')`;
+  const script = `Add-Type -TypeDefinition @'\n${COMPACT_NATIVE_ACL}\n'@\n${aclActions}`;
   const encoded = Buffer.from(script, "utf16le").toString("base64");
   try {
     // Pin every ACL action, not only authority verification, while retaining
     // the existing bounded subprocess execution and output limits.
-    return execFileSync(TRUSTED_POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encoded], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: 12000, maxBuffer: 32 * 1024 }).trim();
+    // Keep the paired startup check bounded while allowing both ACL calls after Add-Type.
+    const timeout = action === "create-and-verify" ? 60_000 : 30_000;
+    return execFileSync(TRUSTED_POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encoded], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout, maxBuffer: 32 * 1024 }).trim();
   } catch (error) {
     const detail = String(error.stdout || error.stderr || "").match(/Untrusted principal can replace[^"_<\r\n]*/)?.[0];
-    throw new Error(detail || "Windows chunk staging ACL validation failed");
+    const failure = detail || (error.code === "ETIMEDOUT"
+      ? "Windows chunk staging ACL validation timed out" : "Windows chunk staging ACL validation failed");
+    throw new Error(failure);
   }
 }
 
 function ensureWindowsChunkUploadRoot(rootDir) {
   if (process.platform !== "win32") return;
   runAclScript(rootDir, "create");
+}
+
+function ensureAndVerifyWindowsChunkUploadRoot(rootDir) {
+  if (process.platform !== "win32") return;
+  runAclScript(rootDir, "create-and-verify");
 }
 
 function verifyWindowsChunkUploadTree(rootDir) {
@@ -451,6 +463,6 @@ function verifyWindowsAuthorityFilePath(filename) {
   runAclScript(filename, "verify-authority");
 }
 
-module.exports = { ensureWindowsChunkUploadRoot, verifyWindowsChunkUploadTree, getWindowsChunkAclDescriptor,
+module.exports = { ensureWindowsChunkUploadRoot, ensureAndVerifyWindowsChunkUploadRoot, verifyWindowsChunkUploadTree, getWindowsChunkAclDescriptor,
   verifyWindowsAuthorityFilePath, verifyWindowsLocalWebDavTree, verifyWindowsLocalWebDavDirectory,
   createWindowsLocalWebDavAclVerifier, NATIVE_ACL, TRUSTED_POWERSHELL };

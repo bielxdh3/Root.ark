@@ -15,6 +15,7 @@ const test = require("node:test");
 
 const ROOT = path.resolve(__dirname, "..");
 const SENTINEL = "ZK10_LEGACY_INGRESS_DISPOSABLE_BYTES";
+const ACTIVE_REQUEST_LEASES = "data/.rootark-active-requests";
 
 function request(port, route, method = "GET", headers = {}, body) {
   return new Promise((resolve, reject) => {
@@ -158,6 +159,10 @@ function storedSnapshot(dir, onMissingFileEntry) {
           assert.ok(before.isDirectory() && !before.isSymbolicLink(),
             `Snapshot directory changed: ${relative}`);
           result[relative] = "DIR";
+          // Server maintenance timers take short-lived random restore leases
+          // here. HTTP leases are drained separately; their transient entries
+          // are coordination state, not upload, pending, version or cloud records.
+          if (relative === ACTIVE_REQUEST_LEASES) continue;
           walk(absolute, [...ancestors, { folder: absolute, stat: before }]);
           assertAncestry(ancestors);
           continue;
@@ -203,6 +208,23 @@ function storedSnapshot(dir, onMissingFileEntry) {
   assertAncestry([fixtureRoot]);
   return result;
 }
+
+test("strict ingress snapshots ignore transient maintenance leases but keep data records", (t) => {
+  const base = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
+  const scratch = fs.mkdtempSync(path.join(base, "zk10-snapshot-lease-"));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const leases = path.join(scratch, ...ACTIVE_REQUEST_LEASES.split("/"));
+  fs.mkdirSync(leases, { recursive: true });
+  fs.writeFileSync(path.join(scratch, "data", "folders.json"), "[]");
+  fs.writeFileSync(path.join(leases, "1-disposable-lease.json"), "{}");
+  const withLease = storedSnapshot(scratch);
+  fs.rmSync(path.join(leases, "1-disposable-lease.json"));
+  fs.writeFileSync(path.join(leases, "2-disposable-lease.json"), "{}");
+  assert.deepEqual(storedSnapshot(scratch), withLease);
+  assert.equal(withLease[ACTIVE_REQUEST_LEASES], "DIR");
+  assert.match(withLease["data/folders.json"], /^[a-f0-9]{64}$/);
+  assert.equal(Object.keys(withLease).some((key) => key.startsWith(`${ACTIVE_REQUEST_LEASES}/`)), false);
+});
 
 test("strict ingress snapshots reject root, nested and leaf links before external open or read", (t) => {
   const base = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();

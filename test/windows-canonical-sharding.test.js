@@ -1,12 +1,15 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { canonicalTestArgs } = require("../scripts/run-windows-canonical-tests");
+const { canonicalTestArgs, createTapProgressRecorder, parseIssue394AccountRecreateDiagnostic,
+  parseIssue394AccountRecreateChildDiagnostic, classifyIssue394StartupStderr,
+  issue394StartupStderrDetails } = require("../scripts/run-windows-canonical-tests");
 const { requireAllCanonicalShards } = require("../scripts/check-windows-ci-results");
 
 test("canonical runner defaults to full npm test and accepts only the two fixed shards", () => {
@@ -19,6 +22,116 @@ test("canonical runner defaults to full npm test and accepts only the two fixed 
     ["--test-name-pattern=anything"], ["--shard=1/2", "other.test.js"]]) {
     assert.throws(() => canonicalTestArgs(args));
   }
+});
+
+test("account recreation failure stages are accepted only for the exact test and fixed labels", () => {
+  const title = "deleting and recreating an account does not restore its retained group authorization";
+  const file = "test/auth-security.test.js";
+  const hash = (value) => createHash("sha256").update(value).digest("hex").slice(0, 24);
+  const pending = { nameHash: hash(title), pathHash: hash(file) };
+
+  assert.deepEqual(parseIssue394AccountRecreateDiagnostic(
+    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=ACCOUNT_DELETE_STATUS code=ASSERTION", pending),
+  { stage: "ACCOUNT_DELETE_STATUS", code: "ASSERTION" });
+  for (const [line, identity] of [
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=ACCOUNT_DELETE_STATUS code=ASSERTION path=C:\\private", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=SECRET_PATH code=ASSERTION", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=ACCOUNT_DELETE_STATUS code=SECRET", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=ACCOUNT_DELETE_STATUS code=ASSERTION", { ...pending, pathHash: hash("test/other.test.js") }],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=ACCOUNT_DELETE_STATUS code=ASSERTION", { ...pending, nameHash: hash(`${title} altered`) }],
+  ]) assert.equal(parseIssue394AccountRecreateDiagnostic(line, identity), null);
+});
+
+test("account recreation child status accepts only fixed lifecycle values for the exact readiness failure", () => {
+  const title = "deleting and recreating an account does not restore its retained group authorization";
+  const file = "test/auth-security.test.js";
+  const hash = (value) => createHash("sha256").update(value).digest("hex").slice(0, 24);
+  const pending = { nameHash: hash(title), pathHash: hash(file), accountRecreation: { stage: "SERVER_READY", code: "NETWORK" } };
+
+  assert.equal(typeof parseIssue394AccountRecreateChildDiagnostic, "function");
+  assert.equal(classifyIssue394StartupStderr("Error: listen EADDRINUSE: address in use at C:\\private"), "EADDRINUSE");
+  assert.equal(classifyIssue394StartupStderr("Error: Untrusted principal can replace chunk staging path"), "CHUNK_ACL_UNTRUSTED_PRINCIPAL");
+  assert.equal(classifyIssue394StartupStderr("Error: Windows chunk staging ACL validation timed out"), "CHUNK_ACL_EXEC_TIMEOUT");
+  assert.equal(classifyIssue394StartupStderr("Error: Windows chunk staging ACL validation failed"), "CHUNK_ACL_VALIDATION_FAILED");
+  assert.equal(classifyIssue394StartupStderr("Error: startup failed for C:\\private token=not-for-logs"), "OTHER");
+  const rawRestoreStartupStderr = "[restore] startup acknowledgement or provider inventory initialization failed; startup blocked: Error: private path C:\\Users\\fixture\\restore.json token=not-for-logs";
+  assert.equal(classifyIssue394StartupStderr(rawRestoreStartupStderr), "RESTORE_ACK_GATE");
+  assert.equal(classifyIssue394StartupStderr(""), "NONE");
+  assert.deepEqual(issue394StartupStderrDetails(
+    "TypeError: private path C:\\Users\\fixture\\restore.json token=not-for-logs\n"
+      + "    at startup (C:\\Users\\fixture\\server.js:14128:9)"),
+  { errorType: "TypeError", frame: "server.js:14128", callerFrame: "none" });
+  assert.deepEqual(issue394StartupStderrDetails(
+    "Error: private path C:\\Users\\fixture\\restore.json token=not-for-logs"),
+  { errorType: "Error", frame: "none", callerFrame: "none" });
+  assert.deepEqual(issue394StartupStderrDetails(
+    "Error: Untrusted principal can replace chunk staging path\n"
+      + "    at runAclScript (C:\\Users\\fixture\\repo\\services\\chunkUploadWindowsAcl.js:241:11)\n"
+      + "    at ensureWindowsChunkUploadRoot (C:\\Users\\fixture\\repo\\services\\chunkUploadWindowsAcl.js:247:3)\n"
+      + "    at initializeTrash (C:\\Users\\fixture\\repo\\services\\trashService.js:153:9)"),
+  { errorType: "Error", frame: "chunkUploadWindowsAcl.js:241", callerFrame: "trashService.js:153" });
+  assert.deepEqual(parseIssue394AccountRecreateChildDiagnostic(
+    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=EADDRINUSE stderrType=TypeError stderrFrame=server.js:14128 stderrCallerFrame=none", pending),
+  { spawn: "spawned", exitCode: null, signal: "none", close: "open", alive: true, stderrCode: "EADDRINUSE",
+    stderrType: "TypeError", stderrFrame: "server.js:14128", stderrCallerFrame: "none" });
+  assert.deepEqual(parseIssue394AccountRecreateChildDiagnostic(
+    "# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=3221225477 signal=SIGABRT close=closed alive=no stderrCode=ERR_MODULE_NOT_FOUND stderrType=Error stderrFrame=none stderrCallerFrame=none", pending),
+  { spawn: "spawned", exitCode: 3221225477, signal: "SIGABRT", close: "closed", alive: false,
+    stderrCode: "ERR_MODULE_NOT_FOUND", stderrType: "Error", stderrFrame: "none", stderrCallerFrame: "none" });
+
+  for (const [line, identity] of [
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=EADDRINUSE path=C:\\private", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=anything exitCode=none signal=none close=open alive=yes stderrCode=none", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=4294967296 signal=none close=closed alive=no stderrCode=none", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=SIGOTHER close=open alive=yes stderrCode=none", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=none", { ...pending, accountRecreation: { stage: "AGENT_LOGIN", code: "NETWORK" } }],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=none", { ...pending, pathHash: hash("test/other.test.js") }],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=C:\\private stderrType=Error stderrFrame=none stderrCallerFrame=none", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=none stderrType=Other stderrFrame=none stderrCallerFrame=none", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=none stderrType=Error stderrFrame=C:\\private stderrCallerFrame=none", pending],
+    ["# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=none stderrType=Error stderrFrame=none stderrCallerFrame=C:\\private", pending],
+  ]) assert.equal(parseIssue394AccountRecreateChildDiagnostic(line, identity), null);
+
+  const output = [];
+  const tracker = createTapProgressRecorder((line) => output.push(line));
+  tracker.accept(`not ok 1 - ${title}`);
+  tracker.accept("  ---");
+  tracker.accept("  location: '/repo/test/auth-security.test.js:362:1'");
+  tracker.accept("  failureType: 'testCodeFailure'");
+  tracker.accept("  code: 'ERR_TEST_FAILURE'");
+  tracker.accept("  error: 'connect ECONNREFUSED'");
+  tracker.accept("  ...");
+  tracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=SERVER_READY code=NETWORK");
+  tracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=none signal=none close=open alive=yes stderrCode=EADDRINUSE stderrType=TypeError stderrFrame=server.js:14128 stderrCallerFrame=none");
+  tracker.finish();
+  const detail = output.find((line) => line.startsWith("FAIL detail index=1"));
+  assert.match(detail, /groupRecreationChildSpawn=spawned groupRecreationChildExitCode=none/);
+  assert.match(detail, /groupRecreationChildSignal=none groupRecreationChildClose=open groupRecreationChildAlive=yes/);
+  assert.match(detail, /groupRecreationStderrCode=EADDRINUSE/);
+  assert.match(detail, /groupRecreationStderrType=TypeError groupRecreationStderrFrame=server\.js:14128/);
+  assert.match(detail, /groupRecreationStderrCallerFrame=none/);
+  assert.equal(detail.includes("/repo/"), false);
+
+  const safeOutput = [];
+  const safeTracker = createTapProgressRecorder((line) => safeOutput.push(line));
+  safeTracker.accept(`not ok 1 - ${title}`);
+  safeTracker.accept("  ---");
+  safeTracker.accept("  location: '/repo/test/auth-security.test.js:362:1'");
+  safeTracker.accept("  failureType: 'testCodeFailure'");
+  safeTracker.accept("  code: 'ERR_TEST_FAILURE'");
+  safeTracker.accept("  error: 'connect ECONNREFUSED'");
+  safeTracker.accept("  ...");
+  safeTracker.accept("# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=SERVER_READY code=NETWORK");
+  const safeStderr = issue394StartupStderrDetails(rawRestoreStartupStderr);
+  safeTracker.accept(`# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1 spawn=spawned exitCode=1 signal=none close=closed alive=no stderrCode=${classifyIssue394StartupStderr(rawRestoreStartupStderr)} stderrType=${safeStderr.errorType} stderrFrame=${safeStderr.frame} stderrCallerFrame=${safeStderr.callerFrame}`);
+  safeTracker.finish();
+  const safeDetail = safeOutput.find((line) => line.startsWith("FAIL detail index=1"));
+  assert.match(safeDetail, /groupRecreationStderrCode=RESTORE_ACK_GATE/);
+  assert.match(safeDetail, /groupRecreationStderrType=Error groupRecreationStderrFrame=none/);
+  assert.match(safeDetail, /groupRecreationStderrCallerFrame=none/);
+  assert.equal(safeDetail.includes("C:\\Users\\fixture\\restore.json"), false);
+  assert.equal(safeDetail.includes("not-for-logs"), false);
+  assert.equal(safeDetail.includes(rawRestoreStartupStderr), false);
 });
 
 test("Node's fixed shards partition the same discovered test files without omissions or duplicates", (t) => {

@@ -29,6 +29,98 @@ const ISSUE65_FIXTURE_PATH = "test/issue-65-zk10-strict-legacy-upload-ingress.te
 const ISSUE65_FIXTURE_TITLE_HASH = hash(ISSUE65_FIXTURE_TITLE);
 const ISSUE65_FIXTURE_PATH_HASH = hash(ISSUE65_FIXTURE_PATH);
 const ISSUE65_FIXTURE_DIAGNOSTIC = /^# ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_FILE_OPEN code=ENOENT fixtureId=([a-f0-9]{16})$/;
+const ISSUE394_ACCOUNT_RECREATE_TITLE = "deleting and recreating an account does not restore its retained group authorization";
+const ISSUE394_ACCOUNT_RECREATE_PATH = "test/auth-security.test.js";
+const ISSUE394_ACCOUNT_RECREATE_STAGES = new Set(["FIXTURE_SETUP", "PORT_ALLOCATION", "SERVER_START",
+  "SERVER_READY", "AGENT_LOGIN", "BASELINE_GROUP_ACCESS", "BASELINE_GROUP_ACCESS_STATUS",
+  "ADMIN_LOGIN", "ACCOUNT_DELETE", "ACCOUNT_DELETE_STATUS", "ACCOUNT_RECREATE",
+  "ACCOUNT_RECREATE_STATUS", "RECREATED_LOGIN", "SESSION_VERSION_ADVANCED",
+  "RECREATED_GROUP_ACCESS", "RECREATED_GROUP_ACCESS_STATUS", "PERSISTED_GROUP_STATE",
+  "GROUP_MEMBERSHIP_CLEARED", "GROUP_KEY_EPOCH_ADVANCED", "GROUP_KEY_MANIFEST_INVALIDATED"]);
+const ISSUE394_ACCOUNT_RECREATE_CODES = new Set(["ASSERTION", "NETWORK", "FILESYSTEM", "RUNTIME"]);
+const ISSUE394_ACCOUNT_RECREATE_DIAGNOSTIC = /^# ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=([A-Z_]{1,40}) code=([A-Z_]{1,16})$/;
+const ISSUE394_STARTUP_ERROR_TYPES = new Set(["Error", "AggregateError", "AssertionError", "EvalError",
+  "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
+const ISSUE394_STARTUP_STDERR_CODES = new Set(["EADDRINUSE", "EACCES", "ECONNREFUSED", "ECONNRESET", "EEXIST", "EIO",
+  "EMFILE", "ENFILE", "ENOENT", "ENOTDIR", "EPERM", "ETIMEDOUT", "ERR_DLOPEN_FAILED", "ERR_INVALID_ARG_TYPE",
+  "ERR_INVALID_ARG_VALUE", "ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND", "RESTORE_ACK_GATE", "RESTORE_INIT_GATE",
+  "CHUNK_ACL_UNTRUSTED_PRINCIPAL", "CHUNK_ACL_VALIDATION_FAILED", "CHUNK_ACL_EXEC_TIMEOUT"]);
+const ISSUE394_ACCOUNT_RECREATE_CHILD_DIAGNOSTIC = new RegExp([
+  "^# ROOTARK_ISSUE394_ACCOUNT_RECREATE_CHILD_V1",
+  "spawn=(not_started|spawned|error)",
+  "exitCode=(none|0|[1-9][0-9]{0,9})",
+  "signal=(none|other|SIGABRT|SIGBREAK|SIGFPE|SIGILL|SIGINT|SIGKILL|SIGQUIT|SIGSEGV|SIGTERM)",
+  "close=(open|closed)",
+  "alive=(yes|no)",
+  "stderrCode=(NONE|OTHER|EADDRINUSE|EACCES|ECONNREFUSED|ECONNRESET|EEXIST|EIO|EMFILE|ENFILE|ENOENT|ENOTDIR|EPERM|ETIMEDOUT|ERR_DLOPEN_FAILED|ERR_INVALID_ARG_TYPE|ERR_INVALID_ARG_VALUE|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|RESTORE_ACK_GATE|RESTORE_INIT_GATE|CHUNK_ACL_UNTRUSTED_PRINCIPAL|CHUNK_ACL_VALIDATION_FAILED|CHUNK_ACL_EXEC_TIMEOUT)",
+  "stderrType=(NONE|Error|AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError)",
+  "stderrFrame=(none|[A-Za-z0-9_.-]{1,80}\\.js:[1-9][0-9]{0,6})",
+  "stderrCallerFrame=(none|[A-Za-z0-9_.-]{1,80}\\.js:[1-9][0-9]{0,6})$",
+].join(" "));
+const ISSUE394_ACCOUNT_RECREATE_TITLE_HASH = hash(ISSUE394_ACCOUNT_RECREATE_TITLE);
+const ISSUE394_ACCOUNT_RECREATE_PATH_HASH = hash(ISSUE394_ACCOUNT_RECREATE_PATH);
+
+function parseIssue394AccountRecreateDiagnostic(line, pending) {
+  if (!pending || typeof line !== "string" || line.length > 160) return null;
+  const match = ISSUE394_ACCOUNT_RECREATE_DIAGNOSTIC.exec(line);
+  if (!match) return null;
+  const [, stage, code] = match;
+  if (!ISSUE394_ACCOUNT_RECREATE_STAGES.has(stage) || !ISSUE394_ACCOUNT_RECREATE_CODES.has(code)
+    || pending.nameHash !== ISSUE394_ACCOUNT_RECREATE_TITLE_HASH
+    || pending.pathHash !== ISSUE394_ACCOUNT_RECREATE_PATH_HASH) return null;
+  return { stage, code };
+}
+
+function classifyIssue394StartupStderr(stderr) {
+  if (typeof stderr !== "string" || stderr.length === 0) return "NONE";
+  if (/^\[restore\] startup acknowledgement or provider inventory initialization failed; startup blocked:/m.test(stderr)) return "RESTORE_ACK_GATE";
+  if (/^\[restore\] backup history recovery or provider inventory initialization failed; startup blocked:/m.test(stderr)) return "RESTORE_INIT_GATE";
+  if (/\bUntrusted principal can replace chunk staging path\b/.test(stderr)) return "CHUNK_ACL_UNTRUSTED_PRINCIPAL";
+  if (/\bWindows chunk staging ACL validation timed out\b/.test(stderr)) return "CHUNK_ACL_EXEC_TIMEOUT";
+  if (/\bWindows chunk staging ACL validation failed\b/.test(stderr)) return "CHUNK_ACL_VALIDATION_FAILED";
+  if (/\bCannot find module\b/.test(stderr)) return "MODULE_NOT_FOUND";
+  const codes = stderr.match(/\b(?:ERR_[A-Z0-9_]{1,48}|[A-Z][A-Z0-9_]{1,40})\b/g) || [];
+  return codes.find((code) => ISSUE394_STARTUP_STDERR_CODES.has(code)) || "OTHER";
+}
+
+function issue394StartupStderrDetails(stderr) {
+  if (typeof stderr !== "string" || stderr.length === 0)
+    return { errorType: "NONE", frame: "none", callerFrame: "none" };
+  const typeMatch = stderr.match(/\b(AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError|Error):/);
+  let frame = "none";
+  let callerFrame = "none";
+  let sawChunkAclFrame = false;
+  for (const line of stderr.split(/\r?\n/)) {
+    const match = /^\s*at\s+(?:.*[\\/])?([A-Za-z0-9_.-]{1,80}\.js):(\d{1,7}):\d{1,7}\)?$/.exec(line);
+    if (match) {
+      const currentFrame = `${match[1]}:${match[2]}`;
+      if (frame === "none") frame = currentFrame;
+      if (match[1] === "chunkUploadWindowsAcl.js") {
+        sawChunkAclFrame = true;
+        continue;
+      }
+      if (sawChunkAclFrame) {
+        callerFrame = currentFrame;
+        break;
+      }
+    }
+  }
+  return { errorType: typeMatch && ISSUE394_STARTUP_ERROR_TYPES.has(typeMatch[1]) ? typeMatch[1] : "NONE", frame, callerFrame };
+}
+
+function parseIssue394AccountRecreateChildDiagnostic(line, pending) {
+  if (!pending || typeof line !== "string" || line.length > 440
+    || pending.nameHash !== ISSUE394_ACCOUNT_RECREATE_TITLE_HASH
+    || pending.pathHash !== ISSUE394_ACCOUNT_RECREATE_PATH_HASH
+    || pending.accountRecreation?.stage !== "SERVER_READY"
+    || pending.accountRecreation?.code !== "NETWORK") return null;
+  const match = ISSUE394_ACCOUNT_RECREATE_CHILD_DIAGNOSTIC.exec(line);
+  if (!match) return null;
+  const exitCode = match[2] === "none" ? null : Number(match[2]);
+  if (exitCode !== null && (!Number.isSafeInteger(exitCode) || exitCode > 0xffffffff)) return null;
+  return { spawn: match[1], exitCode, signal: match[3], close: match[4], alive: match[5] === "yes",
+    stderrCode: match[6], stderrType: match[7], stderrFrame: match[8], stderrCallerFrame: match[9] };
+}
 
 function parseIssue65FixtureEntryDiagnostic(line, pending) {
   if (!pending || pending.nameHash !== ISSUE65_FIXTURE_TITLE_HASH
@@ -139,6 +231,18 @@ function createTapProgressRecorder(write) {
         ? ` edgeStage=${pending.edge.stage} edgeError=${pending.edge.code}` : "";
       const fixture = pending.fixtureEntry
         ? ` fixtureStage=${pending.fixtureEntry.stage} fixtureError=${pending.fixtureEntry.code} fixtureId=${pending.fixtureEntry.fixtureId}` : "";
+      const accountRecreation = pending.accountRecreation
+        ? ` groupRecreationStage=${pending.accountRecreation.stage} groupRecreationError=${pending.accountRecreation.code}` : "";
+      const accountRecreationChild = pending.accountRecreationChild
+        ? ` groupRecreationChildSpawn=${pending.accountRecreationChild.spawn}`
+          + ` groupRecreationChildExitCode=${pending.accountRecreationChild.exitCode ?? "none"}`
+          + ` groupRecreationChildSignal=${pending.accountRecreationChild.signal}`
+          + ` groupRecreationChildClose=${pending.accountRecreationChild.close}`
+          + ` groupRecreationChildAlive=${pending.accountRecreationChild.alive ? "yes" : "no"}`
+          + ` groupRecreationStderrCode=${pending.accountRecreationChild.stderrCode}`
+          + ` groupRecreationStderrType=${pending.accountRecreationChild.stderrType}`
+          + ` groupRecreationStderrFrame=${pending.accountRecreationChild.stderrFrame}`
+          + ` groupRecreationStderrCallerFrame=${pending.accountRecreationChild.stderrCallerFrame}` : "";
       // Node 22 reports a failed test-file process as an ERR_TEST_FAILURE
       // under the file's escaped TAP label. Its numeric exit status is the
       // only safe additional clue about this aggregate failure.
@@ -148,7 +252,7 @@ function createTapProgressRecorder(write) {
       const assertion = pending.assertionLine === null ? "" : ` assertionLine=${pending.assertionLine}`;
       const message = pending.messageHash ? ` errorSha256=${pending.messageHash}` : "";
       const operator = pending.operator ? ` operator=${pending.operator}` : "";
-      write(`FAIL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} failureType=${pending.failureType} code=${pending.code} category=${category}${moduleExit}${location}${assertion}${message}${operator}${acl}${edge}${fixture}`);
+      write(`FAIL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} failureType=${pending.failureType} code=${pending.code} category=${category}${moduleExit}${location}${assertion}${message}${operator}${acl}${edge}${fixture}${accountRecreation}${accountRecreationChild}`);
       detailed++;
     } else if (pending.acl && verifiedAclOverflowDetails < 4) {
       // Numerous unrelated failed tests must not suppress the bounded, strictly
@@ -333,6 +437,10 @@ function createTapProgressRecorder(write) {
           && edge.caseId === "ISSUE63_REPLACEMENT")) pending.edge = edge;
         const fixtureEntry = parseIssue65FixtureEntryDiagnostic(line, pending);
         if (fixtureEntry) pending.fixtureEntry = fixtureEntry;
+        const accountRecreation = parseIssue394AccountRecreateDiagnostic(line, pending);
+        if (accountRecreation) pending.accountRecreation = accountRecreation;
+        const accountRecreationChild = parseIssue394AccountRecreateChildDiagnostic(line, pending);
+        if (accountRecreationChild) pending.accountRecreationChild = accountRecreationChild;
       }
       if (/^1\.\.\d+$/.test(line)) state.plan = true;
       const tests = /^# tests (\d+)$/.exec(line);
@@ -559,6 +667,7 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { createTapProgressRecorder, createCanonicalTapLineAcceptor,
+module.exports = { createTapProgressRecorder, createCanonicalTapLineAcceptor, parseIssue394AccountRecreateDiagnostic,
+  parseIssue394AccountRecreateChildDiagnostic, classifyIssue394StartupStderr, issue394StartupStderrDetails,
   createChildProcessProgress, canonicalWindowsTestEnvironment, resolveWindowsTempRoot,
   canonicalTestArgs };

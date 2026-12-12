@@ -414,6 +414,13 @@ function movePath(source, destination) {
   fs.renameSync(source, destination);
 }
 
+function removeEmptyTrashDirectory(directory) {
+  try { fs.rmdirSync(directory); }
+  catch (error) {
+    if (error.code !== "ENOENT" && error.code !== "ENOTEMPTY") throw error;
+  }
+}
+
 function buildFileMetadata(context) {
   const { folder, fileName, loaders } = context;
   const key = `${folder.id}/${fileName}`;
@@ -504,6 +511,50 @@ function restoreFileMetadata(context, metadata, restoredName) {
   }
 }
 
+function restoreFolderMetadata({ folderId, loaders, metadata }) {
+  for (const [keyName, load, save] of [
+    ["filePermissions", loaders.loadFilePermissions, loaders.saveFilePermissions],
+    ["fileExpirations", loaders.loadFileExpirations, loaders.saveFileExpirations],
+    ["fileVersions", loaders.loadFileVersions, loaders.saveFileVersions],
+    ["encryptedFiles", loaders.loadEncryptedFiles, loaders.saveEncryptedFiles],
+  ]) {
+    const entries = load();
+    for (const key of Object.keys(entries)) {
+      if (key.startsWith(`${folderId}/`)) delete entries[key];
+    }
+    Object.assign(entries, metadata[keyName] || {});
+    save(entries);
+  }
+}
+
+function saveTrashItemOrRollback(item, rollback) {
+  try {
+    return trashRepository.saveTrashItem(item);
+  } catch (saveError) {
+    let persisted;
+    try {
+      persisted = trashRepository.getTrashItem(item.id);
+    } catch (readError) {
+      throw new AggregateError([saveError, readError],
+        "Trash registry save failed and the record state could not be checked");
+    }
+    if (persisted) {
+      if (persisted.id === item.id && persisted.status === item.status
+        && persisted.itemType === item.itemType && persisted.trashPath === item.trashPath
+        && persisted.originalFolderId === item.originalFolderId
+        && persisted.originalFileName === item.originalFileName) return persisted;
+      throw new AggregateError([saveError], "Trash registry save failed with an inconsistent record");
+    }
+    try {
+      rollback();
+    } catch (rollbackError) {
+      throw new AggregateError([saveError, rollbackError],
+        "Trash registry save and rollback failed");
+    }
+    throw saveError;
+  }
+}
+
 function moveFileToTrash({ folder, fileName, deletedBy, deleterSessionVersion, loaders, expectedCanonicalName = null }) {
   ensureTrashStorage();
   const cleanName = resolvePhysicalFileName(folder.uploadDir, fileName);
@@ -579,7 +630,7 @@ function moveFileToTrash({ folder, fileName, deletedBy, deleterSessionVersion, l
   }
   removeFileMetadata({ folder, fileName: cleanName, loaders }, capabilityAliases);
 
-  return trashRepository.saveTrashItem({
+  const trashItem = {
     id,
     itemType: "file",
     originalFolderId: folder.id,
@@ -594,6 +645,16 @@ function moveFileToTrash({ folder, fileName, deletedBy, deleterSessionVersion, l
     metadata: { folderName: folder.name, deleterSessionVersion },
     restoreMetadata: metadata,
     status: "trashed",
+  };
+  return saveTrashItemOrRollback(trashItem, () => {
+    if (lstatIfPresentSync(sourcePath) || !lstatIfPresentSync(trashPath)) {
+      throw new Error("Original file path changed before trash rollback");
+    }
+    // Restrictions first: an absent permission entry means "public within the
+    // folder", so the content stays in the trash until metadata is persisted.
+    restoreFileMetadata({ folder, loaders }, metadata, cleanName);
+    movePath(trashPath, sourcePath);
+    removeEmptyTrashDirectory(path.dirname(trashPath));
   });
 }
 
@@ -607,6 +668,9 @@ function moveFolderToTrash({ folder, deletedBy, deleterSessionVersion, loaders }
   const trashUploads = path.join(trashFolderDir, "uploads");
   const trashTemp = path.join(trashFolderDir, "temp");
   const size = directorySize(uploadDir);
+  const foldersBefore = loaders.loadFolders();
+  const folderIndex = foldersBefore.findIndex((item) => item.id === folder.id);
+  const originalFolder = foldersBefore[folderIndex] || folder;
   const folderMetadata = {
     folder,
     filePermissions: Object.fromEntries(Object.entries(loaders.loadFilePermissions()).filter(([key]) => key.startsWith(`${folder.id}/`))),
@@ -631,7 +695,7 @@ function moveFolderToTrash({ folder, deletedBy, deleterSessionVersion, loaders }
   });
   removeFolderMetadata({ folderId: folder.id, loaders });
 
-  return trashRepository.saveTrashItem({
+  const trashItem = {
     id,
     itemType: "folder",
     originalFolderId: folder.id,
@@ -646,6 +710,26 @@ function moveFolderToTrash({ folder, deletedBy, deleterSessionVersion, loaders }
     metadata: { folderName: folder.name, deleterSessionVersion },
     restoreMetadata: folderMetadata,
     status: "trashed",
+  };
+  return saveTrashItemOrRollback(trashItem, () => {
+    const stagedUploads = lstatIfPresentSync(trashUploads);
+    const stagedTemp = lstatIfPresentSync(trashTemp);
+    if ((stagedUploads && lstatIfPresentSync(uploadDir))
+      || (stagedTemp && lstatIfPresentSync(tempDir))) {
+      throw new Error("Original folder paths changed before trash rollback");
+    }
+    // Persist file restrictions, then content, and publish the folder record
+    // last: until it exists, the restored directories are unreachable.
+    restoreFolderMetadata({ folderId: folder.id, loaders, metadata: folderMetadata });
+    if (stagedUploads) movePath(trashUploads, uploadDir);
+    if (stagedTemp) movePath(trashTemp, tempDir);
+
+    const folders = loaders.loadFolders();
+    if (!folders.some((item) => item.id === folder.id)) {
+      folders.splice(Math.min(folderIndex, folders.length), 0, originalFolder);
+      loaders.saveFolders(folders);
+    }
+    removeEmptyTrashDirectory(trashFolderDir);
   });
 }
 
@@ -658,8 +742,8 @@ function restoreFile({ item, folder, restoredBy, loaders }) {
   const sourcePath = getTrashAbsolutePath(item);
   const destinationDir = folder.uploadDir;
   const restoredName = getAvailableRestoreName(destinationDir, item.originalFileName);
-  movePath(sourcePath, path.join(destinationDir, restoredName));
   restoreFileMetadata({ folder, loaders }, item.restoreMetadata || {}, restoredName);
+  movePath(sourcePath, path.join(destinationDir, restoredName));
   item.status = "restored";
   item.restoredBy = restoredBy;
   item.restoredAt = new Date().toISOString();
