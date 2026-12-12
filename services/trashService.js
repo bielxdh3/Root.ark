@@ -421,7 +421,7 @@ function removeEmptyTrashDirectory(directory) {
   }
 }
 
-function buildFileMetadata(context) {
+function buildFileRestoreRollbackMetadata(context) {
   const { folder, fileName, loaders } = context;
   const key = `${folder.id}/${fileName}`;
   return {
@@ -429,6 +429,13 @@ function buildFileMetadata(context) {
     expiration: loaders.loadFileExpirations()[key] || null,
     versions: loaders.loadFileVersions()[key] || null,
     encryption: loaders.loadEncryptedFiles()[key] || null,
+  };
+}
+
+function buildFileMetadata(context) {
+  const { folder, fileName, loaders } = context;
+  return {
+    ...buildFileRestoreRollbackMetadata(context),
     publicLinks: Object.fromEntries(
       Object.entries(loaders.loadPublicLinks()).filter(([, link]) => (
         (link.folderId || "root") === folder.id && link.fileName === fileName
@@ -761,7 +768,7 @@ function restoreFile({ item, folder, restoredBy, loaders }) {
   const restoredName = getAvailableRestoreName(destinationDir, item.originalFileName);
   const context = { folder, loaders };
   const metadata = item.restoreMetadata || {};
-  const previousMetadata = buildFileMetadata({ folder, fileName: restoredName, loaders });
+  const previousMetadata = buildFileRestoreRollbackMetadata({ folder, fileName: restoredName, loaders });
   try {
     restoreFileMetadata(context, metadata, restoredName);
     movePath(sourcePath, path.join(destinationDir, restoredName));

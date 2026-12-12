@@ -92,3 +92,43 @@ test("file restore restores prior destination metadata when moving out of trash 
   assert.equal(fs.existsSync(path.join(folder.uploadDir, fileName)), false);
   assert.deepEqual(fs.readFileSync(trashSource), bytes);
 });
+
+test("file restore succeeds when the public-links JSON cannot be read", () => {
+  const folderId = "restore-corrupt-public-links";
+  const fileName = "private.txt";
+  const folder = { id: folderId, uploadDir: path.join(runtime, "uploads", folderId) };
+  const trashId = "restore-corrupt-public-links-item";
+  const trashPath = path.posix.join("files", trashId, fileName);
+  const trashSource = path.join(runtime, "data", "trash", trashPath);
+  const bytes = Buffer.from("file restored despite corrupt links JSON");
+  fs.mkdirSync(folder.uploadDir, { recursive: true });
+  fs.mkdirSync(path.dirname(trashSource), { recursive: true });
+  fs.writeFileSync(trashSource, bytes);
+
+  const loaders = createLoaders({
+    filePermissions: {},
+    fileExpirations: {},
+    fileVersions: {},
+    encryptedFiles: {},
+  });
+  loaders.loadPublicLinks = () => { throw new SyntaxError("corrupt public-links.json"); };
+  const item = {
+    id: trashId,
+    itemType: "file",
+    originalFolderId: folderId,
+    originalFileName: fileName,
+    trashPath,
+    status: "trashed",
+    restoreMetadata: { permissions: { allowedUsers: ["restored-user"] } },
+  };
+
+  trashService.restoreFile({ item, folder, restoredBy: "tester", loaders });
+
+  assert.deepEqual(fs.readFileSync(path.join(folder.uploadDir, fileName)), bytes);
+  assert.equal(fs.existsSync(trashSource), false);
+  assert.deepEqual(loaders.state.filePermissions[`${folderId}/${fileName}`], {
+    allowedUsers: ["restored-user"],
+    fileName,
+    folderId,
+  });
+});
