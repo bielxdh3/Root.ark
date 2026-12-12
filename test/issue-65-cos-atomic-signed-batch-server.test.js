@@ -154,17 +154,17 @@ test("real HTTP signed DELETE+MOVE commits atomically under one durable disk sta
   assert.equal(reopened.list("alice").find((o) => o.objectId === "object-b").operation, "move");
 });
 
-test("#67 retention capacity rejects a signed DELETE+MOVE without committing either object", async (t) => {
+test("#67 retention capacity rejects a signed DELETE+MOVE atomically when the second member overflows", async (t) => {
   const f = await fixture(t, {
     burstGuard: createSyncBurstGuard({ maxDestructive: 1000, maxPerObject: 1000 }),
   });
   for (let counter = 2; counter <= 32; counter += 1) {
-    const update = await f.make("update", "a", counter, "retention-" + counter);
+    const update = await f.make("update", "b", counter, "retention-" + counter);
     assert.equal((await f.send("/sync/v1/objects", update)).status, 201);
   }
   const before = JSON.parse(await f.onDisk());
-  const deleted = await f.make("delete", "a", 33, "retention-capacity");
-  const moved = await f.make("move", "b", 2, "retention-capacity", { targetPath: "a.txt" });
+  const deleted = await f.make("delete", "a", 2, "retention-capacity");
+  const moved = await f.make("move", "b", 33, "retention-capacity", { targetPath: "a.txt" });
   const rejected = await f.batch(deleted, moved);
 
   assert.equal(rejected.status, 507);
