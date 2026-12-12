@@ -737,16 +737,26 @@ function getBasePermissions() {
 }
 
 function normalizeUserPermissions(user = {}) {
+  const stored = user.permissions && typeof user.permissions === "object" ? user.permissions : {};
   const permissions = {
     ...getBasePermissions(),
-    ...(user.permissions || {}),
+    ...stored,
   };
 
   if (user.role === "admin") {
     return Object.fromEntries(Object.keys(permissions).map((key) => [key, true]));
   }
 
-  return permissions;
+  // Checks are truthiness-based, so a stored "false" string must not grant access.
+  return Object.fromEntries(Object.entries(permissions).map(([key, value]) => [key, value === true]));
+}
+
+// Mutation input: undefined, or a plain object of known permission keys with boolean values.
+function isValidPermissionsInput(permissions) {
+  if (permissions === undefined || permissions === null) return true;
+  if (typeof permissions !== "object" || Array.isArray(permissions)) return false;
+  const known = getBasePermissions();
+  return Object.entries(permissions).every(([key, value]) => Object.hasOwn(known, key) && typeof value === "boolean");
 }
 
 function developmentBootstrapDefaultsEnabled() {
@@ -7134,6 +7144,9 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   if (!username || !password) {
     return res.status(400).json({ error: "username e password obrigatorios" });
   }
+  if (!isValidPermissionsInput(permissions)) {
+    return res.status(400).json({ error: "Permissoes invalidas" });
+  }
   if (isAdminEscalationBlocked(req, role)) {
     return res.status(403).json({ error: "Somente administradores podem criar administradores" });
   }
@@ -7198,6 +7211,9 @@ app.put("/users/:username", authenticate, requirePermission("manageUsers"), asyn
   }
 
   const { password, role, permissions } = req.body;
+  if (!isValidPermissionsInput(permissions)) {
+    return res.status(400).json({ error: "Permissoes invalidas" });
+  }
   if (isPublishedSamplePassword(password)) {
     return res.status(400).json({ error: "Senha de amostra publicada nao permitida" });
   }
