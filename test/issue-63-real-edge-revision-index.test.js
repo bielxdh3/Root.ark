@@ -8,6 +8,7 @@ const path = require("node:path");
 const http = require("node:http");
 const { spawn, execFileSync } = require("node:child_process");
 const { readEdgeDevToolsPort } = require("./support/issue-65-edge-devtools-port");
+const { createCdpBudget } = require("./support/edge-cdp-budget");
 
 test("real Edge IndexedDB protects 128 historical revisions across signed CAS, pages and session expiry", {
   timeout: 85_000,
@@ -435,29 +436,16 @@ test("real Edge IndexedDB protects 128 historical revisions across signed CAS, p
     edge = spawn(edgeFile, ["--headless=new", "--disable-gpu", "--no-first-run",
       "--disable-extensions", "--remote-debugging-port=0",
       "--user-data-dir=" + profile, "about:blank"], { stdio: "ignore", windowsHide: true });
-    const waitFor = async (fn, ms = 26000) => {
-      const deadline = Date.now() + ms;
-      while (Date.now() < deadline) {
-        const found = await fn();
-        if (found) return found;
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      }
-      throw Error("EDGE_REVISION_TIMEOUT");
-    };
-    // Every CDP await is bounded so a silent browser cannot outlive the test
-    // timeout and skip the cleanup in the finally block below.
-    const bounded = (promise, ms = 10000) => {
-      let timer;
-      const timeout = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Error("EDGE_REVISION_TIMEOUT")), ms);
-      });
-      return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-    };
+    // One shared 60-second budget for every browser wait leaves the 85-second
+    // test timeout room for the cleanup in the finally block below.
+    const { remaining, bounded, waitFor } = createCdpBudget({
+      totalMs: 60000, signal: t.signal, timeoutError: "EDGE_REVISION_TIMEOUT" });
     stage = "port";
     const port = await waitFor(() => readEdgeDevToolsPort(profile));
     stage = "target";
-    const tabs = await bounded((await fetch(`http://127.0.0.1:${port}/json/list`,
-      { signal: AbortSignal.timeout(10000) })).json());
+    const tabs = await bounded(fetch(`http://127.0.0.1:${port}/json/list`,
+      { signal: AbortSignal.any([AbortSignal.timeout(remaining(10000)), t.signal]) })
+      .then((response) => response.json()), 10000);
     const tab = tabs.find((item) => item.type === "page");
     assert.ok(tab?.webSocketDebuggerUrl);
     stage = "websocket";
@@ -465,7 +453,7 @@ test("real Edge IndexedDB protects 128 historical revisions across signed CAS, p
     await bounded(new Promise((resolve, reject) => {
       socket.addEventListener("open", resolve, { once: true });
       socket.addEventListener("error", reject, { once: true });
-    }));
+    }), 10000);
     const pending = new Map();
     let sequence = 0;
     socket.addEventListener("message", ({ data }) => {
@@ -486,7 +474,7 @@ test("real Edge IndexedDB protects 128 historical revisions across signed CAS, p
         pending.set(id, { resolve, reject });
         socket.send(JSON.stringify({ id, method, params }));
       });
-      return bounded(reply).finally(() => pending.delete(id));
+      return bounded(reply, 10000).finally(() => pending.delete(id));
     };
     stage = "navigate";
     await send("Page.enable");
@@ -501,7 +489,7 @@ test("real Edge IndexedDB protects 128 historical revisions across signed CAS, p
       const value = outcome.result?.value;
       return typeof value === "string" && /^EDGE_REVISION_INDEX_(PASS|FAIL)/.test(value)
         ? value : null;
-    }, 32000);
+    });
     assert.equal(result, "EDGE_REVISION_INDEX_PASS");
     complete = true;
   } finally {
