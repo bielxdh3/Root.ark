@@ -511,6 +511,23 @@ function restoreFileMetadata(context, metadata, restoredName) {
   }
 }
 
+function restoreFileMetadataSnapshot(context, metadata, restoredName, changedMetadata) {
+  const { folder, loaders } = context;
+  const key = `${folder.id}/${restoredName}`;
+  for (const [name, load, save] of [
+    ["permissions", loaders.loadFilePermissions, loaders.saveFilePermissions],
+    ["expiration", loaders.loadFileExpirations, loaders.saveFileExpirations],
+    ["versions", loaders.loadFileVersions, loaders.saveFileVersions],
+    ["encryption", loaders.loadEncryptedFiles, loaders.saveEncryptedFiles],
+  ]) {
+    if (!changedMetadata[name]) continue;
+    const entries = load();
+    if (metadata[name]) entries[key] = metadata[name];
+    else delete entries[key];
+    save(entries);
+  }
+}
+
 function restoreFolderMetadata({ folderId, loaders, metadata }) {
   for (const [keyName, load, save] of [
     ["filePermissions", loaders.loadFilePermissions, loaders.saveFilePermissions],
@@ -742,8 +759,21 @@ function restoreFile({ item, folder, restoredBy, loaders }) {
   const sourcePath = getTrashAbsolutePath(item);
   const destinationDir = folder.uploadDir;
   const restoredName = getAvailableRestoreName(destinationDir, item.originalFileName);
-  restoreFileMetadata({ folder, loaders }, item.restoreMetadata || {}, restoredName);
-  movePath(sourcePath, path.join(destinationDir, restoredName));
+  const context = { folder, loaders };
+  const metadata = item.restoreMetadata || {};
+  const previousMetadata = buildFileMetadata({ folder, fileName: restoredName, loaders });
+  try {
+    restoreFileMetadata(context, metadata, restoredName);
+    movePath(sourcePath, path.join(destinationDir, restoredName));
+  } catch (restoreError) {
+    try {
+      restoreFileMetadataSnapshot(context, previousMetadata, restoredName, metadata);
+    } catch (rollbackError) {
+      throw new AggregateError([restoreError, rollbackError],
+        "File restore and metadata rollback failed");
+    }
+    throw restoreError;
+  }
   item.status = "restored";
   item.restoredBy = restoredBy;
   item.restoredAt = new Date().toISOString();
