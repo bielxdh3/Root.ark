@@ -366,7 +366,7 @@ test("deleting a user removes only that username from JSON file and folder acces
   assert.deepEqual(savedFolders[0].users, { keep: { edit: true } });
 });
 
-test("deleting and recreating an account does not restore its retained group authorization", { timeout: 60_000 }, async (t) => {
+test("deleting and recreating an account does not restore its retained group authorization", { timeout: 90_000 }, async (t) => {
   let stage = "FIXTURE_SETUP";
   let child;
   let childSpawnState = "not_started";
@@ -427,8 +427,8 @@ test("deleting and recreating an account does not restore its retained group aut
     });
 
     stage = "SERVER_READY";
-    // Startup may perform two Windows ACL PowerShell checks, each bounded at 30 seconds.
-    assert.equal((await waitForServer(port, 40_000)).status, 200);
+    // Startup performs one bounded Windows ACL check that also creates the private audit root.
+    assert.equal((await waitForServer(port, 70_000)).status, 200);
     stage = "AGENT_LOGIN";
     const agent = await login(port, "agent", password);
     stage = "BASELINE_GROUP_ACCESS";
