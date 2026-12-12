@@ -751,6 +751,12 @@ function normalizeUserPermissions(user = {}) {
   return Object.fromEntries(Object.entries(permissions).map(([key, value]) => [key, value === true]));
 }
 
+const ACCOUNT_ROLES = new Set(["admin", "user"]);
+
+function isValidRoleInput(role) {
+  return role === undefined || role === null || role === "" || ACCOUNT_ROLES.has(role);
+}
+
 // Mutation input: undefined, or a plain object of known permission keys with boolean values.
 function isValidPermissionsInput(permissions) {
   if (permissions === undefined || permissions === null) return true;
@@ -7147,6 +7153,9 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   if (!isValidPermissionsInput(permissions)) {
     return res.status(400).json({ error: "Permissoes invalidas" });
   }
+  if (!isValidRoleInput(role)) {
+    return res.status(400).json({ error: "Cargo invalido" });
+  }
   if (isAdminEscalationBlocked(req, role)) {
     return res.status(403).json({ error: "Somente administradores podem criar administradores" });
   }
@@ -7213,6 +7222,9 @@ app.put("/users/:username", authenticate, requirePermission("manageUsers"), asyn
   const { password, role, permissions } = req.body;
   if (!isValidPermissionsInput(permissions)) {
     return res.status(400).json({ error: "Permissoes invalidas" });
+  }
+  if (!isValidRoleInput(role)) {
+    return res.status(400).json({ error: "Cargo invalido" });
   }
   if (isPublishedSamplePassword(password)) {
     return res.status(400).json({ error: "Senha de amostra publicada nao permitida" });

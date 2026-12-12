@@ -149,3 +149,23 @@ test("permission values must be booleans: mutations reject other values and stor
   const legacy = await login(port, "legacy", password);
   assert.equal((await request(port, "/users", { headers: { cookie: legacy.cookie } })).status, 403);
 });
+
+test("user mutations accept only the admin and user roles", { timeout: 30_000 }, async (t) => {
+  const password = crypto.randomBytes(24).toString("base64url");
+  const { cwd, port } = await startServer(t, [
+    seedUser("operator", password, "admin", { ...ALL_PERMISSIONS }),
+    seedUser("member", password, "user", { listFiles: true }),
+  ]);
+  const operator = await login(port, "operator", password);
+
+  const update = await sendJson(port, operator, "PUT", "/users/member", { role: "superuser" });
+  assert.equal(update.status, 400);
+  assert.equal(readPersistedUser(cwd, "member")?.role ?? "user", "user");
+
+  const create = await sendJson(port, operator, "POST", "/users", { username: "fresh", password, role: ["admin"] });
+  assert.equal(create.status, 400);
+
+  const valid = await sendJson(port, operator, "PUT", "/users/member", { role: "user", permissions: { upload: true } });
+  assert.equal(valid.status, 200);
+  assert.equal(readPersistedUser(cwd, "member").permissions.upload, true);
+});
