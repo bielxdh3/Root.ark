@@ -40,6 +40,9 @@ test("Issue 63 revision-index Edge fixture bounds every CDP await before cleanup
   assert.match(source, /await bounded\(new Promise\(\(resolve, reject\) => \{\s*socket\.addEventListener\("open"/);
   assert.match(source, /return bounded\(reply, 10000\)\.finally\(\(\) => pending\.delete\(id\)\);/);
   assert.match(source, /socket\.addEventListener\("close", \(\) => \{/);
+  assert.match(source, /await waitFor\(\(\) => readEdgeDevToolsPort\(profile\), 26000\);/);
+  assert.match(source, /const result = await waitFor\(async \(\) => \{/);
+  assert.match(source, /^\s*}, 32000\);$/m);
   assert.doesNotMatch(source, /const waitFor = async/);
 });
 
@@ -60,7 +63,15 @@ test("Edge CDP budget stops stages that each fit their own limit but exceed the 
   t.mock.timers.tick(4000);
   await third;
   assert.equal(budget.remaining(10000), 0);
-  await assert.rejects(budget.waitFor(() => "late"), /^Error: BUDGET_TIMEOUT$/);
+  await assert.rejects(budget.waitFor(() => "late", 10000), /^Error: BUDGET_TIMEOUT$/);
+});
+
+test("Edge CDP polling requires a per-wait timeout", async () => {
+  const budget = createCdpBudget({ totalMs: 0, timeoutError: "BUDGET_TIMEOUT" });
+  await assert.rejects(budget.waitFor(() => null), {
+    name: "TypeError",
+    message: "EDGE_CDP_WAIT_TIMEOUT_REQUIRED",
+  });
 });
 
 test("Edge CDP budget caps the last poll at the wait's own end and stops on test abort", async (t) => {

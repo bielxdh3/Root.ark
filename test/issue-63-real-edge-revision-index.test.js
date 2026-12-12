@@ -441,7 +441,7 @@ test("real Edge IndexedDB protects 128 historical revisions across signed CAS, p
     const { remaining, bounded, waitFor } = createCdpBudget({
       totalMs: 60000, signal: t.signal, timeoutError: "EDGE_REVISION_TIMEOUT" });
     stage = "port";
-    const port = await waitFor(() => readEdgeDevToolsPort(profile));
+    const port = await waitFor(() => readEdgeDevToolsPort(profile), 26000);
     stage = "target";
     const tabs = await bounded(fetch(`http://127.0.0.1:${port}/json/list`,
       { signal: AbortSignal.any([AbortSignal.timeout(remaining(10000)), t.signal]) })
@@ -489,7 +489,7 @@ test("real Edge IndexedDB protects 128 historical revisions across signed CAS, p
       const value = outcome.result?.value;
       return typeof value === "string" && /^EDGE_REVISION_INDEX_(PASS|FAIL)/.test(value)
         ? value : null;
-    });
+    }, 32000);
     assert.equal(result, "EDGE_REVISION_INDEX_PASS");
     complete = true;
   } finally {

@@ -22,7 +22,7 @@ test("Issue 63 revision-index Edge E2E routes CDP port readiness through the rac
   const source = fs.readFileSync(path.join(__dirname,
     "issue-63-real-edge-revision-index.test.js"), "utf8");
   assert.match(source, /const \{ readEdgeDevToolsPort \} = require\("\.\/support\/issue-65-edge-devtools-port"\);/);
-  assert.match(source, /await waitFor\(\(\) => readEdgeDevToolsPort\(profile\)\)/);
+  assert.match(source, /await waitFor\(\(\) => readEdgeDevToolsPort\(profile\), 26000\)/);
   assert.doesNotMatch(source, /if \(!fs\.existsSync\(file\)\) return null;/);
 });
 

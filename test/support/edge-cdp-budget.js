@@ -23,7 +23,8 @@ function createCdpBudget({ totalMs, signal, timeoutError = "EDGE_CDP_TIMEOUT" })
   };
   // Polls fn until it returns a truthy value. Each poll is bounded by the
   // wait's own end, so a slow last poll cannot run past it.
-  const waitFor = async (fn, ms = Infinity) => {
+  const waitFor = async (fn, ms) => {
+    if (!Number.isFinite(ms) || ms < 0) throw TypeError("EDGE_CDP_WAIT_TIMEOUT_REQUIRED");
     const end = Date.now() + remaining(ms);
     while (Date.now() < end) {
       const found = await bounded(Promise.resolve().then(fn), end - Date.now());
