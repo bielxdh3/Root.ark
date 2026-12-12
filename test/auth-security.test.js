@@ -116,6 +116,43 @@ function createSandbox(users, dir = fs.mkdtempSync(path.join(os.tmpdir(), "roota
   return dir;
 }
 
+function createIssue394Sandbox(t, users, fixture, cwd, { protectDataDirectory = true } = {}) {
+  fixture.cwd = cwd;
+  t.after(async () => {
+    try {
+      if (fixture.child) {
+        if (fixture.child.pid !== undefined && fixture.child.exitCode === null && fixture.child.signalCode === null)
+          fixture.child.kill();
+        if (fixture.childClosed) await fixture.childClosed;
+      }
+    } finally {
+      if (fixture.cwd) fs.rmSync(fixture.cwd, { recursive: true, force: true });
+      fixture.cleaned = true;
+    }
+  });
+  createSandbox(users, cwd, { protectDataDirectory });
+  return cwd;
+}
+
+test("issue 394 sandbox preparation removes its directory when setup fails", async (t) => {
+  const fixture = { cwd: null, child: null, childClosed: null, cleaned: false };
+  let fixtureDirectory;
+  try {
+    await t.test("setup", async (subtest) => {
+      fixtureDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-issue-394-setup-failure-"));
+      const circularUsers = [];
+      circularUsers.push(circularUsers);
+      assert.throws(() => createIssue394Sandbox(subtest, circularUsers, fixture, fixtureDirectory,
+        { protectDataDirectory: false }), /circular/i);
+    });
+  } finally {
+    if (!fixture.cleaned && fixtureDirectory) fs.rmSync(fixtureDirectory, { recursive: true, force: true });
+  }
+  assert.ok(fixtureDirectory);
+  assert.equal(fixture.cleaned, true);
+  assert.equal(fs.existsSync(fixtureDirectory), false);
+});
+
 function authenticateRequest({ headers = {}, method = "GET", user = { username: "alice", role: "user", permissions: {}, sessionVersion: 2 } } = {}) {
   const middleware = createAuthenticate({
     jwt: { verify: () => ({ username: "alice", sessionVersion: 2 }) },
@@ -368,8 +405,7 @@ test("deleting a user removes only that username from JSON file and folder acces
 
 test("deleting and recreating an account does not restore its retained group authorization", { timeout: 90_000 }, async (t) => {
   let stage = "FIXTURE_SETUP";
-  let child;
-  let childClosed;
+  const fixture = { cwd: null, child: null, childClosed: null, cleaned: false };
   let childSpawnState = "not_started";
   let childCloseState = "open";
   let startupStderr = "";
@@ -380,19 +416,8 @@ test("deleting and recreating an account does not restore its retained group aut
       { username: "admin", password: bcrypt.hashSync(password, 10), role: "admin", permissions: { manageUsers: true }, sessionVersion: 0 },
       { username: "agent", password: bcrypt.hashSync(password, 10), role: "user", permissions: {}, sessionVersion: 0 },
     ];
-    const cwd = createSandbox(users, privateAuthorityDirectory("rootark-issue-394-account-recreation-"), {
-      protectDataDirectory: true,
-    });
-    t.after(async () => {
-      try {
-        if (child) {
-          if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill();
-          if (childClosed) await childClosed;
-        }
-      } finally {
-        fs.rmSync(cwd, { recursive: true, force: true });
-      }
-    });
+    const cwd = privateAuthorityDirectory("rootark-issue-394-account-recreation-");
+    createIssue394Sandbox(t, users, fixture, cwd);
     const groupId = "group-retained-resource";
     fs.writeFileSync(path.join(cwd, "data", "groups.json"), JSON.stringify({
       version: 1,
@@ -404,7 +429,7 @@ test("deleting and recreating an account does not restore its retained group aut
     const port = await getUnusedPort();
     const jwtSecret = crypto.randomBytes(48).toString("base64url");
     stage = "SERVER_START";
-    child = spawn(process.execPath, [SERVER], {
+    fixture.child = spawn(process.execPath, [SERVER], {
       cwd,
       env: {
         SystemRoot: process.env.SystemRoot,
@@ -423,11 +448,11 @@ test("deleting and recreating an account does not restore its retained group aut
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,
     });
-    childClosed = new Promise((resolve) => child.once("close", resolve));
-    child.once("spawn", () => { childSpawnState = "spawned"; });
-    child.once("error", () => { childSpawnState = "error"; });
-    child.once("close", () => { childCloseState = "closed"; });
-    child.stderr.on("data", (chunk) => {
+    fixture.childClosed = new Promise((resolve) => fixture.child.once("close", resolve));
+    fixture.child.once("spawn", () => { childSpawnState = "spawned"; });
+    fixture.child.once("error", () => { childSpawnState = "error"; });
+    fixture.child.once("close", () => { childCloseState = "closed"; });
+    fixture.child.stderr.on("data", (chunk) => {
       if (stage === "SERVER_READY" && startupStderr.length < 4096)
         startupStderr += chunk.toString("utf8").slice(0, 4096 - startupStderr.length);
     });
@@ -481,6 +506,7 @@ test("deleting and recreating an account does not restore its retained group aut
           : ["ENOENT", "EACCES", "EPERM"].includes(error?.code) ? "FILESYSTEM" : "RUNTIME";
       t.diagnostic(`ROOTARK_ISSUE394_ACCOUNT_RECREATE_V1 stage=${stage} code=${code}`);
       if (stage === "SERVER_READY") {
+        const child = fixture.child;
         const exitCode = Number.isInteger(child?.exitCode) ? child.exitCode : "none";
         const allowedSignals = new Set(["SIGABRT", "SIGBREAK", "SIGFPE", "SIGILL", "SIGINT", "SIGKILL", "SIGQUIT", "SIGSEGV", "SIGTERM"]);
         const signal = allowedSignals.has(child?.signalCode) ? child.signalCode : child?.signalCode ? "other" : "none";
