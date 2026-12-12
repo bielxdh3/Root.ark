@@ -77,7 +77,7 @@ async function startServer(t, users) {
     windowsHide: true,
   });
   t.after(async () => {
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.signalCode === null) {
       await new Promise((resolve) => {
         child.once("exit", resolve);
         child.kill();
