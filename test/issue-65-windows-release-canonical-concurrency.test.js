@@ -28,8 +28,8 @@ test("Windows mandatory release gate runs the same full canonical test suite wit
     "security-regression.yml"), "utf8");
   const release = /^  windows-release-gate:\s*\n(?:.*\n)*?    timeout-minutes: (\d+)$/m.exec(workflow);
   assert.ok(release, "the mandatory Windows release job must keep a finite timeout");
-  assert.ok(Number(release[1]) >= 75 && Number(release[1]) <= 90,
-    "a full bounded canonical suite (~45m) plus security release gates (~14m) needs time margin");
+  assert.ok(Number(release[1]) >= 120 && Number(release[1]) <= 120,
+    "the canonical suite ran past the previous 90-minute job limit after mandatory release checks");
 });
 
 test("Windows release canonical child uses and cleans up the ACL-selected temp root", () => {

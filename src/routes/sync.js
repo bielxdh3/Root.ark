@@ -392,10 +392,13 @@ function isPausedDevice(user, deviceId) {
 }
 
 // Keeps the newest cap-1 versions plus the newest pre-window checkpoint (the last version whose store time is
-// older than the retention cutoff). Versions created by a currently paused device are never pruned.
+// older than the retention cutoff). Versions created by a currently paused device are never pruned. Callers must
+// reject a mutation if preserving every in-window or paused-device version would exceed the cap.
 // `times` is a parallel array of store timestamps kept outside the records (records are attested strictly).
 function pruneObjectHistory(history, times, cutoff, pausedDevices) {
-  if (history.length <= MAX_HISTORY_PER_OBJECT) return { versions: history, times };
+  if (history.length <= MAX_HISTORY_PER_OBJECT) {
+    return { versions: history, times, capacityReached: false };
+  }
   const recentStart = history.length - (MAX_HISTORY_PER_OBJECT - 1);
   // Anchor: newest version older than the retention window; if every version is inside the window,
   // the oldest version in history (so the earliest recovery point is never dropped).
@@ -405,9 +408,16 @@ function pruneObjectHistory(history, times, cutoff, pausedDevices) {
   }
   if (checkpoint === -1) checkpoint = 0;
   const keep = (index) => index >= recentStart || index === checkpoint || Object.hasOwn(pausedDevices, pausedKey(history[index].deviceId));
+  const versions = history.filter((_, index) => keep(index));
+  const nextTimes = times.filter((_, index) => keep(index));
+  const wouldDiscardProtectedVersion = history.some((record, index) => !keep(index)
+    && (typeof times[index] !== "number" || !Number.isFinite(times[index])
+      || times[index] >= cutoff
+      || Object.hasOwn(pausedDevices, pausedKey(record.deviceId))));
   return {
-    versions: history.filter((_, index) => keep(index)),
-    times: times.filter((_, index) => keep(index)),
+    versions,
+    times: nextTimes,
+    capacityReached: versions.length > MAX_HISTORY_PER_OBJECT || wouldDiscardProtectedVersion,
   };
 }
 
@@ -741,11 +751,12 @@ class SyncObjectStore {
         }
       }
       const record = publicRecord(input);
-      setOwnRecord(user.objects, input.objectId, record);
       // Legacy history without timestamps is padded with 0 (treated as older than any retention cutoff).
       const previousTimes = ownRecord(user.versionTimes, input.objectId) || [];
       const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(0);
       const pruned = pruneObjectHistory([...previousVersions, record], [...padding, ...previousTimes, at], at - this.retentionMs, ownRecord(user, "pausedDevices") || {});
+      if (pruned.capacityReached) return { kind: "retention_capacity" };
+      setOwnRecord(user.objects, input.objectId, record);
       setOwnRecord(user.versions, input.objectId, pruned.versions);
       user.versionTimes ||= {};
       setOwnRecord(user.versionTimes, input.objectId, pruned.times);
@@ -870,12 +881,18 @@ class SyncObjectStore {
             limit: burst.limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
         }
         const record = publicRecord(input);
-        setOwnRecord(user.objects, input.objectId, record);
         const previousTimes = ownRecord(user.versionTimes, input.objectId) || [];
         const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(0);
         const pruned = pruneObjectHistory([...previousVersions, record],
           [...padding, ...previousTimes, at], at - this.retentionMs,
           ownRecord(user, "pausedDevices") || {});
+        if (pruned.capacityReached) {
+          // Keep only the attempt counters from the staged user. Neither
+          // member of the atomic object batch may partially commit.
+          setOwnRecord(committedUser, "burstCounters", user.burstCounters);
+          return { kind: "retention_capacity" };
+        }
+        setOwnRecord(user.objects, input.objectId, record);
         setOwnRecord(user.versions, input.objectId, pruned.versions);
         setOwnRecord(user.versionTimes, input.objectId, pruned.times);
         setOwnRecord(user.revisions, input.objectId, input.revision);
@@ -1445,6 +1462,9 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       if (result.newlyPaused) audit("sync.burst.paused", req, result.deviceId, "paused", "partial", { limit: result.limit, windowMs: result.windowMs });
       return errorResponse(res, 423, "sync_burst_paused", { code: "sync_burst_paused", deviceId: result.deviceId });
     }
+    if (result.kind === "retention_capacity") {
+      return errorResponse(res, 507, "sync_recovery_capacity", { code: "SYNC_RECOVERY_CAPACITY" });
+    }
     if (result.kind === "replay") return errorResponse(res, 409, "Replay rejected");
     if (result.kind === "path_conflict") return errorResponse(res, 409,
       "Remote path occupied by another active object", { code: "remote_path_collision" });
@@ -1669,6 +1689,10 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       }
       return errorResponse(res, 423, "sync_burst_paused",
         { code: "sync_burst_paused", deviceId: outcome.deviceId });
+    }
+    if (outcome?.kind === "retention_capacity") {
+      return errorResponse(res, 507, "sync_recovery_capacity",
+        { code: "SYNC_RECOVERY_CAPACITY" });
     }
     return res.status(200).json({ protocolVersion: PROTOCOL_VERSION,
       objects: outcome.map(publicRecord) });
