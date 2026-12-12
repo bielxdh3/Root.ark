@@ -612,6 +612,23 @@ test("account password mutations enforce bootstrap password requirements through
   assert.equal(bcrypt.compareSync(adminPassword, users.find((user) => user.username === "admin").password), true);
   assert.equal(users.some((user) => user.username === "proxy-sample"), false);
   assert.equal(users.some((user) => user.username === "proxy-short"), false);
+
+  const minimumCreatePassword = crypto.randomBytes(8).toString("hex");
+  const minimumUpdatePassword = crypto.randomBytes(8).toString("hex");
+  assert.equal(minimumCreatePassword.length, 16);
+  assert.equal(minimumUpdatePassword.length, 16);
+  await t.test("POST /users accepts a password exactly at the 16-character minimum", async () => {
+    const response = await requestJson(proxyPort, "POST", "/users", { username: "proxy-minimum", password: minimumCreatePassword, role: "user" }, headers);
+    assert.equal(response.status, 201);
+  });
+  await t.test("PUT /users/:username accepts a password exactly at the 16-character minimum", async () => {
+    const response = await requestJson(proxyPort, "PUT", "/users/admin", { password: minimumUpdatePassword }, headers);
+    assert.equal(response.status, 200);
+  });
+
+  const acceptedUsers = JSON.parse(fs.readFileSync(path.join(cwd, "data", "users.local.json"), "utf8"));
+  assert.equal(bcrypt.compareSync(minimumCreatePassword, acceptedUsers.find((user) => user.username === "proxy-minimum").password), true);
+  assert.equal(bcrypt.compareSync(minimumUpdatePassword, acceptedUsers.find((user) => user.username === "admin").password), true);
 });
 
 test("production startup fails when session cookies are explicitly configured without Secure", { timeout: 30_000 }, async (t) => {
