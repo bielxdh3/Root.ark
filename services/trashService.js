@@ -650,8 +650,10 @@ function moveFileToTrash({ folder, fileName, deletedBy, deleterSessionVersion, l
     if (lstatIfPresentSync(sourcePath) || !lstatIfPresentSync(trashPath)) {
       throw new Error("Original file path changed before trash rollback");
     }
-    movePath(trashPath, sourcePath);
+    // Restrictions first: an absent permission entry means "public within the
+    // folder", so the content stays in the trash until metadata is persisted.
     restoreFileMetadata({ folder, loaders }, metadata, cleanName);
+    movePath(trashPath, sourcePath);
     removeEmptyTrashDirectory(path.dirname(trashPath));
   });
 }
@@ -716,6 +718,9 @@ function moveFolderToTrash({ folder, deletedBy, deleterSessionVersion, loaders }
       || (stagedTemp && lstatIfPresentSync(tempDir))) {
       throw new Error("Original folder paths changed before trash rollback");
     }
+    // Persist file restrictions, then content, and publish the folder record
+    // last: until it exists, the restored directories are unreachable.
+    restoreFolderMetadata({ folderId: folder.id, loaders, metadata: folderMetadata });
     if (stagedUploads) movePath(trashUploads, uploadDir);
     if (stagedTemp) movePath(trashTemp, tempDir);
 
@@ -724,7 +729,6 @@ function moveFolderToTrash({ folder, deletedBy, deleterSessionVersion, loaders }
       folders.splice(Math.min(folderIndex, folders.length), 0, originalFolder);
       loaders.saveFolders(folders);
     }
-    restoreFolderMetadata({ folderId: folder.id, loaders, metadata: folderMetadata });
     removeEmptyTrashDirectory(trashFolderDir);
   });
 }
@@ -738,8 +742,8 @@ function restoreFile({ item, folder, restoredBy, loaders }) {
   const sourcePath = getTrashAbsolutePath(item);
   const destinationDir = folder.uploadDir;
   const restoredName = getAvailableRestoreName(destinationDir, item.originalFileName);
-  movePath(sourcePath, path.join(destinationDir, restoredName));
   restoreFileMetadata({ folder, loaders }, item.restoreMetadata || {}, restoredName);
+  movePath(sourcePath, path.join(destinationDir, restoredName));
   item.status = "restored";
   item.restoredBy = restoredBy;
   item.restoredAt = new Date().toISOString();

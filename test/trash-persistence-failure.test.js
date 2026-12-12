@@ -123,3 +123,67 @@ test("folder trash restores its directories and metadata when its registry recor
   }
   assert.deepEqual(trashRepository.listTrashItems({ status: "*" }), []);
 });
+
+// Rollback must not republish content before its restrictions are persisted:
+// a missing permission entry means "public within the folder".
+function failPermissionRestoreDuringRollback(loaders, run) {
+  const saveTrashItem = trashRepository.saveTrashItem;
+  const savePermissions = loaders.saveFilePermissions;
+  let rollingBack = false;
+  trashRepository.saveTrashItem = () => {
+    rollingBack = true;
+    throw new Error("injected trash registry failure");
+  };
+  loaders.saveFilePermissions = (entries) => {
+    if (rollingBack) throw new Error("injected permission restore failure");
+    return savePermissions(entries);
+  };
+  try {
+    assert.throws(run, (error) => error instanceof AggregateError
+      && error.errors.some((item) => /injected permission restore failure/.test(item.message)));
+  } finally {
+    trashRepository.saveTrashItem = saveTrashItem;
+    loaders.saveFilePermissions = savePermissions;
+  }
+}
+
+test("file trash rollback keeps the file isolated when its permissions cannot be restored", () => {
+  const folderId = "file-rollback-permission-failure";
+  const fileName = "restricted.txt";
+  const folder = { id: folderId, name: "Restricted", uploadDir: path.join(runtime, "uploads", folderId) };
+  const source = path.join(folder.uploadDir, fileName);
+  fs.mkdirSync(folder.uploadDir, { recursive: true });
+  fs.writeFileSync(source, "restricted bytes");
+  const key = `${folderId}/${fileName}`;
+  const loaders = createLoaders({
+    metadata: { filePermissions: { [key]: { allowedUsers: ["owner"], folderId, fileName } } },
+  });
+
+  failPermissionRestoreDuringRollback(loaders, () => trashService.moveFileToTrash({
+    folder, fileName, deletedBy: "tester", loaders,
+  }));
+
+  assert.equal(fs.existsSync(source), false);
+  assert.equal(loaders.state.filePermissions[key], undefined);
+});
+
+test("folder trash rollback keeps directories and the folder record unpublished when permissions cannot be restored", () => {
+  const folderId = "folder-rollback-permission-failure";
+  const folder = { id: folderId, name: "Restricted folder", createdBy: "tester" };
+  const uploadDir = path.join(runtime, "uploads", folderId);
+  const tempDir = path.join(runtime, "temp", folderId);
+  fs.mkdirSync(uploadDir, { recursive: true });
+  fs.writeFileSync(path.join(uploadDir, "restricted.txt"), "restricted bytes");
+  const folders = [{ id: "root", name: "Root", isRoot: true }, folder];
+  const loaders = createLoaders({
+    folders,
+    metadata: { filePermissions: { [`${folderId}/restricted.txt`]: { allowedUsers: ["owner"] } } },
+  });
+
+  failPermissionRestoreDuringRollback(loaders, () => trashService.moveFolderToTrash({
+    folder: { ...folder, uploadDir, tempDir }, deletedBy: "tester", loaders,
+  }));
+
+  assert.equal(fs.existsSync(uploadDir), false);
+  assert.equal(loaders.state.folders.some((item) => item.id === folderId), false);
+});

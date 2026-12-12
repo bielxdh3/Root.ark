@@ -89,7 +89,7 @@ const registerBackupRoutes = require("./src/routes/backups");
 const registerTrashRoutes = require("./src/routes/trash");
 const { registerSyncRoutes } = require("./src/routes/sync");
 const { registerZk1ProtectedContentFromConfig } = require("./src/services/zk1ProtectedContentBootstrap");
-const { registerGroupRoutes } = require("./src/routes/groups");
+const { registerGroupRoutes, revokeMembershipThenCommit } = require("./src/routes/groups");
 const { createAuthenticate, createRealtimeAuthenticator, getClientIp, getExpectedOrigin, isAuthTokenExpired, parseCookies } = require("./src/middlewares/auth");
 const { getTrustedClientIp, parseTrustedProxies } = require("./src/middlewares/trustedProxies");
 const { createRealtimeUpgradeGuard } = require("./src/realtime/upgradeGuard");
@@ -7269,9 +7269,10 @@ app.delete("/users/:username", authenticate, requirePermission("manageUsers"), (
     return res.status(403).json({ error: "Somente administradores podem alterar administradores" });
   }
 
-  groupsStore?.removeMember(req.params.username);
-  if (shouldWriteLegacyJson()) rememberUserGenerations(users);
-  saveUsers(filtered, { expectedDeletedUsers: users.filter((u) => u.username === req.params.username) });
+  revokeMembershipThenCommit(groupsStore, req.params.username, () => {
+    if (shouldWriteLegacyJson()) rememberUserGenerations(users);
+    saveUsers(filtered, { expectedDeletedUsers: users.filter((u) => u.username === req.params.username) });
+  }, () => loadUsers().some((u) => u.username === req.params.username));
   removeUserFromFilePermissions(req.params.username);
   removeUserFromFolderPermissions(req.params.username);
   auditLog("user.deleted", getAuditActor(req), { type: "user", id: req.params.username }, "deleted", "success", {
