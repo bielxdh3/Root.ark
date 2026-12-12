@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const test = require("node:test");
+const { createRedactedOutputTail, describeChildExit } = require("./support/disposable-server-output");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -38,16 +39,18 @@ function request(port, requestPath, { method = "GET", headers = {}, body = "" } 
   });
 }
 
-async function waitForServer(port, child) {
+async function waitForServer(port, child, outputTail) {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error("disposable search server exited before listening");
+    if (child.exitCode !== null) {
+      throw new Error(`disposable search server exited before listening: ${describeChildExit(child, outputTail)}`);
+    }
     try {
       if ((await request(port, "/login.html")).status === 200) return;
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
-  throw new Error("disposable search server did not listen");
+  throw new Error(`disposable search server did not listen: ${describeChildExit(child, outputTail)}`);
 }
 
 function stop(child) {
@@ -103,17 +106,23 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
     `require(${JSON.stringify(MIGRATIONS)}).runMigrations({ backup: false });`,
     `require(${JSON.stringify(SEARCH_INDEX)}).upsert('root', ${JSON.stringify(fileName)});`,
   ].join("\n");
+  const secrets = [adminPassword, userPassword, baseEnv.JWT_SECRET, sandbox, ROOT];
   const seeded = spawnSync(process.execPath, ["-e", seed], { encoding: "utf8", env: baseEnv, windowsHide: true });
-  assert.equal(seeded.status, 0, "disposable SQLite FTS fixture must initialize");
+  const seedOutput = createRedactedOutputTail({ secrets });
+  seedOutput.push(`${seeded.stdout || ""}${seeded.stderr || ""}`);
+  assert.equal(seeded.status, 0, `disposable SQLite FTS fixture must initialize\n${seedOutput.text()}`);
 
   const port = await getUnusedPort();
   child = spawn(process.execPath, [SERVER], {
     cwd: sandbox,
     env: { ...baseEnv, PORT: String(port) },
-    stdio: "ignore",
+    stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
-  await waitForServer(port, child);
+  const serverOutput = createRedactedOutputTail({ secrets });
+  child.stdout.on("data", (chunk) => serverOutput.push(chunk));
+  child.stderr.on("data", (chunk) => serverOutput.push(chunk));
+  await waitForServer(port, child, serverOutput);
 
   const anonymous = await request(port, "/files/search?folderId=root&q=ordinary");
   assert.equal(anonymous.status, 401, anonymous.body);
