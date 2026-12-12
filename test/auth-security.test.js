@@ -369,6 +369,7 @@ test("deleting a user removes only that username from JSON file and folder acces
 test("deleting and recreating an account does not restore its retained group authorization", { timeout: 90_000 }, async (t) => {
   let stage = "FIXTURE_SETUP";
   let child;
+  let childClosed;
   let childSpawnState = "not_started";
   let childCloseState = "open";
   let startupStderr = "";
@@ -381,6 +382,16 @@ test("deleting and recreating an account does not restore its retained group aut
     ];
     const cwd = createSandbox(users, privateAuthorityDirectory("rootark-issue-394-account-recreation-"), {
       protectDataDirectory: true,
+    });
+    t.after(async () => {
+      try {
+        if (child) {
+          if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill();
+          if (childClosed) await childClosed;
+        }
+      } finally {
+        fs.rmSync(cwd, { recursive: true, force: true });
+      }
     });
     const groupId = "group-retained-resource";
     fs.writeFileSync(path.join(cwd, "data", "groups.json"), JSON.stringify({
@@ -412,6 +423,7 @@ test("deleting and recreating an account does not restore its retained group aut
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,
     });
+    childClosed = new Promise((resolve) => child.once("close", resolve));
     child.once("spawn", () => { childSpawnState = "spawned"; });
     child.once("error", () => { childSpawnState = "error"; });
     child.once("close", () => { childCloseState = "closed"; });
@@ -419,13 +431,6 @@ test("deleting and recreating an account does not restore its retained group aut
       if (stage === "SERVER_READY" && startupStderr.length < 4096)
         startupStderr += chunk.toString("utf8").slice(0, 4096 - startupStderr.length);
     });
-    t.after(async () => {
-      if (child.exitCode === null) {
-        await new Promise((resolve) => { child.once("exit", resolve); child.kill(); });
-      }
-      fs.rmSync(cwd, { recursive: true, force: true });
-    });
-
     stage = "SERVER_READY";
     // Startup performs one bounded Windows ACL check that also creates the private audit root.
     assert.equal((await waitForServer(port, 70_000)).status, 200);
