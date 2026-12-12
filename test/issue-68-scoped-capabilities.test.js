@@ -1300,6 +1300,54 @@ for (const mode of ["json", "sqlite"]) {
         "expired alias+cookie cannot download even if the underlying grant has an hour remaining");
       assert.equal(oldSession.body.includes(FILE_CONTENT), false);
     });
+
+  test(`scoped capability expiry invalidates an already-exchanged session (${mode})`,
+    { timeout: 60_000 }, async (t) => {
+      const { authed, port, origin, publicPost, exchangeCapability, dataDir } = await startFixture(t, mode);
+      const created = await authed("/share/capabilities", {
+        name: FILE_NAME, folderId: "root", expiresInMinutes: 60,
+        permissions: ["download"], maxDownloads: 2,
+      });
+      assert.equal(created.status, 201, created.body);
+      const { token } = JSON.parse(created.body);
+      const { handle, cookie } = await exchangeCapability(token);
+      const viewer = await publicPost(token, "view");
+      assert.equal(viewer.status, 200, viewer.body);
+      const expired = new Date(Date.now() - 60_000).toISOString();
+
+      if (mode === "sqlite") {
+        const Database = require("better-sqlite3");
+        const db = new Database(path.join(dataDir, "rootark.sqlite"));
+        try {
+          db.prepare("UPDATE public_links SET expires_at = ? WHERE token = ?")
+            .run(expired, capabilityStorageKey(token));
+        } finally { db.close(); }
+      } else {
+        const file = path.join(dataDir, "public-links.json");
+        const links = JSON.parse(fs.readFileSync(file, "utf8"));
+        links[token].expiresAt = expired;
+        fs.writeFileSync(file, JSON.stringify(links));
+      }
+
+      const existingSession = await request(port, `/share/${handle}/download`, {
+        method: "POST", headers: { origin,
+          cookie: [cookie, viewerCookieFrom(viewer)].join("; ") },
+      });
+      assert.equal(existingSession.status, 404,
+        "an opaque session must stop authorizing downloads when its parent capability expires");
+      assert.equal(existingSession.body.includes(FILE_CONTENT), false);
+
+      const exchangeBody = JSON.stringify({ token });
+      const newSession = await request(port, "/share/c/exchange", {
+        method: "POST", headers: { origin, "content-type": "application/json",
+          "content-length": Buffer.byteLength(exchangeBody) },
+        body: exchangeBody,
+      });
+      assert.equal(newSession.status, 404, "an expired bearer cannot mint another opaque session");
+      assert.equal(newSession.headers["set-cookie"], undefined,
+        "an expired capability must not issue a session cookie");
+      assert.equal(newSession.body.includes(FILE_CONTENT), false);
+    });
 }
 
 
