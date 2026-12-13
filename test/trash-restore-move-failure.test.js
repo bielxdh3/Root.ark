@@ -11,6 +11,7 @@ const previousDbEnabled = process.env.DB_ENABLED;
 const runtime = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-trash-restore-move-failure-"));
 process.chdir(runtime);
 process.env.DB_ENABLED = "false";
+const trashRepository = require("../repositories/trashRepository");
 const trashService = require("../services/trashService");
 
 test.after(() => {
@@ -20,12 +21,14 @@ test.after(() => {
   fs.rmSync(runtime, { recursive: true, force: true });
 });
 
-function createLoaders(metadata) {
-  const state = { ...structuredClone(metadata), publicLinks: {} };
+function createLoaders(metadata, folders = []) {
+  const state = { ...structuredClone(metadata), folders, publicLinks: {} };
   const load = (name) => () => state[name];
   const save = (name) => (entries) => { state[name] = entries; };
   return {
     state,
+    loadFolders: load("folders"),
+    saveFolders: save("folders"),
     loadFilePermissions: load("filePermissions"),
     saveFilePermissions: save("filePermissions"),
     loadFileExpirations: load("fileExpirations"),
@@ -131,4 +134,88 @@ test("file restore succeeds when the public-links JSON cannot be read", () => {
     fileName,
     folderId,
   });
+});
+
+test("folder restore preserves its trash record and safely retries after a partial directory move", () => {
+  const folderId = "folder-restore-partial-move";
+  const trashId = "folder-restore-partial-move-item";
+  const trashPath = path.posix.join("folders", trashId);
+  const trashDirectory = path.join(runtime, "data", "trash", trashPath);
+  const uploadSource = path.join(trashDirectory, "uploads");
+  const tempSource = path.join(trashDirectory, "temp");
+  const uploadDestination = path.join(runtime, "uploads", folderId);
+  const tempDestination = path.join(runtime, "temp", folderId);
+  const uploadBytes = Buffer.from("folder upload survives the failed restore");
+  const tempBytes = Buffer.from("folder temp survives the failed restore");
+  const folder = {
+    id: folderId,
+    name: "Partial restore",
+    createdBy: "owner",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    allowedUsers: [],
+    isRoot: false,
+  };
+  const restoreMetadata = {
+    folder,
+    filePermissions: { [`${folderId}/private.txt`]: { allowedUsers: ["owner"] } },
+    fileExpirations: {},
+    fileVersions: {},
+    encryptedFiles: {},
+  };
+  const existingFolders = [{ id: "root", name: "Root", isRoot: true }];
+  const loaders = createLoaders(restoreMetadata, existingFolders);
+  fs.mkdirSync(path.join(runtime, "uploads"), { recursive: true });
+  fs.mkdirSync(path.join(runtime, "temp"), { recursive: true });
+  fs.mkdirSync(uploadSource, { recursive: true });
+  fs.mkdirSync(tempSource, { recursive: true });
+  fs.writeFileSync(path.join(uploadSource, "private.txt"), uploadBytes);
+  fs.writeFileSync(path.join(tempSource, "pending.tmp"), tempBytes);
+  const item = {
+    id: trashId,
+    itemType: "folder",
+    originalFolderId: folderId,
+    originalFolderName: folder.name,
+    originalFileName: folder.name,
+    trashPath,
+    deletedBy: "owner",
+    status: "trashed",
+    restoreMetadata,
+  };
+  trashRepository.saveTrashItem(item);
+
+  const renameSync = fs.renameSync;
+  const moveError = new Error("injected second folder restore move failure");
+  fs.renameSync = (from, to) => {
+    if (path.resolve(from) === path.resolve(tempSource)) throw moveError;
+    return renameSync(from, to);
+  };
+  try {
+    assert.throws(() => trashService.restoreFolder({ item, restoredBy: "owner", loaders }),
+      (error) => error === moveError);
+  } finally {
+    fs.renameSync = renameSync;
+  }
+
+  assert.equal(trashRepository.getTrashItem(trashId).status, "trashed");
+  assert.deepEqual(loaders.state.folders, existingFolders);
+  assert.deepEqual(fs.readFileSync(path.join(uploadDestination, "private.txt")), uploadBytes);
+  assert.deepEqual(fs.readFileSync(path.join(tempSource, "pending.tmp")), tempBytes);
+  assert.equal(trashRepository.listTrashItems({ status: "*" }).filter((entry) => entry.id === trashId).length, 1);
+
+  const restored = trashService.restoreFolder({
+    item: trashRepository.getTrashItem(trashId), restoredBy: "owner", loaders,
+  });
+
+  assert.equal(restored.status, "restored");
+  assert.equal(restored.metadata.restoredFolderId, folderId);
+  assert.deepEqual(loaders.state.folders, [...existingFolders, folder]);
+  assert.deepEqual(fs.readFileSync(path.join(uploadDestination, "private.txt")), uploadBytes);
+  assert.deepEqual(fs.readFileSync(path.join(tempDestination, "pending.tmp")), tempBytes);
+  assert.deepEqual(loaders.state.filePermissions[`${folderId}/private.txt`], {
+    allowedUsers: ["owner"],
+    folderId,
+  });
+  assert.equal(fs.existsSync(trashDirectory), false);
+  assert.equal(trashRepository.getTrashItem(trashId).status, "restored");
+  assert.equal(trashRepository.listTrashItems({ status: "*" }).filter((entry) => entry.id === trashId).length, 1);
 });

@@ -805,7 +805,6 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
   const restoredFolder = existing
     ? { ...folder, id: `${folder.id}-restored-${Date.now()}`, name: `${folder.name} restored` }
     : folder;
-  loaders.saveFolders([...folders, restoredFolder]);
 
   const uploadSource = path.join(trashPath, "uploads");
   const tempSource = path.join(trashPath, "temp");
@@ -828,6 +827,7 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
     save(entries);
   }
 
+  loaders.saveFolders([...folders, restoredFolder]);
   fs.rmSync(trashPath, { recursive: true, force: true });
   item.status = "restored";
   item.restoredBy = restoredBy;
