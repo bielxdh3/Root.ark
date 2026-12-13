@@ -181,7 +181,10 @@ function storedSnapshot(dir, onMissingFileEntry) {
           fd = fs.openSync(absolute,
             fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
         } catch (error) {
-          if (error?.code === "ENOENT") onMissingFileEntry?.(relative);
+          if (error?.code === "ENOENT") {
+            error.snapshotFileEntryMissing = true;
+            onMissingFileEntry?.(relative);
+          }
           throw error;
         }
         try {
@@ -224,6 +227,36 @@ test("strict ingress snapshots ignore transient maintenance leases but keep data
   assert.equal(withLease[ACTIVE_REQUEST_LEASES], "DIR");
   assert.match(withLease["data/folders.json"], /^[a-f0-9]{64}$/);
   assert.equal(Object.keys(withLease).some((key) => key.startsWith(`${ACTIVE_REQUEST_LEASES}/`)), false);
+});
+
+test("strict ingress snapshot retries a transient file-open gap without dropping persisted data", async () => {
+  const base = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
+  const scratch = fs.mkdtempSync(path.join(base, "zk10-snapshot-open-race-"));
+  const data = path.join(scratch, "data");
+  fs.mkdirSync(data);
+  const file = path.join(data, "persisted.bin");
+  const contents = "retained disposable snapshot bytes";
+  fs.writeFileSync(file, contents);
+  const originalOpenSync = fs.openSync;
+  let injected = false;
+  fs.openSync = function (target, ...args) {
+    if (!injected && typeof target === "string" && path.resolve(target) === file) {
+      injected = true;
+      const replacement = `${file}.replacement`;
+      fs.renameSync(file, replacement);
+      try { return originalOpenSync.call(this, target, ...args); }
+      finally { fs.renameSync(replacement, file); }
+    }
+    return originalOpenSync.call(this, target, ...args);
+  };
+  try {
+    const snapshot = await storedSnapshotAfterLeaseDrain(scratch);
+    assert.equal(injected, true);
+    assert.equal(snapshot["data/persisted.bin"], crypto.createHash("sha256").update(contents).digest("hex"));
+  } finally {
+    fs.openSync = originalOpenSync;
+    fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 });
 
 test("strict ingress snapshots reject root, nested and leaf links before external open or read", (t) => {
@@ -324,15 +357,27 @@ async function submit(f, method, route, parts, authenticated = true) {
 async function storedSnapshotAfterLeaseDrain(dir, onMissingFileEntry) {
   const leases = path.join(dir, "data", ".rootark-active-requests");
   const deadline = Date.now() + 3000;
-  while (fs.existsSync(leases)) {
-    const stat = fs.lstatSync(leases);
-    assert.ok(stat.isDirectory() && !stat.isSymbolicLink(),
-      "active-request lease path must remain a real directory");
-    if (fs.readdirSync(leases).length === 0) break;
-    assert.ok(Date.now() < deadline, "active-request lease failed to drain after HTTP response");
-    await new Promise((resolve) => setTimeout(resolve, 25));
+  const waitForLeaseDrain = async () => {
+    while (fs.existsSync(leases)) {
+      const stat = fs.lstatSync(leases);
+      assert.ok(stat.isDirectory() && !stat.isSymbolicLink(),
+        "active-request lease path must remain a real directory");
+      if (fs.readdirSync(leases).length === 0) break;
+      assert.ok(Date.now() < deadline, "active-request lease failed to drain after HTTP response");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await waitForLeaseDrain();
+    try { return storedSnapshot(dir, onMissingFileEntry); }
+    catch (error) {
+      if (!error?.snapshotFileEntryMissing || attempt === 2) throw error;
+      // A server cleanup can invalidate a directory listing; retry a full scan
+      // after a short settling window instead of accepting a partial snapshot.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
   }
-  return storedSnapshot(dir, onMissingFileEntry);
+  throw new Error("Snapshot retry limit exhausted");
 }
 
 test("strict ZK10 rejects authenticated legacy POST, PUT and chunk multipart before any disk or cloud intent", {
