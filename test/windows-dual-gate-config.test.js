@@ -58,8 +58,8 @@ function assertDualGate(yaml) {
     "the child deadline leaves setup and final reporting headroom inside the job budget");
   assert.match(aggregate, /needs:\s*\[windows-release-gate, windows-canonical-suite\]/);
   assert.match(aggregate, /if:\s*\$\{\{ always\(\) \}\}/);
-  assert.match(aggregate, /uses:\s*actions\/checkout@v7/);
-  assert.match(aggregate, /uses:\s*actions\/setup-node@v7/);
+  assert.match(aggregate, /uses:\s*actions\/checkout@[0-9a-f]{40}/);
+  assert.match(aggregate, /uses:\s*actions\/setup-node@[0-9a-f]{40}/);
   assert.match(aggregate, /RELEASE_RESULT:\s*\$\{\{ needs\.windows-release-gate\.result \}\}/);
   assert.match(aggregate, /SUITE_RESULT:\s*\$\{\{ needs\.windows-canonical-suite\.result \}\}/);
   assert.match(aggregate, /run:\s*node scripts\/check-windows-ci-results\.js/);

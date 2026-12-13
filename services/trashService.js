@@ -802,9 +802,18 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
   };
   const folders = loaders.loadFolders();
   const existing = folders.find((entry) => entry.id === folder.id);
-  const restoredFolderId = item.metadata?.restoredFolderId || (existing
-    ? `${folder.id}-restored-${crypto.randomUUID()}`
-    : folder.id);
+  let restoredFolderId = item.metadata?.restoredFolderId;
+  if (!restoredFolderId && existing) {
+    let restoredAt = Date.now();
+    const destinationIsUsed = (id) => folders.some((entry) => entry.id === id)
+      || fs.existsSync(resolveRuntimePath("uploads", id))
+      || fs.existsSync(resolveRuntimePath("temp", id));
+    do {
+      restoredFolderId = `${folder.id}-restored-${restoredAt}`;
+      restoredAt += 1;
+    } while (destinationIsUsed(restoredFolderId));
+  }
+  restoredFolderId = restoredFolderId || folder.id;
   const restoredFolder = restoredFolderId === folder.id
     ? folder
     : { ...folder, id: restoredFolderId, name: `${folder.name} restored` };
