@@ -731,8 +731,29 @@ function moveFolderToTrash({ folder, deletedBy, deleterSessionVersion, loaders }
   };
 
   fs.mkdirSync(trashFolderDir, { recursive: true });
-  if (fs.existsSync(uploadDir)) movePath(uploadDir, trashUploads);
-  if (fs.existsSync(tempDir)) movePath(tempDir, trashTemp);
+  const trashMoves = [];
+  try {
+    for (const [source, destination] of [[uploadDir, trashUploads], [tempDir, trashTemp]]) {
+      if (!fs.existsSync(source)) continue;
+      trashMoves.push([source, destination]);
+      movePath(source, destination);
+    }
+  } catch (moveError) {
+    try {
+      for (const [source, destination] of trashMoves.reverse()) {
+        const staged = lstatIfPresentSync(destination);
+        const original = lstatIfPresentSync(source);
+        if (staged && original) throw new Error("Original folder paths changed before trash rollback");
+        if (!staged && !original) throw new Error("Original folder paths changed before trash rollback");
+        if (staged) movePath(destination, source);
+      }
+      removeEmptyTrashDirectory(trashFolderDir);
+    } catch (rollbackError) {
+      throw new AggregateError([moveError, rollbackError],
+        "Folder trash move and rollback failed");
+    }
+    throw moveError;
+  }
 
   loaders.saveFolders(loaders.loadFolders().filter((item) => item.id !== folder.id));
   const publicLinks = loaders.loadPublicLinks();
