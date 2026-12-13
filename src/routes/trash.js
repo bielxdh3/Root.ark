@@ -90,6 +90,9 @@ function registerTrashRoutes(app, context) {
     if (currentItem?.status === "remote_delete_pending" && canSeeItem(req, currentItem)) return res.status(409).json({ error: "Exclusao remota pendente", remoteDeletion: remoteStatus(currentItem) });
     if (!currentItem || currentItem.status !== "trashed" || currentItem.itemType !== item.itemType || currentItem.originalFolderId !== item.originalFolderId || currentItem.originalFileName !== item.originalFileName || currentItem.trashPath !== item.trashPath) return res.status(404).json({ error: "Item nao encontrado na lixeira" });
     if (!canRestoreTrashItem(req, currentItem)) return res.status(403).json({ error: "Permissao negada para restaurar" });
+    if (currentItem.metadata?.permanentDeletion?.state === "pending") {
+      return res.status(409).json({ error: "Exclusao permanente pendente" });
+    }
 
     try {
       let restored;

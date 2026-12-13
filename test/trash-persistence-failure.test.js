@@ -186,3 +186,99 @@ test("folder trash rollback keeps directories and the folder record unpublished 
   assert.equal(fs.existsSync(uploadDir), false);
   assert.equal(loaders.state.folders.some((item) => item.id === folderId), false);
 });
+
+test("file trash restores normally when the registry write commits and then throws", () => {
+  const folderId = "persisted-write-then-throw";
+  const fileName = "recoverable.txt";
+  const folder = { id: folderId, name: "Recoverable", uploadDir: path.join(runtime, "uploads", folderId) };
+  const source = path.join(folder.uploadDir, fileName);
+  const bytes = Buffer.from("recover after ambiguous write");
+  fs.mkdirSync(folder.uploadDir, { recursive: true });
+  fs.writeFileSync(source, bytes);
+  const loaders = createLoaders();
+  const priorRecordCount = trashRepository.listTrashItems({ status: "*" }).length;
+  const saveTrashItem = trashRepository.saveTrashItem;
+  let persistedItem;
+  trashRepository.saveTrashItem = (item) => {
+    persistedItem = saveTrashItem(item);
+    throw new Error("injected post-commit trash registry failure");
+  };
+  let result;
+  try {
+    result = trashService.moveFileToTrash({ folder, fileName, deletedBy: "tester", loaders });
+  } finally {
+    trashRepository.saveTrashItem = saveTrashItem;
+  }
+
+  assert.equal(result.id, persistedItem.id);
+  assert.equal(result.status, "trashed");
+  assert.equal(trashRepository.listTrashItems({ status: "*" }).length, priorRecordCount + 1);
+  assert.equal(trashRepository.listTrashItems({ status: "*" }).filter((item) => item.id === result.id).length, 1);
+  const staged = path.join(runtime, "data", "trash", result.trashPath);
+  assert.equal(fs.existsSync(source), false);
+  assert.deepEqual(fs.readFileSync(staged), bytes);
+
+  const restored = trashService.restoreFile({
+    item: trashRepository.getTrashItem(result.id), folder, restoredBy: "tester", loaders,
+  });
+
+  assert.equal(restored.status, "restored");
+  assert.deepEqual(fs.readFileSync(source), bytes);
+  assert.equal(fs.existsSync(staged), false);
+  assert.equal(trashRepository.listTrashItems({ status: "*" }).length, priorRecordCount + 1);
+  assert.equal(trashRepository.listTrashItems({ status: "*" }).filter((item) => item.id === result.id).length, 1);
+});
+
+test("file trash stays isolated and recovers after a transient confirmation read failure", () => {
+  const folderId = "persisted-write-read-failure";
+  const fileName = "recoverable.txt";
+  const folder = { id: folderId, name: "Recoverable", uploadDir: path.join(runtime, "uploads", folderId) };
+  const source = path.join(folder.uploadDir, fileName);
+  const bytes = Buffer.from("remain isolated until registry reads recover");
+  fs.mkdirSync(folder.uploadDir, { recursive: true });
+  fs.writeFileSync(source, bytes);
+  const loaders = createLoaders();
+  const priorRecordCount = trashRepository.listTrashItems({ status: "*" }).length;
+  const saveTrashItem = trashRepository.saveTrashItem;
+  const getTrashItem = trashRepository.getTrashItem;
+  let persistedItem;
+  let confirmationReadUnavailable = true;
+  trashRepository.saveTrashItem = (item) => {
+    persistedItem = saveTrashItem(item);
+    throw new Error("injected post-commit trash registry failure");
+  };
+  trashRepository.getTrashItem = (id) => {
+    if (confirmationReadUnavailable) {
+      confirmationReadUnavailable = false;
+      throw new Error("injected transient trash registry read failure");
+    }
+    return getTrashItem(id);
+  };
+  try {
+    assert.throws(() => trashService.moveFileToTrash({ folder, fileName, deletedBy: "tester", loaders }),
+      (error) => error instanceof AggregateError
+        && error.errors.some((item) => /post-commit trash registry failure/.test(item.message))
+        && error.errors.some((item) => /transient trash registry read failure/.test(item.message)));
+  } finally {
+    trashRepository.saveTrashItem = saveTrashItem;
+    trashRepository.getTrashItem = getTrashItem;
+  }
+
+  const staged = path.join(runtime, "data", "trash", persistedItem.trashPath);
+  assert.equal(fs.existsSync(source), false);
+  assert.deepEqual(fs.readFileSync(staged), bytes);
+
+  const recoveredRecord = trashRepository.getTrashItem(persistedItem.id);
+  assert.equal(recoveredRecord.status, "trashed");
+  assert.equal(trashRepository.listTrashItems({ status: "*" }).length, priorRecordCount + 1);
+  assert.equal(trashRepository.listTrashItems({ status: "*" }).filter((item) => item.id === persistedItem.id).length, 1);
+  const restored = trashService.restoreFile({
+    item: recoveredRecord, folder, restoredBy: "tester", loaders,
+  });
+
+  assert.equal(restored.status, "restored");
+  assert.deepEqual(fs.readFileSync(source), bytes);
+  assert.equal(fs.existsSync(staged), false);
+  assert.equal(trashRepository.listTrashItems({ status: "*" }).length, priorRecordCount + 1);
+  assert.equal(trashRepository.listTrashItems({ status: "*" }).filter((item) => item.id === persistedItem.id).length, 1);
+});
