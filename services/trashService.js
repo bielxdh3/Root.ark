@@ -816,6 +816,9 @@ function restoreFile({ item, folder, restoredBy, loaders }) {
 }
 
 function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
+  if (item.metadata?.permanentDeletion?.state === "pending") {
+    throw new Error("Folder permanent deletion is pending");
+  }
   cancelRemoteDeletion(item, "restored");
   const trashPath = getTrashAbsolutePath(item);
   const metadata = item.restoreMetadata || {};
@@ -898,6 +901,26 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
   return trashRepository.saveTrashItem(item);
 }
 
+function persistFolderPermanentDeletionIntent(item) {
+  const existing = item.metadata?.permanentDeletion;
+  const operationId = existing?.state === "pending" && typeof existing.operationId === "string"
+    && existing.operationId
+    ? existing.operationId
+    : crypto.randomUUID();
+  item.metadata = {
+    ...item.metadata,
+    permanentDeletion: { state: "pending", operationId },
+  };
+  trashRepository.saveTrashItem(item);
+  const persisted = trashRepository.getTrashItem(item.id);
+  if (!persisted || persisted.status !== "trashed"
+    || persisted.metadata?.permanentDeletion?.state !== "pending"
+    || persisted.metadata?.permanentDeletion?.operationId !== operationId) {
+    throw new Error("Folder permanent deletion intent could not be confirmed");
+  }
+  Object.assign(item, persisted);
+}
+
 function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) {
   const target = getTrashAbsolutePath(item);
   let folders = null;
@@ -917,14 +940,17 @@ function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) 
     }
     const restoredFolderIsPublished = restoredFolderId
       && folders.some((entry) => entry.id === restoredFolderId);
+    if (restoredFolderId && !restoredFolderIsPublished
+      && (!restoreDestinationOwner || restoreDestinationOwner.folderId !== restoredFolderId)) {
+      throw new Error("Folder restore destination ownership is uncertain");
+    }
+    if (restoreDestinationOwner && !restoredFolderId) {
+      throw new Error("Folder restore destination ownership is uncertain");
+    }
+    persistFolderPermanentDeletionIntent(item);
     if (restoredFolderId && !restoredFolderIsPublished) {
-      if (!restoreDestinationOwner || restoreDestinationOwner.folderId !== restoredFolderId) {
-        throw new Error("Folder restore destination ownership is uncertain");
-      }
       removeUnpublishedFolderRestore({ folderId: restoredFolderId });
       removeFolderMetadata({ folderId: restoredFolderId, loaders });
-    } else if (restoreDestinationOwner && !restoredFolderId) {
-      throw new Error("Folder restore destination ownership is uncertain");
     }
   }
   fs.rmSync(target, { recursive: true, force: true });
@@ -940,6 +966,19 @@ function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) 
     if (!originalFolderIsPresent) {
       removeFolderMetadata({ folderId: item.originalFolderId, loaders });
     }
+    const metadata = { ...item.metadata };
+    delete metadata.permanentDeletion;
+    if (remoteDeletion) metadata.remoteDeletion = remoteDeletion;
+    const completed = {
+      ...item,
+      metadata,
+      status: remoteDeletion ? "remote_delete_pending" : "permanently_deleted",
+      permanentlyDeletedBy: deletedBy,
+      permanentlyDeletedAt: new Date().toISOString(),
+    };
+    const saved = trashRepository.saveTrashItem(completed);
+    Object.assign(item, saved || completed);
+    return saved || completed;
   }
   if (remoteDeletion) item.metadata = { ...item.metadata, remoteDeletion };
   item.status = remoteDeletion ? "remote_delete_pending" : "permanently_deleted";

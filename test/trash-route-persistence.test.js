@@ -247,6 +247,38 @@ test("POST /trash/:id/restore uses current permissions after waiting for the lif
   }
 });
 
+test("POST /trash/:id/restore rejects an item with destructive cleanup pending", async () => {
+  const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const trashPath = path.join("folders", id);
+  fs.mkdirSync(path.join(runtime, "data", "trash", trashPath), { recursive: true });
+  trashRepository.saveTrashItem({
+    id,
+    itemType: "folder",
+    originalFolderId: "pending-delete-folder",
+    originalFolderName: "Pending delete",
+    originalFileName: "Pending delete",
+    trashPath,
+    deletedBy: "tester",
+    deletedAt: new Date().toISOString(),
+    metadata: { permanentDeletion: { state: "pending", operationId: "delete-operation" } },
+    restoreMetadata: {},
+    status: "trashed",
+  });
+  let restoreCalls = 0;
+  const originalRestoreFolder = trashService.restoreFolder;
+  trashService.restoreFolder = (input) => { restoreCalls += 1; return input.item; };
+  const res = response();
+  try {
+    await routes["POST /trash/:id/restore"](request(id), res);
+  } finally {
+    trashService.restoreFolder = originalRestoreFolder;
+  }
+  assert.equal(res.result.status, 409);
+  assert.deepEqual(res.result.body, { error: "Exclusao permanente pendente" });
+  assert.equal(restoreCalls, 0);
+  assert.equal(trashRepository.getTrashItem(id).status, "trashed");
+});
+
 test("POST /trash/:id/restore rechecks listFiles after waiting even when the user owns the item", async () => {
   const id = "99999999-9999-4999-8999-999999999999";
   item(id);

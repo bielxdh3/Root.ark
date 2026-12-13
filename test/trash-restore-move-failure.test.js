@@ -300,7 +300,7 @@ test("permanent deletion removes an unpublished partial restore and preserves un
   const originalRmSync = fs.rmSync;
   const cleanupError = new Error("injected partial restore cleanup failure");
   fs.rmSync = (target, options) => {
-    if (path.resolve(target) === path.resolve(uploadDestination)) throw cleanupError;
+    if (path.resolve(target) === path.resolve(trashDirectory)) throw cleanupError;
     return originalRmSync(target, options);
   };
   try {
@@ -310,12 +310,19 @@ test("permanent deletion removes an unpublished partial restore and preserves un
   } finally {
     fs.rmSync = originalRmSync;
   }
-  assert.equal(trashRepository.getTrashItem(trashId).status, "trashed");
+  const deletionPending = trashRepository.getTrashItem(trashId);
+  assert.equal(deletionPending.status, "trashed");
+  assert.equal(deletionPending.metadata.permanentDeletion.state, "pending");
   assert.equal(fs.existsSync(trashDirectory), true,
     "failed cleanup must leave the trash record's bytes available for retry");
-  assert.deepEqual(fs.readFileSync(path.join(uploadDestination, "owned.bin")), uploadBytes);
+  assert.equal(fs.existsSync(uploadDestination), false,
+    "the fault must happen after owned uploads have been removed");
+  assert.deepEqual(fs.readFileSync(path.join(tempSource, "owned.tmp")), tempBytes);
+  assert.throws(() => trashService.restoreFolder({
+    item: deletionPending, restoredBy: "owner", loaders,
+  }), /permanent deletion is pending/i);
 
-  trashService.permanentlyDelete({ item: pending, deletedBy: "owner", loaders });
+  trashService.permanentlyDelete({ item: deletionPending, deletedBy: "owner", loaders });
   assert.equal(fs.existsSync(uploadDestination), false);
   assert.equal(fs.existsSync(trashDirectory), false);
   assert.deepEqual(loaders.state.folders, existingFolders);
