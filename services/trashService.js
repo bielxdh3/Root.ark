@@ -815,9 +815,20 @@ function restoreFile({ item, folder, restoredBy, loaders }) {
   return trashRepository.saveTrashItem(item);
 }
 
+function listOtherTrashRestoreDestinationIds(itemId) {
+  return new Set(trashRepository.listTrashItems({ status: "trashed" })
+    .filter((candidate) => candidate.id !== itemId && candidate.itemType === "folder")
+    .map((candidate) => candidate.metadata?.restoredFolderId)
+    .filter((folderId) => typeof folderId === "string" && folderId));
+}
+
 function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
   if (item.metadata?.permanentDeletion?.state === "pending") {
     throw new Error("Folder permanent deletion is pending");
+  }
+  const reservedFolderIds = listOtherTrashRestoreDestinationIds(item.id);
+  if (item.metadata?.restoredFolderId && reservedFolderIds.has(item.metadata.restoredFolderId)) {
+    throw new Error("Folder restore destination is claimed by another trashed folder");
   }
   cancelRemoteDeletion(item, "restored");
   const trashPath = getTrashAbsolutePath(item);
@@ -835,6 +846,7 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
   let restoreDestinationOwner = item.metadata?.restoreDestinationOwner;
   let destinationReservedNow = false;
   const destinationIsUsed = (id) => folders.some((entry) => entry.id === id)
+    || reservedFolderIds.has(id)
     || lstatIfPresentSync(resolveRuntimePath("uploads", id)) !== null
     || lstatIfPresentSync(resolveRuntimePath("temp", id)) !== null;
   if (!restoredFolderId) {
@@ -847,10 +859,11 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
     } else {
       restoredFolderId = folder.id;
     }
-    restoreDestinationOwner = { folderId: restoredFolderId };
+    restoreDestinationOwner = { folderId: restoredFolderId, itemId: item.id };
     destinationReservedNow = true;
   }
-  if (restoreDestinationOwner && restoreDestinationOwner.folderId !== restoredFolderId) {
+  if (restoreDestinationOwner && (restoreDestinationOwner.folderId !== restoredFolderId
+    || (restoreDestinationOwner.itemId && restoreDestinationOwner.itemId !== item.id))) {
     throw new Error("Folder restore destination ownership is uncertain");
   }
   const restoredFolder = restoredFolderId === folder.id
@@ -941,11 +954,16 @@ function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) 
     const restoredFolderIsPublished = restoredFolderId
       && folders.some((entry) => entry.id === restoredFolderId);
     if (restoredFolderId && !restoredFolderIsPublished
-      && (!restoreDestinationOwner || restoreDestinationOwner.folderId !== restoredFolderId)) {
+      && (!restoreDestinationOwner || restoreDestinationOwner.folderId !== restoredFolderId
+        || (restoreDestinationOwner.itemId && restoreDestinationOwner.itemId !== item.id))) {
       throw new Error("Folder restore destination ownership is uncertain");
     }
     if (restoreDestinationOwner && !restoredFolderId) {
       throw new Error("Folder restore destination ownership is uncertain");
+    }
+    if (restoredFolderId && !restoredFolderIsPublished
+      && listOtherTrashRestoreDestinationIds(item.id).has(restoredFolderId)) {
+      throw new Error("Folder restore destination is claimed by another trashed folder");
     }
     persistFolderPermanentDeletionIntent(item);
     if (restoredFolderId && !restoredFolderIsPublished) {
