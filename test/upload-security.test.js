@@ -1687,11 +1687,13 @@ test("chunk metadata failure leaves a previously absent part uncommitted", { tim
 
 test("kernel-assigned HTTP fixture port is announced by its own server", { timeout: 60_000 }, async (t) => {
   const harness = await createHarness(t, {
-    kernelAssignedPort: true,
+    readyTimeout: 30_000,
     preloadSource: 'if (process.env.PORT !== "0") throw new Error("expected a kernel-assigned fixture port");',
   });
   assert.ok(Number.isInteger(harness.port) && harness.port > 0 && harness.port <= 65535);
   assert.equal((await request(harness.port, "/login.html")).status, 200);
+  assert.equal(fs.existsSync(path.join(harness.dir, "data", "users.local.json")), true,
+    "owned server readiness follows user fixture initialization");
   assert.equal(harness.child.exitCode, null);
 });
 
