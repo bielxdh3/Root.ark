@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
@@ -35,14 +36,45 @@ function triggers(filters, changedFiles) {
 }
 
 // Markdown files that a test reads from the repository: editing one can break the suite.
+function documentPathsInSource(source) {
+  const joined = /path\.join\(\s*(?:root|__dirname,\s*"\.\.")\s*,\s*("[^"]+"(?:\s*,\s*"[^"]+")*)\s*\)/g;
+  return Array.from(source.matchAll(joined),
+    (match) => Array.from(match[1].matchAll(/"([^"]+)"/g), (part) => part[1]).join("/"));
+}
+
 function documentsReadByTests() {
-  const joined = /path\.join\(\s*(?:root|__dirname,\s*"\.\.")\s*,\s*((?:"[^"]+"\s*,?\s*)+)\)/g;
   return fs.readdirSync(__dirname)
     .filter((name) => name.endsWith(".js"))
-    .flatMap((name) => Array.from(fs.readFileSync(path.join(__dirname, name), "utf8").matchAll(joined),
-      (match) => Array.from(match[1].matchAll(/"([^"]+)"/g), (part) => part[1]).join("/")))
+    .flatMap((name) => documentPathsInSource(fs.readFileSync(path.join(__dirname, name), "utf8")))
     .filter((file) => file.endsWith(".md"));
 }
+
+test("document scanner detects real path.join calls and rejects missing argument separators", () => {
+  const validCall = ["path", ".join(", "root, ", '"docs"', ", ", '"BACKUP.md"', ")"].join("");
+  const malformedCall = ["path", ".join(", "root, ", '"docs"', " ", '"BACKUP.md"', ")"].join("");
+  assert.deepEqual(documentPathsInSource(validCall), ["docs/BACKUP.md"]);
+  assert.deepEqual(documentPathsInSource(malformedCall), []);
+});
+
+test("document scanner finishes within a bound on malformed quoted arguments", () => {
+  const malformed = `path.join(root, ${Array.from({ length: 4096 }, (_, index) => `"part-${index}"`).join(" ")}`;
+  const scannerScript = `
+const scan = ${documentPathsInSource.toString()};
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => { input += chunk; });
+process.stdin.on("end", () => { scan(input); });
+`;
+  const result = spawnSync(process.execPath, ["-e", scannerScript], {
+    input: malformed,
+    encoding: "utf8",
+    timeout: 2000,
+    windowsHide: true,
+  });
+
+  assert.equal(result.error, undefined, `document scan did not finish within 2000 ms: ${result.error?.message}`);
+  assert.equal(result.status, 0, result.stderr);
+});
 
 test("Security Regression cannot be skipped by pull request path filtering", () => {
   const pullRequest = eventBlock("security-regression.yml", "pull_request");
