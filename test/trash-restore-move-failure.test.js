@@ -299,3 +299,78 @@ test("folder restore retries with the same destination when saving folders fails
     Date.now = originalDateNow;
   }
 });
+
+test("folder restore does not reapply old metadata after final trash confirmation fails", () => {
+  const folderId = "folder-restore-confirmation-failure";
+  const trashId = "folder-restore-confirmation-failure-item";
+  const trashPath = path.posix.join("folders", trashId);
+  const trashDirectory = path.join(runtime, "data", "trash", trashPath);
+  const uploadSource = path.join(trashDirectory, "uploads");
+  const tempSource = path.join(trashDirectory, "temp");
+  const folder = {
+    id: folderId,
+    name: "Confirmation failure",
+    createdBy: "owner",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    allowedUsers: [],
+    isRoot: false,
+  };
+  const restoreMetadata = {
+    folder,
+    filePermissions: { [`${folderId}/private.txt`]: { allowedUsers: ["original-owner"] } },
+    fileExpirations: { [`${folderId}/private.txt`]: { expiresAt: "2030-01-01T00:00:00.000Z" } },
+    fileVersions: {},
+    encryptedFiles: {},
+  };
+  const loaders = createLoaders(restoreMetadata, [{ id: "root", name: "Root", isRoot: true }]);
+  fs.mkdirSync(uploadSource, { recursive: true });
+  fs.mkdirSync(tempSource, { recursive: true });
+  fs.writeFileSync(path.join(uploadSource, "private.txt"), "restored file");
+  fs.writeFileSync(path.join(tempSource, "pending.tmp"), "restored temp");
+  const item = {
+    id: trashId,
+    itemType: "folder",
+    originalFolderId: folderId,
+    originalFolderName: folder.name,
+    originalFileName: folder.name,
+    trashPath,
+    deletedBy: "owner",
+    status: "trashed",
+    restoreMetadata,
+  };
+  trashRepository.saveTrashItem(item);
+
+  const saveTrashItem = trashRepository.saveTrashItem;
+  const confirmationError = new Error("injected final trash confirmation failure");
+  let failConfirmationOnce = true;
+  trashRepository.saveTrashItem = (entry) => {
+    if (entry.id === trashId && entry.status === "restored" && failConfirmationOnce) {
+      failConfirmationOnce = false;
+      throw confirmationError;
+    }
+    return saveTrashItem(entry);
+  };
+  try {
+    assert.throws(() => trashService.restoreFolder({ item, restoredBy: "owner", loaders }),
+      (error) => error === confirmationError);
+    const pendingItem = trashRepository.getTrashItem(trashId);
+    assert.equal(pendingItem.status, "trashed");
+    assert.equal(loaders.state.folders.some((entry) => entry.id === folderId), true);
+
+    const changedPermissions = { allowedUsers: ["new-owner"], folderId };
+    const changedExpiration = { expiresAt: "2035-01-01T00:00:00.000Z", folderId };
+    loaders.state.filePermissions[`${folderId}/private.txt`] = changedPermissions;
+    loaders.state.fileExpirations[`${folderId}/private.txt`] = changedExpiration;
+
+    const restored = trashService.restoreFolder({
+      item: pendingItem, restoredBy: "owner", loaders,
+    });
+
+    assert.equal(restored.status, "restored");
+    assert.deepEqual(loaders.state.filePermissions[`${folderId}/private.txt`], changedPermissions);
+    assert.deepEqual(loaders.state.fileExpirations[`${folderId}/private.txt`], changedExpiration);
+    assert.equal(trashRepository.getTrashItem(trashId).status, "restored");
+  } finally {
+    trashRepository.saveTrashItem = saveTrashItem;
+  }
+});

@@ -808,6 +808,7 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
   const restoredFolder = restoredFolderId === folder.id
     ? folder
     : { ...folder, id: restoredFolderId, name: `${folder.name} restored` };
+  const folderAlreadyPublished = folders.some((entry) => entry.id === restoredFolder.id);
 
   if (item.metadata?.restoredFolderId !== restoredFolderId) {
     item.metadata = { ...item.metadata, restoredFolderId };
@@ -818,24 +819,26 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
   const tempSource = path.join(trashPath, "temp");
   const uploadDestination = resolveRuntimePath("uploads", restoredFolder.id === "root" ? "" : restoredFolder.id);
   const tempDestination = resolveRuntimePath("temp", restoredFolder.id === "root" ? "" : restoredFolder.id);
-  if (fs.existsSync(uploadSource)) movePath(uploadSource, uploadDestination);
-  if (fs.existsSync(tempSource)) movePath(tempSource, tempDestination);
+  if (!folderAlreadyPublished) {
+    if (fs.existsSync(uploadSource)) movePath(uploadSource, uploadDestination);
+    if (fs.existsSync(tempSource)) movePath(tempSource, tempDestination);
 
-  for (const [keyName, load, save] of [
-    ["filePermissions", loaders.loadFilePermissions, loaders.saveFilePermissions],
-    ["fileExpirations", loaders.loadFileExpirations, loaders.saveFileExpirations],
-    ["fileVersions", loaders.loadFileVersions, loaders.saveFileVersions],
-    ["encryptedFiles", loaders.loadEncryptedFiles, loaders.saveEncryptedFiles],
-  ]) {
-    const entries = load();
-    for (const [key, value] of Object.entries(metadata[keyName] || {})) {
-      const newKey = key.replace(`${folder.id}/`, `${restoredFolder.id}/`);
-      entries[newKey] = { ...value, folderId: restoredFolder.id };
+    for (const [keyName, load, save] of [
+      ["filePermissions", loaders.loadFilePermissions, loaders.saveFilePermissions],
+      ["fileExpirations", loaders.loadFileExpirations, loaders.saveFileExpirations],
+      ["fileVersions", loaders.loadFileVersions, loaders.saveFileVersions],
+      ["encryptedFiles", loaders.loadEncryptedFiles, loaders.saveEncryptedFiles],
+    ]) {
+      const entries = load();
+      for (const [key, value] of Object.entries(metadata[keyName] || {})) {
+        const newKey = key.replace(`${folder.id}/`, `${restoredFolder.id}/`);
+        entries[newKey] = { ...value, folderId: restoredFolder.id };
+      }
+      save(entries);
     }
-    save(entries);
   }
 
-  if (!folders.some((entry) => entry.id === restoredFolder.id)) {
+  if (!folderAlreadyPublished) {
     loaders.saveFolders([...folders, restoredFolder]);
   }
   fs.rmSync(trashPath, { recursive: true, force: true });
