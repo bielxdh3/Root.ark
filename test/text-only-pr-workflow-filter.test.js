@@ -6,7 +6,8 @@ const path = require("node:path");
 const test = require("node:test");
 
 const root = path.resolve(__dirname, "..");
-const heavyWorkflows = ["security-regression.yml", "codeql.yml"];
+const pathFilteredWorkflows = ["codeql.yml"];
+const securityRegression = fs.readFileSync(path.join(root, ".github", "workflows", "security-regression.yml"), "utf8");
 
 function eventBlock(workflow, event) {
   const source = fs.readFileSync(path.join(root, ".github", "workflows", workflow), "utf8").replace(/\r\n/g, "\n");
@@ -43,7 +44,22 @@ function documentsReadByTests() {
     .filter((file) => file.endsWith(".md"));
 }
 
-for (const workflow of heavyWorkflows) {
+test("Security Regression cannot be skipped by pull request path filtering", () => {
+  const pullRequest = eventBlock("security-regression.yml", "pull_request");
+  assert.match(pullRequest, /branches:\n\s+- Root\/main/);
+  assert.doesNotMatch(pullRequest, /\bpaths(?:-ignore)?:/);
+});
+
+test("Security Regression pins every external action to a full commit SHA", () => {
+  const actionRefs = Array.from(securityRegression.matchAll(/^[ \t]*uses:[ \t]*([^\s]+)[ \t]*$/gm),
+    (match) => match[1]);
+  assert.ok(actionRefs.length > 0, "Security Regression must use its expected setup actions");
+  for (const actionRef of actionRefs) {
+    assert.match(actionRef, /^actions\/(?:checkout|setup-node)@[a-f0-9]{40}$/, actionRef);
+  }
+});
+
+for (const workflow of pathFilteredWorkflows) {
   test(`${workflow} skips pull requests that only change prose`, () => {
     const filters = pathFilters(workflow);
     assert.equal(triggers(filters, ["README.md", "docs/plan-tree.md"]), false);
