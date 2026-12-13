@@ -157,10 +157,9 @@ jobs:
   windows-release-gate:
     name: Windows Node 22 - mandatory release gates
     runs-on: windows-2022
-    # The full unfiltered canonical suite now runs with bounded file
-    # concurrency inside the release gate; allow the preceding security gates
-    # and that suite to complete without dropping mandatory coverage.
-    timeout-minutes: 90
+    # The unfiltered canonical suite exceeded the former budget after the
+    # preceding gates completed; retain the full suite and allow 30 minutes more.
+    timeout-minutes: 120
 
     steps:
       - name: Check out repository
@@ -200,8 +199,8 @@ jobs:
   windows-canonical-shards:
     name: Windows Node 22 - canonical shard ${{ matrix.shard }}
     runs-on: windows-2022
-    # Match the release gate's 90-minute budget; the child cap leaves setup and
-    # final diagnostics/reporting headroom inside this job limit.
+    # The child cap leaves setup and final diagnostics/reporting headroom inside
+    # this shard job's 90-minute limit.
     timeout-minutes: 90
     strategy:
       fail-fast: false
