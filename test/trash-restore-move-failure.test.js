@@ -219,3 +219,83 @@ test("folder restore preserves its trash record and safely retries after a parti
   assert.equal(trashRepository.getTrashItem(trashId).status, "restored");
   assert.equal(trashRepository.listTrashItems({ status: "*" }).filter((entry) => entry.id === trashId).length, 1);
 });
+
+test("folder restore retries with the same destination when saving folders fails", () => {
+  const folderId = "folder-restore-save-failure";
+  const trashId = "folder-restore-save-failure-item";
+  const trashPath = path.posix.join("folders", trashId);
+  const trashDirectory = path.join(runtime, "data", "trash", trashPath);
+  const uploadSource = path.join(trashDirectory, "uploads");
+  const tempSource = path.join(trashDirectory, "temp");
+  const uploadBytes = Buffer.from("folder upload survives the failed folder save");
+  const tempBytes = Buffer.from("folder temp survives the failed folder save");
+  const folder = {
+    id: folderId,
+    name: "Save failure",
+    createdBy: "owner",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    allowedUsers: [],
+    isRoot: false,
+  };
+  const restoreMetadata = {
+    folder,
+    filePermissions: { [`${folderId}/private.txt`]: { allowedUsers: ["owner"] } },
+    fileExpirations: {},
+    fileVersions: {},
+    encryptedFiles: {},
+  };
+  const existingFolders = [
+    { id: "root", name: "Root", isRoot: true },
+    { id: folderId, name: "Existing folder", isRoot: false },
+  ];
+  const loaders = createLoaders(restoreMetadata, existingFolders);
+  let saveFoldersCalls = 0;
+  loaders.saveFolders = (entries) => {
+    saveFoldersCalls += 1;
+    if (saveFoldersCalls === 1) throw new Error("injected folder save failure");
+    loaders.state.folders = entries;
+  };
+  fs.mkdirSync(path.join(runtime, "uploads"), { recursive: true });
+  fs.mkdirSync(path.join(runtime, "temp"), { recursive: true });
+  fs.mkdirSync(uploadSource, { recursive: true });
+  fs.mkdirSync(tempSource, { recursive: true });
+  fs.writeFileSync(path.join(uploadSource, "private.txt"), uploadBytes);
+  fs.writeFileSync(path.join(tempSource, "pending.tmp"), tempBytes);
+  const item = {
+    id: trashId,
+    itemType: "folder",
+    originalFolderId: folderId,
+    originalFolderName: folder.name,
+    originalFileName: folder.name,
+    trashPath,
+    deletedBy: "owner",
+    status: "trashed",
+    restoreMetadata,
+  };
+  trashRepository.saveTrashItem(item);
+
+  const originalDateNow = Date.now;
+  let currentTimestamp = 1000;
+  Date.now = () => currentTimestamp++;
+  try {
+    assert.throws(() => trashService.restoreFolder({ item, restoredBy: "owner", loaders }),
+      /injected folder save failure/);
+    const afterFailure = trashRepository.getTrashItem(trashId);
+    assert.equal(afterFailure.status, "trashed");
+    assert.ok(afterFailure.metadata.restoredFolderId);
+    const stableFolderId = afterFailure.metadata.restoredFolderId;
+    const restored = trashService.restoreFolder({ item: afterFailure, restoredBy: "owner", loaders });
+
+    assert.equal(restored.status, "restored");
+    assert.equal(restored.metadata.restoredFolderId, stableFolderId);
+    assert.deepEqual(fs.readFileSync(path.join(runtime, "uploads", stableFolderId, "private.txt")), uploadBytes);
+    assert.deepEqual(fs.readFileSync(path.join(runtime, "temp", stableFolderId, "pending.tmp")), tempBytes);
+    assert.deepEqual(loaders.state.filePermissions[`${stableFolderId}/private.txt`], {
+      allowedUsers: ["owner"],
+      folderId: stableFolderId,
+    });
+    assert.equal(fs.readdirSync(path.join(runtime, "uploads")).filter((entry) => entry.startsWith(`${folderId}-restored-`)).length, 1);
+  } finally {
+    Date.now = originalDateNow;
+  }
+});

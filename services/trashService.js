@@ -802,9 +802,17 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
   };
   const folders = loaders.loadFolders();
   const existing = folders.find((entry) => entry.id === folder.id);
-  const restoredFolder = existing
-    ? { ...folder, id: `${folder.id}-restored-${Date.now()}`, name: `${folder.name} restored` }
-    : folder;
+  const restoredFolderId = item.metadata?.restoredFolderId || (existing
+    ? `${folder.id}-restored-${crypto.randomUUID()}`
+    : folder.id);
+  const restoredFolder = restoredFolderId === folder.id
+    ? folder
+    : { ...folder, id: restoredFolderId, name: `${folder.name} restored` };
+
+  if (item.metadata?.restoredFolderId !== restoredFolderId) {
+    item.metadata = { ...item.metadata, restoredFolderId };
+    trashRepository.saveTrashItem(item);
+  }
 
   const uploadSource = path.join(trashPath, "uploads");
   const tempSource = path.join(trashPath, "temp");
@@ -827,7 +835,9 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
     save(entries);
   }
 
-  loaders.saveFolders([...folders, restoredFolder]);
+  if (!folders.some((entry) => entry.id === restoredFolder.id)) {
+    loaders.saveFolders([...folders, restoredFolder]);
+  }
   fs.rmSync(trashPath, { recursive: true, force: true });
   item.status = "restored";
   item.restoredBy = restoredBy;
