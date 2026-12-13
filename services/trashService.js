@@ -493,6 +493,33 @@ function removeFolderMetadata({ folderId, loaders }) {
   }
 }
 
+function removeUnpublishedFolderRestore({ folderId }) {
+  if (typeof folderId !== "string" || !folderId || folderId !== safeName(folderId)
+    || folderId === "." || folderId === ".." || folderId === "root") {
+    throw new Error("Folder restore destination ownership is uncertain");
+  }
+  for (const area of ["uploads", "temp"]) {
+    const areaRoot = resolveRuntimePath(area);
+    const destination = ensureInside(areaRoot, resolveRuntimePath(area, folderId));
+    if (destination === path.resolve(areaRoot)) {
+      throw new Error("Folder restore destination ownership is uncertain");
+    }
+    const rootStat = lstatIfPresentSync(areaRoot);
+    if (rootStat && (!rootStat.isDirectory() || rootStat.isSymbolicLink())) {
+      throw new Error("Folder restore destination root is unsafe");
+    }
+    const destinationStat = lstatIfPresentSync(destination);
+    if (!destinationStat) continue;
+    if (!destinationStat.isDirectory() || destinationStat.isSymbolicLink()) {
+      throw new Error("Folder restore destination ownership is uncertain");
+    }
+    fs.rmSync(destination, { recursive: true });
+    if (lstatIfPresentSync(destination)) {
+      throw new Error("Folder restore destination cleanup was incomplete");
+    }
+  }
+}
+
 function restoreFileMetadata(context, metadata, restoredName) {
   const { folder, loaders } = context;
   const key = `${folder.id}/${restoredName}`;
@@ -801,26 +828,39 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
     isRoot: false,
   };
   const folders = loaders.loadFolders();
-  const existing = folders.find((entry) => entry.id === folder.id);
   let restoredFolderId = item.metadata?.restoredFolderId;
-  if (!restoredFolderId && existing) {
+  let restoreDestinationOwner = item.metadata?.restoreDestinationOwner;
+  let destinationReservedNow = false;
+  const destinationIsUsed = (id) => folders.some((entry) => entry.id === id)
+    || lstatIfPresentSync(resolveRuntimePath("uploads", id)) !== null
+    || lstatIfPresentSync(resolveRuntimePath("temp", id)) !== null;
+  if (!restoredFolderId) {
     let restoredAt = Date.now();
-    const destinationIsUsed = (id) => folders.some((entry) => entry.id === id)
-      || fs.existsSync(resolveRuntimePath("uploads", id))
-      || fs.existsSync(resolveRuntimePath("temp", id));
-    do {
-      restoredFolderId = `${folder.id}-restored-${restoredAt}`;
-      restoredAt += 1;
-    } while (destinationIsUsed(restoredFolderId));
+    if (destinationIsUsed(folder.id)) {
+      do {
+        restoredFolderId = `${folder.id}-restored-${restoredAt}`;
+        restoredAt += 1;
+      } while (destinationIsUsed(restoredFolderId));
+    } else {
+      restoredFolderId = folder.id;
+    }
+    restoreDestinationOwner = { folderId: restoredFolderId };
+    destinationReservedNow = true;
   }
-  restoredFolderId = restoredFolderId || folder.id;
+  if (restoreDestinationOwner && restoreDestinationOwner.folderId !== restoredFolderId) {
+    throw new Error("Folder restore destination ownership is uncertain");
+  }
   const restoredFolder = restoredFolderId === folder.id
     ? folder
     : { ...folder, id: restoredFolderId, name: `${folder.name} restored` };
   const folderAlreadyPublished = folders.some((entry) => entry.id === restoredFolder.id);
 
-  if (item.metadata?.restoredFolderId !== restoredFolderId) {
-    item.metadata = { ...item.metadata, restoredFolderId };
+  if (item.metadata?.restoredFolderId !== restoredFolderId || destinationReservedNow) {
+    item.metadata = {
+      ...item.metadata,
+      restoredFolderId,
+      ...(destinationReservedNow ? { restoreDestinationOwner } : {}),
+    };
     trashRepository.saveTrashItem(item);
   }
 
@@ -860,6 +900,33 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
 
 function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) {
   const target = getTrashAbsolutePath(item);
+  let folders = null;
+  let originalFolderIsPresent = false;
+  if (item.itemType === "folder") {
+    folders = typeof loaders.loadFolders === "function" ? loaders.loadFolders() : null;
+    originalFolderIsPresent = (folders || []).some((entry) => entry.id === item.originalFolderId)
+      || ["uploads", "temp"].some((area) => {
+        const areaRoot = resolveRuntimePath(area);
+        const destination = ensureInside(areaRoot, resolveRuntimePath(area, item.originalFolderId));
+        return destination === path.resolve(areaRoot) || lstatIfPresentSync(destination) !== null;
+      });
+    const restoredFolderId = item.metadata?.restoredFolderId;
+    const restoreDestinationOwner = item.metadata?.restoreDestinationOwner;
+    if ((restoredFolderId || restoreDestinationOwner) && !folders) {
+      throw new Error("Folder restore publication state is uncertain");
+    }
+    const restoredFolderIsPublished = restoredFolderId
+      && folders.some((entry) => entry.id === restoredFolderId);
+    if (restoredFolderId && !restoredFolderIsPublished) {
+      if (!restoreDestinationOwner || restoreDestinationOwner.folderId !== restoredFolderId) {
+        throw new Error("Folder restore destination ownership is uncertain");
+      }
+      removeUnpublishedFolderRestore({ folderId: restoredFolderId });
+      removeFolderMetadata({ folderId: restoredFolderId, loaders });
+    } else if (restoreDestinationOwner && !restoredFolderId) {
+      throw new Error("Folder restore destination ownership is uncertain");
+    }
+  }
   fs.rmSync(target, { recursive: true, force: true });
   if (item.itemType === "file") {
     const versions = item.restoreMetadata?.versions?.versions || [];
@@ -870,7 +937,9 @@ function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) 
       }
     }
   } else if (item.itemType === "folder") {
-    removeFolderMetadata({ folderId: item.originalFolderId, loaders });
+    if (!originalFolderIsPresent) {
+      removeFolderMetadata({ folderId: item.originalFolderId, loaders });
+    }
   }
   if (remoteDeletion) item.metadata = { ...item.metadata, remoteDeletion };
   item.status = remoteDeletion ? "remote_delete_pending" : "permanently_deleted";

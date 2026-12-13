@@ -220,6 +220,187 @@ test("folder restore preserves its trash record and safely retries after a parti
   assert.equal(trashRepository.listTrashItems({ status: "*" }).filter((entry) => entry.id === trashId).length, 1);
 });
 
+test("permanent deletion removes an unpublished partial restore and preserves unrelated data", () => {
+  const folderId = "folder-restore-delete-partial";
+  const trashId = "folder-restore-delete-partial-item";
+  const trashPath = path.posix.join("folders", trashId);
+  const trashDirectory = path.join(runtime, "data", "trash", trashPath);
+  const uploadSource = path.join(trashDirectory, "uploads");
+  const tempSource = path.join(trashDirectory, "temp");
+  const uploadDestination = path.join(runtime, "uploads", `${folderId}-restored-12345`);
+  const unrelatedUpload = path.join(runtime, "uploads", folderId, "unrelated.bin");
+  const unrelatedTemp = path.join(runtime, "temp", folderId, "unrelated.tmp");
+  const uploadBytes = Buffer.from("owned partial restore bytes");
+  const tempBytes = Buffer.from("owned temp bytes still in trash");
+  const unrelatedBytes = Buffer.from("unrelated published bytes");
+  const folder = {
+    id: folderId,
+    name: "Partial restore delete",
+    createdBy: "owner",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    allowedUsers: [],
+    isRoot: false,
+  };
+  const existingFolders = [{ id: "root", name: "Root", isRoot: true }];
+  const metadata = {
+    filePermissions: { [`${folderId}/unrelated.bin`]: { allowedUsers: ["active-owner"] } },
+    fileExpirations: {},
+    fileVersions: {},
+    encryptedFiles: {},
+  };
+  const loaders = createLoaders(metadata, existingFolders);
+  fs.mkdirSync(path.dirname(unrelatedUpload), { recursive: true });
+  fs.mkdirSync(path.dirname(unrelatedTemp), { recursive: true });
+  fs.mkdirSync(uploadSource, { recursive: true });
+  fs.mkdirSync(tempSource, { recursive: true });
+  fs.writeFileSync(unrelatedUpload, unrelatedBytes);
+  fs.writeFileSync(unrelatedTemp, unrelatedBytes);
+  fs.writeFileSync(path.join(uploadSource, "owned.bin"), uploadBytes);
+  fs.writeFileSync(path.join(tempSource, "owned.tmp"), tempBytes);
+  const item = {
+    id: trashId,
+    itemType: "folder",
+    originalFolderId: folderId,
+    originalFolderName: folder.name,
+    originalFileName: folder.name,
+    trashPath,
+    status: "trashed",
+    restoreMetadata: {
+      folder,
+      filePermissions: { [`${folderId}/owned.bin`]: { allowedUsers: ["owner"] } },
+      fileExpirations: {},
+      fileVersions: {},
+      encryptedFiles: {},
+    },
+  };
+  trashRepository.saveTrashItem(item);
+
+  const originalDateNow = Date.now;
+  const originalRenameSync = fs.renameSync;
+  const moveError = new Error("injected second folder restore move failure");
+  Date.now = () => 12345;
+  fs.renameSync = (from, to) => {
+    if (path.resolve(from) === path.resolve(tempSource)) throw moveError;
+    return originalRenameSync(from, to);
+  };
+  try {
+    assert.throws(() => trashService.restoreFolder({ item, restoredBy: "owner", loaders }),
+      (error) => error === moveError);
+  } finally {
+    fs.renameSync = originalRenameSync;
+    Date.now = originalDateNow;
+  }
+
+  const pending = trashRepository.getTrashItem(trashId);
+  assert.equal(pending.status, "trashed");
+  assert.equal(pending.metadata.restoredFolderId, `${folderId}-restored-12345`);
+  assert.deepEqual(fs.readFileSync(path.join(uploadDestination, "owned.bin")), uploadBytes);
+  assert.deepEqual(fs.readFileSync(path.join(tempSource, "owned.tmp")), tempBytes);
+
+  const originalRmSync = fs.rmSync;
+  const cleanupError = new Error("injected partial restore cleanup failure");
+  fs.rmSync = (target, options) => {
+    if (path.resolve(target) === path.resolve(uploadDestination)) throw cleanupError;
+    return originalRmSync(target, options);
+  };
+  try {
+    assert.throws(() => trashService.permanentlyDelete({
+      item: pending, deletedBy: "owner", loaders,
+    }), (error) => error === cleanupError);
+  } finally {
+    fs.rmSync = originalRmSync;
+  }
+  assert.equal(trashRepository.getTrashItem(trashId).status, "trashed");
+  assert.equal(fs.existsSync(trashDirectory), true,
+    "failed cleanup must leave the trash record's bytes available for retry");
+  assert.deepEqual(fs.readFileSync(path.join(uploadDestination, "owned.bin")), uploadBytes);
+
+  trashService.permanentlyDelete({ item: pending, deletedBy: "owner", loaders });
+  assert.equal(fs.existsSync(uploadDestination), false);
+  assert.equal(fs.existsSync(trashDirectory), false);
+  assert.deepEqual(loaders.state.folders, existingFolders);
+  assert.deepEqual(fs.readFileSync(unrelatedUpload), unrelatedBytes);
+  assert.deepEqual(fs.readFileSync(unrelatedTemp), unrelatedBytes);
+  assert.deepEqual(loaders.state.filePermissions[`${folderId}/unrelated.bin`], {
+    allowedUsers: ["active-owner"],
+  });
+  assert.equal(trashRepository.getTrashItem(trashId).status, "permanently_deleted");
+});
+
+test("permanent deletion fails closed when a pending restore destination has no ownership proof", () => {
+  const folderId = "folder-restore-unknown-owner";
+  const trashId = "folder-restore-unknown-owner-item";
+  const trashPath = path.posix.join("folders", trashId);
+  const trashDirectory = path.join(runtime, "data", "trash", trashPath);
+  const destination = path.join(runtime, "uploads", folderId);
+  const destinationFile = path.join(destination, "unrelated.bin");
+  const trashFile = path.join(trashDirectory, "uploads", "owned.bin");
+  const loaders = createLoaders({
+    filePermissions: {}, fileExpirations: {}, fileVersions: {}, encryptedFiles: {},
+  });
+  fs.mkdirSync(destination, { recursive: true });
+  fs.mkdirSync(path.dirname(trashFile), { recursive: true });
+  fs.writeFileSync(destinationFile, "unrelated destination");
+  fs.writeFileSync(trashFile, "still-trashed bytes");
+  const item = {
+    id: trashId,
+    itemType: "folder",
+    originalFolderId: folderId,
+    trashPath,
+    status: "trashed",
+    metadata: { restoredFolderId: folderId },
+  };
+  trashRepository.saveTrashItem(item);
+
+  assert.throws(() => trashService.permanentlyDelete({
+    item, deletedBy: "owner", loaders,
+  }), /ownership.*uncertain/i);
+  assert.equal(trashRepository.getTrashItem(trashId).status, "trashed");
+  assert.deepEqual(fs.readFileSync(destinationFile), Buffer.from("unrelated destination"));
+  assert.deepEqual(fs.readFileSync(trashFile), Buffer.from("still-trashed bytes"));
+});
+
+test("permanent deletion preserves a folder already published by a pending restore", () => {
+  const folderId = "folder-restore-already-published";
+  const trashId = "folder-restore-already-published-item";
+  const trashPath = path.posix.join("folders", trashId);
+  const trashDirectory = path.join(runtime, "data", "trash", trashPath);
+  const publishedFile = path.join(runtime, "uploads", folderId, "published.bin");
+  const publishedBytes = Buffer.from("already published folder bytes");
+  const folder = { id: folderId, name: "Published folder", isRoot: false };
+  const metadata = {
+    filePermissions: { [`${folderId}/published.bin`]: { allowedUsers: ["owner"] } },
+    fileExpirations: {}, fileVersions: {}, encryptedFiles: {},
+  };
+  const loaders = createLoaders(metadata, [{ id: "root" }, folder]);
+  fs.mkdirSync(path.dirname(publishedFile), { recursive: true });
+  fs.mkdirSync(path.join(trashDirectory, "uploads"), { recursive: true });
+  fs.writeFileSync(publishedFile, publishedBytes);
+  fs.writeFileSync(path.join(trashDirectory, "uploads", "discarded.bin"), "trash bytes");
+  const item = {
+    id: trashId,
+    itemType: "folder",
+    originalFolderId: folderId,
+    trashPath,
+    status: "trashed",
+    metadata: {
+      restoredFolderId: folderId,
+      restoreDestinationOwner: { folderId },
+    },
+  };
+  trashRepository.saveTrashItem(item);
+
+  trashService.permanentlyDelete({ item, deletedBy: "owner", loaders });
+
+  assert.deepEqual(fs.readFileSync(publishedFile), publishedBytes);
+  assert.deepEqual(loaders.state.folders, [{ id: "root" }, folder]);
+  assert.deepEqual(loaders.state.filePermissions[`${folderId}/published.bin`], {
+    allowedUsers: ["owner"],
+  });
+  assert.equal(fs.existsSync(trashDirectory), false);
+  assert.equal(trashRepository.getTrashItem(trashId).status, "permanently_deleted");
+});
+
 test("folder restore retries with the same destination when saving folders fails", () => {
   const folderId = "folder-restore-save-failure";
   const trashId = "folder-restore-save-failure-item";
