@@ -282,3 +282,39 @@ test("file trash stays isolated and recovers after a transient confirmation read
   assert.equal(trashRepository.listTrashItems({ status: "*" }).length, priorRecordCount + 1);
   assert.equal(trashRepository.listTrashItems({ status: "*" }).filter((item) => item.id === persistedItem.id).length, 1);
 });
+
+test("file trash stays isolated when both registry save and confirmation read fail", () => {
+  const folderId = "persisted-write-and-read-failure";
+  const fileName = "unconfirmed.txt";
+  const folder = { id: folderId, name: "Unconfirmed", uploadDir: path.join(runtime, "uploads", folderId) };
+  const source = path.join(folder.uploadDir, fileName);
+  const bytes = Buffer.from("preserve the moved payload while persistence is unknown");
+  fs.mkdirSync(folder.uploadDir, { recursive: true });
+  fs.writeFileSync(source, bytes);
+  const saveTrashItem = trashRepository.saveTrashItem;
+  const getTrashItem = trashRepository.getTrashItem;
+  let attemptedItem;
+  trashRepository.saveTrashItem = (item) => {
+    attemptedItem = item;
+    throw new Error("injected trash registry write failure");
+  };
+  trashRepository.getTrashItem = () => {
+    throw new Error("injected trash registry confirmation read failure");
+  };
+  try {
+    assert.throws(
+      () => trashService.moveFileToTrash({ folder, fileName, deletedBy: "tester", loaders: createLoaders() }),
+      (error) => error instanceof AggregateError
+        && error.errors.some((item) => /trash registry write failure/.test(item.message))
+        && error.errors.some((item) => /confirmation read failure/.test(item.message))
+    );
+  } finally {
+    trashRepository.saveTrashItem = saveTrashItem;
+    trashRepository.getTrashItem = getTrashItem;
+  }
+
+  const staged = path.join(runtime, "data", "trash", attemptedItem.trashPath);
+  assert.equal(fs.existsSync(source), false);
+  assert.deepEqual(fs.readFileSync(staged), bytes);
+  assert.equal(trashRepository.getTrashItem(attemptedItem.id), null);
+});
