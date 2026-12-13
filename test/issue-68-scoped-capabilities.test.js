@@ -1348,6 +1348,34 @@ for (const mode of ["json", "sqlite"]) {
         "an expired capability must not issue a session cookie");
       assert.equal(newSession.body.includes(FILE_CONTENT), false);
     });
+
+  test(`scoped capability revocation invalidates an already-exchanged session (${mode})`,
+    { timeout: 60_000 }, async (t) => {
+      const { authed, port, origin, publicPost, exchangeCapability } = await startFixture(t, mode);
+      const created = await authed("/share/capabilities", {
+        name: FILE_NAME, folderId: "root", expiresInMinutes: 60,
+        permissions: ["view", "download"], maxDownloads: 2,
+      });
+      assert.equal(created.status, 201, created.body);
+      const { token } = JSON.parse(created.body);
+      const { handle, cookie } = await exchangeCapability(token);
+      const viewer = await publicPost(token, "view");
+      assert.equal(viewer.status, 200, viewer.body);
+
+      const revoked = await authed("/share/capabilities/revoke", { token }, "DELETE");
+      assert.equal(revoked.status, 204, revoked.body);
+
+      const sessionCookies = [cookie, viewerCookieFrom(viewer)].join("; ");
+      for (const operation of ["view", "download"]) {
+        const response = await request(port, `/share/${handle}/${operation}`, {
+          method: "POST", headers: { origin, cookie: sessionCookies },
+        });
+        assert.equal(response.status, 404,
+          `an opaque session must stop authorizing ${operation} once its parent capability is revoked`);
+        assert.equal(response.body.includes(FILE_CONTENT), false);
+        assert.equal(response.body.includes(token), false);
+      }
+    });
 }
 
 
