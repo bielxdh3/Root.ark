@@ -111,6 +111,20 @@ class AtomicGroupsStore {
     return clone(next.groups[id]);
   }
 
+  removeMember(username) {
+    const next = clone(this.state);
+    const now = new Date().toISOString();
+    let removed = 0;
+    for (const [id, group] of Object.entries(next.groups)) {
+      if (!Array.isArray(group.members) || !group.members.includes(username)) continue;
+      const members = group.members.filter((member) => member !== username);
+      next.groups[id] = { ...group, members, keyEpoch: (group.keyEpoch || 1) + 1, keyManifest: null, updatedAt: now };
+      removed += group.members.length - members.length;
+    }
+    if (removed) this.save(next);
+    return removed;
+  }
+
   setKeyManifest(id, manifest) {
     const current = this.state.groups[id];
     if (!current) return null;
@@ -128,6 +142,29 @@ class AtomicGroupsStore {
     delete next.groups[id];
     this.save(next);
     return true;
+  }
+}
+
+// Account deletion revokes group membership BEFORE the account write, so a
+// recreated username can never inherit a stale grant. If the account write is
+// rejected and the account is verifiably still active, put the previous group
+// state back; if its state cannot be verified, stay revoked (fail closed).
+function revokeMembershipThenCommit(store, username, commitDeletion, isAccountActive) {
+  if (!store) return commitDeletion();
+  const previous = clone(store.state);
+  store.removeMember(username);
+  try {
+    return commitDeletion();
+  } catch (error) {
+    let active = false;
+    try { active = isAccountActive() === true; } catch { active = false; }
+    if (active) {
+      try { store.save(previous); }
+      catch (restoreError) {
+        throw new AggregateError([error, restoreError], "Account deletion and group membership rollback failed");
+      }
+    }
+    throw error;
   }
 }
 
@@ -254,4 +291,4 @@ function registerGroupRoutes({
   return { store };
 }
 
-module.exports = { AtomicGroupsStore, MAX_GROUP_NAME, MAX_MEMBERS, isGroupMember, normalizeMembers, normalizeName, registerGroupRoutes };
+module.exports = { AtomicGroupsStore, MAX_GROUP_NAME, MAX_MEMBERS, isGroupMember, normalizeMembers, normalizeName, registerGroupRoutes, revokeMembershipThenCommit };
