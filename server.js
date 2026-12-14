@@ -13991,6 +13991,9 @@ app.put("/move", moveRateLimit, authenticate, async (req, res) => {
 });
 
 initData();
+if (!startupRestoreState.restartRequired) {
+  trashService.reconcilePendingTrashMoves(getTrashLoaders());
+}
 if (!fs.existsSync(QUARANTINE_FILE)) saveQuarantine(getDefaultQuarantine());
 const startupRestoreCoordinator = startupRestoreState.restartRequired
   ? restoreService.prepareWholeRestoreStartup()
@@ -14116,6 +14119,7 @@ const listenForRequests = () => {
             await restoreService.reconcileUnknownProviderInventory();
             const completed = restoreService.acknowledgeWholeRestoreInstance();
             if (!completed.complete) throw new Error("Whole-restore startup acknowledgement did not complete");
+            trashService.reconcilePendingTrashMoves(getTrashLoaders());
           }
         }
       } catch (error) {

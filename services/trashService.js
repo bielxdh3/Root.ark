@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { isDeepStrictEqual } = require("node:util");
 const { execFileSync } = require("node:child_process");
 const Database = require("better-sqlite3");
 const { resolveRuntimePath } = require("../src/runtime-paths");
@@ -421,6 +422,344 @@ function removeEmptyTrashDirectory(directory) {
   }
 }
 
+function captureTrashMoveIdentity(target, expectedKind) {
+  const stat = lstatIfPresentSync(target, { bigint: true });
+  if (!stat) return null;
+  const kind = stat.isSymbolicLink() ? "symlink"
+    : stat.isFile() ? "file"
+      : stat.isDirectory() ? "directory" : "other";
+  if ((expectedKind === "file" && !["file", "symlink"].includes(kind))
+    || (expectedKind === "directory" && kind !== "directory")
+    || stat.ino === 0n) {
+    throw new Error("Trash move source identity is unavailable or ambiguous");
+  }
+  return { kind, dev: stat.dev.toString(), ino: stat.ino.toString() };
+}
+
+function matchesTrashMoveIdentity(stat, identity) {
+  if (!stat || !identity || typeof identity !== "object") return false;
+  const kind = stat.isSymbolicLink() ? "symlink"
+    : stat.isFile() ? "file"
+      : stat.isDirectory() ? "directory" : "other";
+  return kind === identity.kind
+    && stat.dev.toString() === identity.dev
+    && stat.ino.toString() === identity.ino;
+}
+
+function sameTrashMoveRecord(left, right) {
+  return Boolean(left && right && left.id === right.id
+    && left.itemType === right.itemType
+    && left.originalFolderId === right.originalFolderId
+    && left.originalFileName === right.originalFileName
+    && left.trashPath === right.trashPath);
+}
+
+function requireSafeFolderId(folderId) {
+  if (typeof folderId !== "string" || !folderId || safeName(folderId) !== folderId
+    || folderId === "." || folderId === ".." || folderId.includes("/") || folderId.includes("\\")) {
+    throw new Error("Trash move recovery has an unsafe folder identity");
+  }
+  return folderId;
+}
+
+function pendingTrashPath(item, expectedRelativePath) {
+  if (typeof item.id !== "string" || !item.id || safeName(item.id) !== item.id
+    || item.id === "." || item.id === ".." || item.id.includes("/") || item.id.includes("\\")
+    || item.trashPath !== expectedRelativePath) {
+    throw new Error("Trash move recovery has an unsafe trash path");
+  }
+  return ensureInside(TRASH_STORAGE_DIR, path.join(TRASH_STORAGE_DIR, ...expectedRelativePath.split("/")));
+}
+
+function updateTrashMoveJournal(item, updates, description) {
+  const current = trashRepository.getTrashItem(item.id);
+  if (!current || current.status !== "move_pending" || !sameTrashMoveRecord(current, item)) {
+    throw new Error("Trash move journal changed during recovery");
+  }
+  const journal = current.metadata?.trashMove || {};
+  if (Object.entries(updates).every(([key, value]) => journal[key] === value)) return current;
+  const next = {
+    ...current,
+    metadata: {
+      ...current.metadata,
+      trashMove: { ...journal, ...updates },
+    },
+  };
+  try { return trashRepository.saveTrashItem(next); }
+  catch (saveError) {
+    let persisted;
+    try { persisted = trashRepository.getTrashItem(item.id); }
+    catch (readError) {
+      throw new AggregateError([saveError, readError], `${description} could not be confirmed`);
+    }
+    if (persisted?.status === "move_pending" && sameTrashMoveRecord(persisted, item)
+      && Object.entries(updates).every(([key, value]) => persisted.metadata?.trashMove?.[key] === value)) return persisted;
+    throw new AggregateError([saveError], `${description} was not persisted`);
+  }
+}
+
+function markTrashMoveRecoveryStarted(item) {
+  return updateTrashMoveJournal(item, { recoveryStarted: true }, "Trash move recovery checkpoint");
+}
+
+function markTrashMoveMutationStarted(item) {
+  return updateTrashMoveJournal(item, { mutationStarted: true }, "Trash move mutation checkpoint");
+}
+
+function markTrashMoveCapabilityRevocationStarted(item) {
+  return updateTrashMoveJournal(item, { capabilityRevocationStarted: true },
+    "Trash capability revocation checkpoint");
+}
+
+function removePendingTrashMove(item) {
+  try {
+    if (trashRepository.deleteTrashItemIfStatus(item.id, "move_pending")) return;
+  } catch (deleteError) {
+    let persisted;
+    try { persisted = trashRepository.getTrashItem(item.id); }
+    catch (readError) {
+      throw new AggregateError([deleteError, readError], "Trash move journal removal could not be confirmed");
+    }
+    if (!persisted) return;
+    throw deleteError;
+  }
+  if (!trashRepository.getTrashItem(item.id)) return;
+  throw new Error("Trash move journal changed before recovery completed");
+}
+
+function fileMetadataEntries(loaders, folderId, fileName) {
+  const key = `${folderId}/${fileName}`;
+  return [
+    ["permissions", key, loaders.loadFilePermissions, loaders.saveFilePermissions],
+    ["expiration", key, loaders.loadFileExpirations, loaders.saveFileExpirations],
+    ["versions", key, loaders.loadFileVersions, loaders.saveFileVersions],
+    ["encryption", key, loaders.loadEncryptedFiles, loaders.saveEncryptedFiles],
+  ];
+}
+
+function validateFileMetadataForRecovery(loaders, folderId, fileName, snapshot) {
+  const pending = [];
+  for (const [name, key, load, save] of fileMetadataEntries(loaders, folderId, fileName)) {
+    const entries = load();
+    const expected = snapshot?.[name] ?? null;
+    const exists = Object.prototype.hasOwnProperty.call(entries, key) && entries[key] != null;
+    if (exists && (expected === null || !isDeepStrictEqual(entries[key], expected))) {
+      throw new Error("Trash move recovery found conflicting file metadata");
+    }
+    if (!exists && expected !== null) pending.push({ key, value: expected, entries, save });
+  }
+  return pending;
+}
+
+function applyFileMetadataRecovery(pending) {
+  for (const { key, value, entries, save } of pending) {
+    entries[key] = value;
+    save(entries);
+  }
+}
+
+function revokeFileLinksForRecovery(loaders, folderId, fileName, capabilityAliases = []) {
+  const revokedNames = new Set([fileName, ...capabilityAliases]);
+  const links = loaders.loadPublicLinks();
+  for (const [token, link] of Object.entries(links)) {
+    if ((link.folderId || "root") === folderId && revokedNames.has(link.fileName)) delete links[token];
+  }
+  loaders.savePublicLinks(links, {
+    capabilityRevocation: { folderId, fileName, aliases: capabilityAliases },
+  });
+}
+
+function validateFolderMetadataForRecovery(loaders, folderId, snapshot) {
+  const pending = [];
+  for (const [name, load, save] of [
+    ["filePermissions", loaders.loadFilePermissions, loaders.saveFilePermissions],
+    ["fileExpirations", loaders.loadFileExpirations, loaders.saveFileExpirations],
+    ["fileVersions", loaders.loadFileVersions, loaders.saveFileVersions],
+    ["encryptedFiles", loaders.loadEncryptedFiles, loaders.saveEncryptedFiles],
+  ]) {
+    const entries = load();
+    const expected = snapshot?.[name] || {};
+    for (const key of Object.keys(expected)) {
+      if (!key.startsWith(`${folderId}/`)) {
+        throw new Error("Trash move recovery journal contains metadata for another folder");
+      }
+    }
+    for (const [key, value] of Object.entries(entries)) {
+      if (key.startsWith(`${folderId}/`)
+        && (!Object.prototype.hasOwnProperty.call(expected, key) || !isDeepStrictEqual(value, expected[key]))) {
+        throw new Error("Trash move recovery found conflicting folder metadata");
+      }
+    }
+    const missing = Object.entries(expected).filter(([key]) => !Object.prototype.hasOwnProperty.call(entries, key));
+    if (missing.length) pending.push({ entries, save, missing });
+  }
+  return pending;
+}
+
+function applyFolderMetadataRecovery(pending) {
+  for (const { entries, save, missing } of pending) {
+    for (const [key, value] of missing) entries[key] = value;
+    save(entries);
+  }
+}
+
+function reconcileFileTrashMove(item, loaders) {
+  const folderId = requireSafeFolderId(item.originalFolderId);
+  const fileName = item.originalFileName;
+  if (typeof fileName !== "string" || !fileName || safeName(fileName) !== fileName
+    || fileName === "." || fileName === "..") {
+    throw new Error("Trash move recovery has an unsafe file identity");
+  }
+  const journal = item.metadata?.trashMove;
+  if (journal?.version !== 1 || journal.kind !== "file" || !journal.identity
+    || !item.restoreMetadata || typeof item.restoreMetadata !== "object") {
+    throw new Error("Trash move recovery journal is incomplete");
+  }
+  const expectedRelative = path.posix.join("files", item.id, fileName);
+  const staged = pendingTrashPath(item, expectedRelative);
+  const folder = loaders.loadFolders().find((entry) => entry.id === folderId);
+  if (!folder) {
+    throw new Error("Trash move recovery cannot prove the original folder path");
+  }
+  const uploadDir = typeof folder.uploadDir === "string" ? folder.uploadDir
+    : resolveRuntimePath("uploads", folderId === "root" ? "" : folderId);
+  const source = ensureInside(resolveRuntimePath("uploads"), path.join(uploadDir, fileName));
+  const sourceStat = lstatIfPresentSync(source, { bigint: true });
+  const stagedStat = lstatIfPresentSync(staged, { bigint: true });
+  const sourceMatches = matchesTrashMoveIdentity(sourceStat, journal.identity);
+  const stagedMatches = matchesTrashMoveIdentity(stagedStat, journal.identity);
+  if (sourceStat && stagedStat) throw new Error("Trash move recovery is ambiguous: both file paths exist");
+  if (sourceStat && !sourceMatches) throw new Error("Trash move recovery is ambiguous: original file identity changed");
+  if (stagedStat && !stagedMatches) throw new Error("Trash move recovery is ambiguous: staged file identity changed");
+  if (!sourceStat && !stagedStat) throw new Error("Trash move recovery is ambiguous: original file is missing");
+
+  if (sourceStat && !stagedStat && journal.recoveryStarted !== true
+    && journal.capabilityRevocationStarted !== true) {
+    removeEmptyTrashDirectory(path.dirname(staged));
+    removePendingTrashMove(item);
+    return;
+  }
+
+  const metadataRecovery = validateFileMetadataForRecovery(
+    loaders, folderId, fileName, item.restoreMetadata
+  );
+  const recovered = markTrashMoveRecoveryStarted(item);
+  applyFileMetadataRecovery(metadataRecovery);
+  if (journal.capabilityRevocationStarted === true) {
+    revokeFileLinksForRecovery(loaders, folderId, fileName, journal.capabilityAliases || []);
+  }
+  if (stagedStat) {
+    if (lstatIfPresentSync(source)) throw new Error("Trash move recovery destination changed before restore");
+    movePath(staged, source);
+  }
+  removeEmptyTrashDirectory(path.dirname(staged));
+  removePendingTrashMove(recovered);
+}
+
+function inspectFolderMovePath(source, staged, expected) {
+  if (!expected || typeof expected.existed !== "boolean") {
+    throw new Error("Trash move recovery journal has invalid folder path evidence");
+  }
+  const sourceStat = lstatIfPresentSync(source, { bigint: true });
+  const stagedStat = lstatIfPresentSync(staged, { bigint: true });
+  if (!expected.existed) {
+    if (sourceStat || stagedStat) throw new Error("Trash move recovery is ambiguous: unexpected folder directory exists");
+    return { state: "absent", sourceStat, stagedStat };
+  }
+  if (sourceStat && stagedStat) throw new Error("Trash move recovery is ambiguous: both folder paths exist");
+  if (sourceStat && matchesTrashMoveIdentity(sourceStat, expected.identity)) {
+    return { state: "source", sourceStat, stagedStat };
+  }
+  if (stagedStat && matchesTrashMoveIdentity(stagedStat, expected.identity)) {
+    return { state: "staged", sourceStat, stagedStat };
+  }
+  throw new Error("Trash move recovery is ambiguous: folder directory identity is missing or changed");
+}
+
+function reconcileFolderTrashMove(item, loaders) {
+  const folderId = requireSafeFolderId(item.originalFolderId);
+  const journal = item.metadata?.trashMove;
+  if (journal?.version !== 1 || journal.kind !== "folder"
+    || !journal.directories || !item.restoreMetadata?.folder) {
+    throw new Error("Trash move recovery journal is incomplete");
+  }
+  if (item.restoreMetadata.folder.id !== folderId
+    || (journal.originalFolderWasPublished === true && journal.originalFolderRecord?.id !== folderId)) {
+    throw new Error("Trash move recovery journal has a mismatched folder identity");
+  }
+  const expectedRelative = path.posix.join("folders", item.id);
+  const stagedRoot = pendingTrashPath(item, expectedRelative);
+  const uploadsRoot = resolveRuntimePath("uploads");
+  const tempRoot = resolveRuntimePath("temp");
+  const uploadDir = ensureInside(uploadsRoot, path.join(uploadsRoot, folderId));
+  const tempDir = ensureInside(tempRoot, path.join(tempRoot, folderId));
+  const uploadState = inspectFolderMovePath(uploadDir, path.join(stagedRoot, "uploads"), journal.directories.uploads);
+  const tempState = inspectFolderMovePath(tempDir, path.join(stagedRoot, "temp"), journal.directories.temp);
+  const currentFolder = loaders.loadFolders().find((entry) => entry.id === folderId);
+  const originalFolderRecord = journal.originalFolderRecord;
+  if (journal.originalFolderWasPublished === true && !originalFolderRecord) {
+    throw new Error("Trash move recovery journal has no original folder record");
+  }
+  if (currentFolder && journal.originalFolderWasPublished === true
+    && !isDeepStrictEqual(currentFolder, originalFolderRecord)) {
+    throw new Error("Trash move recovery found a conflicting folder record");
+  }
+  if (journal.originalFolderWasPublished !== true && currentFolder) {
+    throw new Error("Trash move recovery found an unexpected folder record");
+  }
+  const metadataRecovery = validateFolderMetadataForRecovery(loaders, folderId, item.restoreMetadata);
+  const requiresRecovery = journal.recoveryStarted === true || journal.mutationStarted === true
+    || uploadState.state === "staged" || tempState.state === "staged";
+  if (!requiresRecovery) {
+    removeEmptyTrashDirectory(stagedRoot);
+    removePendingTrashMove(item);
+    return;
+  }
+
+  const recovered = markTrashMoveRecoveryStarted(item);
+  applyFolderMetadataRecovery(metadataRecovery);
+  if (journal.mutationStarted === true) {
+    const links = loaders.loadPublicLinks();
+    for (const [token, link] of Object.entries(links)) {
+      if ((link.folderId || "root") === folderId) delete links[token];
+    }
+    loaders.savePublicLinks(links, { capabilityRevocation: { folderId } });
+  }
+  if (uploadState.state === "staged") {
+    if (lstatIfPresentSync(uploadDir)) throw new Error("Trash move recovery upload destination changed before restore");
+    movePath(path.join(stagedRoot, "uploads"), uploadDir);
+  }
+  if (tempState.state === "staged") {
+    if (lstatIfPresentSync(tempDir)) throw new Error("Trash move recovery temp destination changed before restore");
+    movePath(path.join(stagedRoot, "temp"), tempDir);
+  }
+  if (!currentFolder && journal.originalFolderWasPublished === true) {
+    const folders = loaders.loadFolders();
+    if (folders.some((entry) => entry.id === folderId)) {
+      throw new Error("Trash move recovery folder record changed before publication");
+    }
+    loaders.saveFolders([...folders, originalFolderRecord]);
+  }
+  removeEmptyTrashDirectory(stagedRoot);
+  removePendingTrashMove(recovered);
+}
+
+function reconcilePendingTrashItem(item, loaders) {
+  if (item.status !== "move_pending") return;
+  if (item.itemType === "file") return reconcileFileTrashMove(item, loaders);
+  if (item.itemType === "folder") return reconcileFolderTrashMove(item, loaders);
+  throw new Error("Trash move recovery journal has an unknown item type");
+}
+
+function reconcilePendingTrashMoves(loaders) {
+  if (!loaders || typeof loaders.loadFolders !== "function") {
+    throw new TypeError("Trash move recovery loaders are required");
+  }
+  const pending = trashRepository.listTrashItems({ status: "move_pending" });
+  for (const item of pending) reconcilePendingTrashItem(item, loaders);
+  return pending.length;
+}
+
 function buildFileRestoreRollbackMetadata(context) {
   const { folder, fileName, loaders } = context;
   const key = `${folder.id}/${fileName}`;
@@ -562,23 +901,21 @@ function restoreFileMetadataSnapshot(context, metadata, restoredName, changedMet
   }
 }
 
-function restoreFolderMetadata({ folderId, loaders, metadata }) {
-  for (const [keyName, load, save] of [
-    ["filePermissions", loaders.loadFilePermissions, loaders.saveFilePermissions],
-    ["fileExpirations", loaders.loadFileExpirations, loaders.saveFileExpirations],
-    ["fileVersions", loaders.loadFileVersions, loaders.saveFileVersions],
-    ["encryptedFiles", loaders.loadEncryptedFiles, loaders.saveEncryptedFiles],
-  ]) {
-    const entries = load();
-    for (const key of Object.keys(entries)) {
-      if (key.startsWith(`${folderId}/`)) delete entries[key];
+function saveTrashMoveIntentOrConfirm(item) {
+  try { return trashRepository.saveTrashItem(item); }
+  catch (saveError) {
+    let persisted;
+    try { persisted = trashRepository.getTrashItem(item.id); }
+    catch (readError) {
+      throw new AggregateError([saveError, readError], "Trash move intent state could not be checked");
     }
-    Object.assign(entries, metadata[keyName] || {});
-    save(entries);
+    if (persisted?.status === "move_pending" && sameTrashMoveRecord(persisted, item)
+      && saveError.trashRegistryDirectorySyncFailed !== true) return persisted;
+    throw saveError;
   }
 }
 
-function saveTrashItemOrRollback(item, rollback) {
+function saveTrashItemOrRollback(item, loaders, pendingItem) {
   try {
     return trashRepository.saveTrashItem(item);
   } catch (saveError) {
@@ -594,10 +931,17 @@ function saveTrashItemOrRollback(item, rollback) {
         && persisted.itemType === item.itemType && persisted.trashPath === item.trashPath
         && persisted.originalFolderId === item.originalFolderId
         && persisted.originalFileName === item.originalFileName) return persisted;
-      throw new AggregateError([saveError], "Trash registry save failed with an inconsistent record");
+      if (persisted.status !== "move_pending" || !sameTrashMoveRecord(persisted, pendingItem)) {
+        throw new AggregateError([saveError], "Trash registry save failed with an inconsistent record");
+      }
+    } else {
+      try { persisted = saveTrashMoveIntentOrConfirm(pendingItem); }
+      catch (intentError) {
+        throw new AggregateError([saveError, intentError], "Trash registry save failed and its move intent could not be restored");
+      }
     }
     try {
-      rollback();
+      reconcilePendingTrashItem(persisted, loaders);
     } catch (rollbackError) {
       throw new AggregateError([saveError, rollbackError],
         "Trash registry save and rollback failed");
@@ -670,17 +1014,8 @@ function moveFileToTrash({ folder, fileName, deletedBy, deleterSessionVersion, l
       capabilityAliases.push(...aliases);
     }
   }
-
-  try { movePath(sourcePath, trashPath); }
-  catch (error) {
-    // The source may disappear after identity pinning but before the atomic
-    // rename. Do not turn this normal concurrent delete into HTTP 500, and
-    // never mutate metadata or create a trash item without a successful move.
-    if (error.code === "ENOENT") throw missingSource();
-    throw error;
-  }
-  removeFileMetadata({ folder, fileName: cleanName, loaders }, capabilityAliases);
-
+  const identity = captureTrashMoveIdentity(sourcePath, "file");
+  if (!identity) throw missingSource();
   const trashItem = {
     id,
     itemType: "file",
@@ -697,21 +1032,45 @@ function moveFileToTrash({ folder, fileName, deletedBy, deleterSessionVersion, l
     restoreMetadata: metadata,
     status: "trashed",
   };
-  return saveTrashItemOrRollback(trashItem, () => {
-    if (lstatIfPresentSync(sourcePath) || !lstatIfPresentSync(trashPath)) {
-      throw new Error("Original file path changed before trash rollback");
+  const pendingItem = {
+    ...trashItem,
+    status: "move_pending",
+    metadata: {
+      ...trashItem.metadata,
+      trashMove: {
+        version: 1,
+        kind: "file",
+        identity,
+        capabilityAliases,
+      },
+    },
+  };
+  const persistedIntent = saveTrashMoveIntentOrConfirm(pendingItem);
+  try { movePath(sourcePath, trashPath); }
+  catch (error) {
+    const sourceAfterFailure = lstatIfPresentSync(sourcePath);
+    const stagedAfterFailure = lstatIfPresentSync(trashPath);
+    if (error.code === "ENOENT" && !sourceAfterFailure && !stagedAfterFailure) {
+      removeEmptyTrashDirectory(path.dirname(trashPath));
+      removePendingTrashMove(persistedIntent);
+      throw missingSource();
     }
-    // Restrictions first: an absent permission entry means "public within the
-    // folder", so the content stays in the trash until metadata is persisted.
-    restoreFileMetadata({ folder, loaders }, metadata, cleanName);
-    movePath(trashPath, sourcePath);
-    removeEmptyTrashDirectory(path.dirname(trashPath));
-  });
+    try { reconcilePendingTrashItem(persistedIntent, loaders); }
+    catch (recoveryError) {
+      throw new AggregateError([error, recoveryError], "File trash move and recovery failed");
+    }
+    if (error.code === "ENOENT") throw missingSource();
+    throw error;
+  }
+  const mutationIntent = markTrashMoveCapabilityRevocationStarted(persistedIntent);
+  removeFileMetadata({ folder, fileName: cleanName, loaders }, capabilityAliases);
+  return saveTrashItemOrRollback(trashItem, loaders, mutationIntent);
 }
 
 function moveFolderToTrash({ folder, deletedBy, deleterSessionVersion, loaders }) {
   ensureTrashStorage();
   if (!folder || folder.isRoot || folder.id === "root") throw new Error("A pasta padrao nao pode ir para lixeira");
+  const folderId = requireSafeFolderId(folder.id);
   const id = crypto.randomUUID();
   const uploadDir = ensureInside(resolveRuntimePath("uploads"), folder.uploadDir);
   const tempDir = ensureInside(resolveRuntimePath("temp"), folder.tempDir);
@@ -722,6 +1081,10 @@ function moveFolderToTrash({ folder, deletedBy, deleterSessionVersion, loaders }
   const foldersBefore = loaders.loadFolders();
   const folderIndex = foldersBefore.findIndex((item) => item.id === folder.id);
   const originalFolder = foldersBefore[folderIndex] || folder;
+  const directories = {
+    uploads: captureTrashMoveIdentity(uploadDir, "directory"),
+    temp: captureTrashMoveIdentity(tempDir, "directory"),
+  };
   const folderMetadata = {
     folder,
     filePermissions: Object.fromEntries(Object.entries(loaders.loadFilePermissions()).filter(([key]) => key.startsWith(`${folder.id}/`))),
@@ -729,32 +1092,60 @@ function moveFolderToTrash({ folder, deletedBy, deleterSessionVersion, loaders }
     fileVersions: Object.fromEntries(Object.entries(loaders.loadFileVersions()).filter(([key]) => key.startsWith(`${folder.id}/`))),
     encryptedFiles: Object.fromEntries(Object.entries(loaders.loadEncryptedFiles()).filter(([key]) => key.startsWith(`${folder.id}/`))),
   };
-
-  fs.mkdirSync(trashFolderDir, { recursive: true });
-  const trashMoves = [];
+  const trashItem = {
+    id,
+    itemType: "folder",
+    originalFolderId: folderId,
+    originalFolderName: folder.name,
+    originalFileName: folder.name,
+    storedFileName: folderId,
+    originalPath: folderId,
+    trashPath: path.posix.join("folders", id),
+    deletedBy,
+    deletedAt: new Date().toISOString(),
+    sizeBytes: size,
+    metadata: { folderName: folder.name, deleterSessionVersion },
+    restoreMetadata: folderMetadata,
+    status: "trashed",
+  };
+  const pendingItem = {
+    ...trashItem,
+    status: "move_pending",
+    metadata: {
+      ...trashItem.metadata,
+      trashMove: {
+        version: 1,
+        kind: "folder",
+        directories: {
+          uploads: { existed: Boolean(directories.uploads), identity: directories.uploads },
+          temp: { existed: Boolean(directories.temp), identity: directories.temp },
+        },
+        originalFolderWasPublished: folderIndex >= 0,
+        originalFolderRecord: folderIndex >= 0 ? originalFolder : null,
+      },
+    },
+  };
+  const persistedIntent = saveTrashMoveIntentOrConfirm(pendingItem);
   try {
-    for (const [source, destination] of [[uploadDir, trashUploads], [tempDir, trashTemp]]) {
-      if (!fs.existsSync(source)) continue;
-      trashMoves.push([source, destination]);
+    for (const [source, destination, expected] of [
+      [uploadDir, trashUploads, directories.uploads],
+      [tempDir, trashTemp, directories.temp],
+    ]) {
+      if (!expected) continue;
+      if (!matchesTrashMoveIdentity(lstatIfPresentSync(source, { bigint: true }), expected)
+        || lstatIfPresentSync(destination)) {
+        throw new Error("Original folder paths changed before trash move");
+      }
       movePath(source, destination);
     }
   } catch (moveError) {
-    try {
-      for (const [source, destination] of trashMoves.reverse()) {
-        const staged = lstatIfPresentSync(destination);
-        const original = lstatIfPresentSync(source);
-        if (staged && original) throw new Error("Original folder paths changed before trash rollback");
-        if (!staged && !original) throw new Error("Original folder paths changed before trash rollback");
-        if (staged) movePath(destination, source);
-      }
-      removeEmptyTrashDirectory(trashFolderDir);
-    } catch (rollbackError) {
-      throw new AggregateError([moveError, rollbackError],
-        "Folder trash move and rollback failed");
+    try { reconcilePendingTrashItem(persistedIntent, loaders); }
+    catch (rollbackError) {
+      throw new AggregateError([moveError, rollbackError], "Folder trash move and recovery failed");
     }
     throw moveError;
   }
-
+  const mutationIntent = markTrashMoveMutationStarted(persistedIntent);
   loaders.saveFolders(loaders.loadFolders().filter((item) => item.id !== folder.id));
   const publicLinks = loaders.loadPublicLinks();
   for (const [token, link] of Object.entries(publicLinks)) {
@@ -765,44 +1156,8 @@ function moveFolderToTrash({ folder, deletedBy, deleterSessionVersion, loaders }
   loaders.savePublicLinks(publicLinks, {
     capabilityRevocation: { folderId: folder.id },
   });
-  removeFolderMetadata({ folderId: folder.id, loaders });
-
-  const trashItem = {
-    id,
-    itemType: "folder",
-    originalFolderId: folder.id,
-    originalFolderName: folder.name,
-    originalFileName: folder.name,
-    storedFileName: folder.id,
-    originalPath: folder.id,
-    trashPath: path.posix.join("folders", id),
-    deletedBy,
-    deletedAt: new Date().toISOString(),
-    sizeBytes: size,
-    metadata: { folderName: folder.name, deleterSessionVersion },
-    restoreMetadata: folderMetadata,
-    status: "trashed",
-  };
-  return saveTrashItemOrRollback(trashItem, () => {
-    const stagedUploads = lstatIfPresentSync(trashUploads);
-    const stagedTemp = lstatIfPresentSync(trashTemp);
-    if ((stagedUploads && lstatIfPresentSync(uploadDir))
-      || (stagedTemp && lstatIfPresentSync(tempDir))) {
-      throw new Error("Original folder paths changed before trash rollback");
-    }
-    // Persist file restrictions, then content, and publish the folder record
-    // last: until it exists, the restored directories are unreachable.
-    restoreFolderMetadata({ folderId: folder.id, loaders, metadata: folderMetadata });
-    if (stagedUploads) movePath(trashUploads, uploadDir);
-    if (stagedTemp) movePath(trashTemp, tempDir);
-
-    const folders = loaders.loadFolders();
-    if (!folders.some((item) => item.id === folder.id)) {
-      folders.splice(Math.min(folderIndex, folders.length), 0, originalFolder);
-      loaders.saveFolders(folders);
-    }
-    removeEmptyTrashDirectory(trashFolderDir);
-  });
+  removeFolderMetadata({ folderId, loaders });
+  return saveTrashItemOrRollback(trashItem, loaders, mutationIntent);
 }
 
 function getTrashAbsolutePath(item) {
@@ -1244,6 +1599,7 @@ module.exports = {
   resolvePhysicalFileName,
   moveFileToTrash,
   moveFolderToTrash,
+  reconcilePendingTrashMoves,
   permanentlyDelete,
   queueRemoteDeletion,
   completeRemoteDeletion,

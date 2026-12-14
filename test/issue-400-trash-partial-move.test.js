@@ -154,7 +154,7 @@ test("folder trash preserves moved data when rollback meets a recreated original
       loaders,
     }), (error) => error instanceof AggregateError
       && error.errors.includes(moveError)
-      && error.errors.some((item) => /Original folder paths changed before trash rollback/.test(item.message)));
+      && error.errors.some((item) => /Trash move recovery is ambiguous/.test(item.message)));
   } finally {
     fs.renameSync = originalRenameSync;
   }
@@ -171,5 +171,6 @@ test("folder trash preserves moved data when rollback meets a recreated original
   assert.equal(fs.readFileSync(path.join(folder.uploadDir, "foreign.txt"), "utf8"), "concurrent content");
   assert.deepEqual(state.folders, [folder]);
   assert.deepEqual(state.publicLinks, {});
-  assert.deepEqual(trashRepository.listTrashItems({ status: "*" }), []);
+  const pending = trashRepository.listTrashItems({ status: "move_pending" });
+  assert.equal(pending.length, 1, "ambiguous recovery keeps its journal for a later operator decision");
 });
