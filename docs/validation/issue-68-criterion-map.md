@@ -2,6 +2,34 @@
 
 Status: partial. This map records the published implementation evidence for each issue criterion and the boundaries that remain open. It does not certify production rollout, independent custody, recipient acceptance, or completion of issue #68.
 
+## Current published-main reconciliation — 2026-12-14
+
+Reconciled against `Root/main` at `6402a6724772cc166bac20a148660f041f6c8704`, the current published head. This snapshot supersedes earlier status wording below where it differs; older validation records remain historical.
+
+| Issue #68 criterion | Achieved in the implemented scope | Missing, owner-controlled, or external |
+| --- | --- | --- |
+| A link cannot exercise operations outside its declared capability. | Merged #216/#256 cover the explicit local `view`, `preview`, and `download` allowlist and pre-stream revalidation. Protected ZK operations are bound to signed, exact-object grants. | Local bearer scope is one unencrypted local file. Collection, cloud, encrypted-file bearer, `list`, `add`, and `upload` operations are not supported or approved. |
+| Expired, revoked, or exhausted capabilities fail closed. | #348 covers verifier-key migration; #363 and #397/#398 cover persisted SQLite quota/revocation state; #416 covers parent expiry against existing downloads and new exchanges; #417 covers revocation of an already-exchanged session in JSON and SQLite, with 404 for later `view` and `download`. | Local `maxViews`/`maxDownloads` are optional. Protected ZK grants have owner-signed expiry/revocation but no per-use quota or cross-host ledger. Revocation cannot recall bytes or keys already delivered. |
+| Scope is bound to the intended resource/version/compartment. | Local capabilities bind one filesystem generation. #270/#276/#282 bind protected grants to owner/account, compartment, keyring, immutable object/revision, ciphertext digest, epoch, issuer, recipient/device, and expiry. | A filesystem generation check is not a cryptographic ZK version proof. Protected acceptance still depends on independently verified authority and real device custody. |
+| Protected sharing avoids a server-held universal decryption key. | #276 provides ciphertext redemption; #282 adds the DEV-OFF local HPKE/AEAD open path. The protected route returns ciphertext and metadata, not a CEK or plaintext. | These are engineering fixtures and opt-in local flows. They do not prove real key custody, recipient enrollment, out-of-band key delivery, or production decryption acceptance. |
+| Copying a capability URL does not broaden its scope. | Owner decision on 2026-12-10 selects open bearer links for current unencrypted local-file capabilities; recipient-bound links remain a later option after Virki-powered sign-in. #290/#294/#296 cover owner-issued offers, the owner-to-recipient CLI, and fixed-object redemption. #414 covers anonymous exchange throttling and response privacy. | Forwarding transfers possession of only the existing grant. It does not establish recipient identity. Protected anonymous links and broader scopes remain unapproved. |
+| Threat modeling covers leakage, forwarding, replay, stale keys, revoked devices, brute force, and metadata. | The contract and tests cover the listed classes; #414 adds generic-miss/429, no-cookie/no-token-reflection, `no-store` and `no-referrer` exchange assertions. #417 adds JSON/SQLite post-revocation session assertions. | The #414 test is a one-process fixture; deployed client-IP attribution and a shared multi-process/host budget are unproved. Protected metadata fields/retention need owner decisions. Proxy/HTTPS/log/analytics behavior and independent custody/physical acceptance need operator evidence. |
+
+### Exact-head test and source evidence
+
+- #414 merged as `8cd050119bcce25c582e7e91b995db01c4d4a0e9`, from head `ee47ebfa5d624e9592e2d49d89af7236a476c175`. Its recorded exact-head Ubuntu/Windows canonical validation, Edge E2E, CodeQL and Dependency Review passed.
+- #417 merged as `3f53401470b0c7b6b5f084c23a04a583d5b72853`, from head `346d41695488b55cf94d376070a8867d0dfed360`. Exact-head Security Regression, CodeQL and Dependency Review runs succeeded. The PR reports its local route test was blocked before assertions; hosted CI supplied that validation.
+- Current-source review confirms the exchange applies the route limiter and generic miss response; capability-session validation is repeated after file resolution and before protected streaming. No independent product-code defect was confirmed in this review.
+- A prior focused Windows run in this task worktree used Node 24.14.1 and `better-sqlite3` 13.2.0: 11/13 selected cases passed. The JSON route fixture timed out and the SQLite child did not reach readiness within its 35-second budget; neither reached route assertions. The protected `LOCALAPPDATA` fixture passed its ACL preflight. No ACL check was weakened, and these results are not a fresh pass on current `Root/main`.
+
+### Remaining acceptance gates
+
+- **Owner policy:** open bearer behavior for current local-file capabilities is decided. Protected metadata fields/retention and any required finite lifetime/use policy remain to be decided. Recipient-bound links remain roadmap-only until Virki-powered sign-in.
+- **Independent custody and recipient acceptance:** no evidence was provided for independently controlled owner/recipient trust material, real device enrollment/revocation history, physical recipient acceptance, or key delivery.
+- **Deployment:** no evidence was provided for production HTTPS origin, trusted-proxy/client-IP configuration, rate-limit topology, request-body/access-log/analytics retention, or post-egress receipt handling.
+
+Issue #68 therefore remains partial and open. No issue mutation, deployment, merge, or production probe was performed.
+
 | Issue #68 criterion | Published engineering evidence | Current boundary and acceptance state |
 | --- | --- | --- |
 | A link cannot perform operations outside its declared capabilities. | The local capability route enforces the explicit `view`, `preview`, and `download` allowlist and exact local file binding in `server.js`; regression coverage is in [`test/issue-68-share-permissions.test.js`](../../test/issue-68-share-permissions.test.js) and [`test/issue-68-scoped-capabilities.test.js`](../../test/issue-68-scoped-capabilities.test.js). The pre-stream race fix is published in [PR #256](https://github.com/bielxdh3/Root.ark/pull/256). | The local implementation covers single files on local storage. Folder/object sets, upload/add/list operations, cloud providers, and encryption-enabled files remain unsupported. The scoped HTTP suite could not start in this worktree because its protected Windows fixture directory failed the ACL prerequisite; see this PR's validation record before treating this checkout as a fresh route-level pass. |
