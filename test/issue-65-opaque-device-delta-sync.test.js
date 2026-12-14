@@ -607,7 +607,7 @@ test("real Edge runs opaque delta browser contract under restrictive CSP", {
   assert.doesNotMatch(result.stdout, /EDGE_OPAQUE_DELTA_FAIL/);
 });
 
-test("real Edge CSP exposes normal authenticated manual delta import, but no unconsented sync", {
+test("real Edge renders synthetic protected filename progress/cancel DOM flow", {
   timeout: 40_000,
 }, async (t) => {
   const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
@@ -620,14 +620,47 @@ test("real Edge CSP exposes normal authenticated manual delta import, but no unc
     .match(/"rootark-[^"]+"/g).map((name) => JSON.parse(name));
   const allowed = new Set(["rootark-zk1-authenticated-workspace", ...dependencies]);
   const root = path.join(__dirname, "../public/client");
+  const progressCallbacks = [...source.matchAll(/onProgress:\s*(\(\{ completed, total, batch \}\) => \{[\s\S]*?\n[ \t]{16}\})\s*,/g)];
+  assert.equal(progressCallbacks.length, 1, "expected one live filename progress callback");
+  const testMarker = "    let privateDer;";
+  assert.equal(source.split(testMarker).length, 2, "expected one UI operation fixture marker");
+  const fixtureBranch = [
+    "    if (action === \"catalog-delta-list\" && window.__rootarkUiEvidence?.enabled === true) {",
+    "      const operationEpoch = sessionEpoch;",
+    "      const initialCsrf = currentCsrf();",
+    "      const assertLive = () => {",
+    "        if (sessionEpoch !== operationEpoch || textBatch?.cancelled || dialog?.open !== true",
+    "          || currentCsrf() !== initialCsrf) fail();",
+    "      };",
+    "      const searchGeneration = protectedLocalSearchGeneration;",
+    "      const term = protectedLocalSearchTerm;",
+    "      const assertSearchLive = () => {",
+    "        assertLive();",
+    "        if (searchGeneration !== protectedLocalSearchGeneration",
+    "          || field(\"catalog-delta-query\")?.value !== term) {",
+    "          const error = new Error(\"SEARCH_SUPERSEDED\");",
+    "          error.code = \"SEARCH_SUPERSEDED\";",
+    "          throw error;",
+    "        }",
+    "      };",
+    "      window.__rootarkUiEvidence.progress = " + progressCallbacks[0][1] + ";",
+    "      return;",
+    "    }",
+  ].join("\n");
+  const instrumentedSource = source.replace(testMarker, fixtureBranch + "\n" + testMarker);
   const html = "<!doctype html><meta charset='utf-8'>"
+    + "<link rel='stylesheet' href='/styles/app.css'>"
+    + "<link rel='stylesheet' href='/styles/zk1-workspace-content.css'>"
     + "<section class='protected-client-panel'><p id='protectedClientStatus'></p></section>"
     + "<output id='edge-delta-ui-result'>PENDING</output>"
     + "<script defer src='/bootstrap.js'></script>"
     + "<script defer src='/client/rootark-zk1-authenticated-workspace.js'></script>"
     + "<script defer src='/ui-probe.js'></script>";
   const bootstrap = "window.RootarkApi={get:async()=>({enabled:true,"
-    + "securityVersion:2,signedHistoryRequired:true,opaqueCatalogV1:true})};";
+    + "securityVersion:2,signedHistoryRequired:true,opaqueCatalogV1:true})};"
+    + "window.__rootarkUiEvidence={enabled:true,progress:null,emitProgress(payload){"
+    + "if(typeof this.progress!=='function')throw Error('FIXTURE_PROGRESS_NOT_READY');"
+    + "return this.progress(payload);}};";
   const probe = `window.addEventListener("load", async()=>{
     const out=document.getElementById("edge-delta-ui-result");
     const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -648,6 +681,8 @@ test("real Edge CSP exposes normal authenticated manual delta import, but no unc
         await sleep(30);
       }
       if(!dlg?.open)throw Error("NOT_AUTHENTICATED_ENTRY");
+      const expectedWidth=Number(new URLSearchParams(location.search).get("width"));
+      if(innerWidth!==expectedWidth)throw Error("VIEWPORT_WIDTH_MISMATCH_"+innerWidth);
       const names=["catalog-delta-anchor","catalog-delta-list","catalog-delta-pull",
         "catalog-delta-import","catalog-delta-publish"];
       for(const name of names){
@@ -688,23 +723,59 @@ test("real Edge CSP exposes normal authenticated manual delta import, but no unc
       }
       if(!restoreStatus.textContent.includes("Operação recusada"))
         throw Error("UNAUTHORIZED_RESTORE_NOT_DENIED");
-      out.textContent="EDGE_DELTA_UI_PASS";
+      const search=dlg.querySelector('[data-zk1-action="catalog-delta-list"]');
+      const cancel=dlg.querySelector('[data-zk1-action="catalog-delta-list-cancel"]');
+      const progress=dlg.querySelector('[data-zk1-field="catalog-search-progress"]');
+      if(search.tagName!=="BUTTON"||search.tabIndex<0||cancel.tagName!=="BUTTON"
+        ||cancel.tabIndex<0||cancel.disabled!==true||progress.getAttribute("role")!=="status"
+        ||progress.getAttribute("aria-live")!=="polite"
+        ||progress.getAttribute("aria-atomic")!=="true")
+        throw Error("PROTECTED_SEARCH_DOM_CONTRACT_MISSING");
+      search.focus();
+      if(document.activeElement!==search)throw Error("SEARCH_BUTTON_NOT_FOCUSABLE");
+      search.click();
+      if(search.disabled!==true||cancel.disabled!==false)
+        throw Error("PROGRESS_CANCEL_CONTROLS_NOT_TOGGLED");
+      window.__rootarkUiEvidence.emitProgress({completed:8,total:16,batch:1});
+      if(!progress.textContent.includes("8 de 16 revis"))
+        throw Error("LIVE_PROGRESS_NOT_RENDERED");
+      cancel.focus();
+      if(document.activeElement!==cancel)throw Error("CANCEL_BUTTON_NOT_FOCUSABLE");
+      const rects=[cancel,progress].map(el=>el.getBoundingClientRect());
+      if(rects.some(r=>r.left<0||r.right>innerWidth)||rects[0].bottom>rects[1].top)
+        throw Error("PROGRESS_CONTROLS_LAYOUT_INVALID_"+innerWidth);
+      cancel.click();
+      if(!progress.textContent.includes("Cancelando; nenhuma correspond"))
+        throw Error("CANCEL_STATE_NOT_RENDERED");
+      let lateProgressRejected=false;
+      try{window.__rootarkUiEvidence.emitProgress({completed:16,total:16,batch:2});}
+      catch(_){lateProgressRejected=true;}
+      if(!lateProgressRejected)throw Error("CANCELLED_SEARCH_ACCEPTED_LATE_PROGRESS");
+      out.textContent="EDGE_DELTA_UI_PASS:"+innerWidth;
     }catch(error){out.textContent="EDGE_DELTA_UI_FAIL:"+error.message;}
   });`;
   let protectedRequests = 0;
   const server = http.createServer((request, response) => {
     response.setHeader("Content-Security-Policy",
-      "default-src 'none'; script-src 'self'; connect-src 'self'");
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'");
     if (/\/zk-1\/v1\/(catalog|content)\//.test(request.url)) protectedRequests++;
     const name = /^\/client\/([a-z0-9-]+)\.js$/.exec(request.url)?.[1];
-    const content = request.url === "/" ? html
+    const content = request.url === "/styles/app.css"
+      ? fs.readFileSync(path.join(__dirname, "../public/styles/app.css"), "utf8")
+      : request.url === "/styles/zk1-workspace-content.css"
+        ? fs.readFileSync(path.join(__dirname, "../public/styles/zk1-workspace-content.css"), "utf8")
+        : request.url === "/" || request.url.startsWith("/?width=") ? html
       : request.url === "/bootstrap.js" ? bootstrap
         : request.url === "/ui-probe.js" ? probe
           : name && allowed.has(name)
-            ? fs.readFileSync(path.join(root, name + ".js"), "utf8") : null;
+            ? name === "rootark-zk1-authenticated-workspace"
+              ? instrumentedSource
+              : fs.readFileSync(path.join(root, name + ".js"), "utf8") : null;
     response.writeHead(content === null ? 404 : 200, {
-      "Content-Type": request.url === "/" ? "text/html; charset=utf-8"
-        : "text/javascript; charset=utf-8",
+      "Content-Type": request.url === "/" || request.url.startsWith("/?width=")
+        ? "text/html; charset=utf-8"
+        : request.url.startsWith("/styles/") ? "text/css; charset=utf-8"
+          : "text/javascript; charset=utf-8",
     });
     response.end(content ?? "");
   });
@@ -714,14 +785,17 @@ test("real Edge CSP exposes normal authenticated manual delta import, but no unc
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
   });
-  const result = await promisify(execFile)(edge, ["--headless=new", "--disable-gpu",
-    "--no-first-run", "--disable-extensions", "--no-default-browser-check",
-    "--virtual-time-budget=15000", "--user-data-dir=" + path.join(folder, "edge"),
-    "--dump-dom", "http://127.0.0.1:" + server.address().port + "/"], {
-    timeout: 35000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
-  });
-  assert.match(result.stdout, /EDGE_DELTA_UI_PASS/);
-  assert.doesNotMatch(result.stdout, /EDGE_DELTA_UI_FAIL/);
+  for (const [width, height] of [[1280, 900], [390, 844], [320, 800]]) {
+    const result = await promisify(execFile)(edge, ["--headless=new", "--disable-gpu",
+      "--no-first-run", "--disable-extensions", "--no-default-browser-check",
+      "--window-size=" + width + "," + height, "--virtual-time-budget=15000",
+      "--user-data-dir=" + path.join(folder, "edge-" + width), "--dump-dom",
+      "http://127.0.0.1:" + server.address().port + "/?width=" + width], {
+      timeout: 35000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
+    });
+    assert.match(result.stdout, new RegExp("EDGE_DELTA_UI_PASS:" + width));
+    assert.doesNotMatch(result.stdout, /EDGE_DELTA_UI_FAIL/);
+  }
   assert.equal(protectedRequests, 0,
-    "opening the authenticated opt-in interface must never auto-sync or issue PUT/GET");
+    "the synthetic UI fixture must not issue protected API requests");
 });
