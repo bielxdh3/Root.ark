@@ -43,7 +43,9 @@ function expectedPrivateState(configPath, selected, overrides = {}) {
   });
 }
 
-function runClient(dir, config, extraEnv = {}, { symlinkSentinel = "" } = {}) {
+function runClient(dir, config, extraEnv = {}, {
+  symlinkSentinel = "", timeoutMs = process.platform === "win32" ? 90000 : 30000,
+} = {}) {
   const args = ["start", "--legacy-development-opt-in", "--once", "--config", config];
   const injected = String.raw`
     const fs = require('node:fs');
@@ -62,9 +64,7 @@ function runClient(dir, config, extraEnv = {}, { symlinkSentinel = "" } = {}) {
         ROOTARK_TEST_ARGS: JSON.stringify(args), ROOTARK_TEST_SENTINEL: symlinkSentinel },
     });
     let output = "";
-    // Windows native authority checks are deliberately synchronous and can
-    // cost several seconds per serialized write on loaded hosted runners.
-    const timeout = setTimeout(() => child.kill(), process.platform === "win32" ? 90000 : 30000);
+    const timeout = setTimeout(() => child.kill(), timeoutMs);
     for (const pipe of [child.stdout, child.stderr]) {
       pipe.on("data", (data) => { output += data.toString("utf8"); });
     }
@@ -187,7 +187,11 @@ test("simultaneous legacy uploads serialize private state without lost entries",
   for (let i = 0; i < 8; i++) {
     await fsp.writeFile(path.join(f.selected, `new-${i}.txt`), `UPLOAD-${i}`);
   }
-  const result = await runClient(f.dir, f.config);
+  // Eight uploads perform repeated synchronous Windows ACL checks; allow the
+  // complete batch to finish on loaded runners while keeping a finite bound.
+  const result = await runClient(f.dir, f.config, {}, {
+    timeoutMs: process.platform === "win32" ? 180000 : 30000,
+  });
   assert.equal(result.code, 0, result.output);
   assert.equal(f.uploads.length, 8);
   const state = JSON.parse(await fsp.readFile(expectedPrivateState(f.config, f.selected, f), "utf8"));
