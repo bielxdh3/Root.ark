@@ -15,6 +15,19 @@ PRs #195–#201 are merged. This milestone includes the aggregate chunk-upload q
 
 Historical sections below preserve their original evidence and claims; they are not current live status. Validation statements are tied to their named SHA and do not transfer to later commits.
 
+## 2026-12-14 Issue #67 protected-recovery checkpoint
+
+Reconciled against exact published `Root/main` `6402a6724772cc166bac20a148660f041f6c8704`. The previously observed candidate `bielxdh3/root-audit-68-1213` at `3c689f9554e149b0c3086d9675a61458f46c14f2` is an ancestor of main. Merged PRs #271, #262, #288, #355, #401, #412, and #415 are present on this main head. No related open #67 PR was found.
+
+- **[ACHIEVED, NARROW]** Metadata-only burst detection; source and focused tests do not require server-side decryption. Production thresholds/window/scope and slow cross-device coverage remain undecided or unproven.
+- **[MISSING]** Full recovery protection, false-positive review, protected-snapshot recovery/audit, explicit service-controlled expiry, and complete threat-model proof. The exact criterion evidence and merged implementation boundaries are in [the #67 acceptance map](validation/2026-12-07-issue-67-acceptance-evidence.md).
+- **Local regression:** `test/issue-67-recovery-capacity-client.test.js` passed 1/1 on exact main after clean lockfile `npm ci` in a disposable linked worktree (Node 24.14.1 / npm 11.11.0). This is local client evidence. Five queried GitHub workflows for the merged #415 source head completed successfully; they do not constitute a hosted result for this client regression.
+- **Owner-dependent retention/recovery policy:** production thresholds, window and scope; minimum protected horizon; capacity, holds and expiry; resume/restore authority; audit/session fields; provider support; and permitted ZK metadata leakage remain undecided.
+- **Independent custody:** separately controlled off-host R1 custody, anti-rollback, physical durability, and recovery from that copy remain unproven.
+- **Deployment/acceptance:** no production deployment or real operational recovery evidence was produced; owner acceptance of the open policy and custody gates is absent. Keep #67 open.
+
+**NEXT:** obtain owner decisions on protected-retention/recovery policy, then gather independent custody and physical durability evidence and perform separately accepted real deployment/recovery validation. Do not infer these gates from local tests or hosted CI.
+
 2026-11-12 UTC — **newest execution checkpoint (source/local tests, not release):**
 `Root/main` remains `202146bb73ca8577a0a4017c4556cb8b1e9588a6`.
 Published OPEN/Draft HEADs: #298 `e209a6ee`, #300 `c928d894`,
