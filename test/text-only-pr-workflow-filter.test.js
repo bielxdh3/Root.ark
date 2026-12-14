@@ -91,6 +91,19 @@ test("Security Regression pins every external action to a full commit SHA", () =
   }
 });
 
+test("Issue 66 full dependency review pins every action to a full commit SHA", () => {
+  const source = fs.readFileSync(path.join(root, ".github", "workflows", "dependency-review.yml"), "utf8");
+  const match = source.match(/^  issue66-full-pr-dependency-review:\n([\s\S]*?)(?=^  # #290)/m);
+  assert.ok(match, "the Issue 66 full dependency-review job must remain available");
+  const actionRefs = Array.from(match[1].matchAll(/^[ \t]*uses:[ \t]*([^\s]+)[ \t]*(?:#.*)?$/gm),
+    (action) => action[1]);
+  assert.deepEqual(actionRefs.map((ref) => ref.split("@")[0]).sort(), [
+    "actions/checkout",
+    "actions/dependency-review-action",
+  ]);
+  for (const actionRef of actionRefs) assert.match(actionRef, /^actions\/[\w-]+@[a-f0-9]{40}$/, actionRef);
+});
+
 for (const workflow of pathFilteredWorkflows) {
   test(`${workflow} skips pull requests that only change prose`, () => {
     const filters = pathFilters(workflow);
