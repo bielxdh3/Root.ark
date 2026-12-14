@@ -15,6 +15,18 @@ PRs #195–#201 are merged. This milestone includes the aggregate chunk-upload q
 
 Historical sections below preserve their original evidence and claims; they are not current live status. Validation statements are tied to their named SHA and do not transfer to later commits.
 
+## 2026-12-14 Issues #67/#68 current-main evidence reconciliation
+
+Reconciled against exact published `Root/main` `6402a6724772cc166bac20a148660f041f6c8704`. The previously observed #67 audit candidate `bielxdh3/root-audit-68-1213` at `3c689f9554e149b0c3086d9675a61458f46c14f2` is an ancestor of this head; merged #67 PRs #271, #262, #288, #355, #401, #412, and #415 are present. The criterion maps are [#67](validation/2026-12-07-issue-67-acceptance-evidence.md) and [#68](validation/issue-68-criterion-map.md).
+
+- **#67 — partial.** Metadata-only burst detection is implemented without server-side decryption. Full protected recovery, false-positive review, protected-snapshot recovery/audit, service-controlled expiry, and complete threat-model proof remain missing. Owner retention/recovery policy, independent off-host R1 custody, anti-rollback, physical durability, and deployment acceptance remain open.
+- **#67 client 507 regression.** The test file from commit `396a1e7c58df4cab6330bf7cbdf8c9f4b67ce7c0` is already byte-identical on this `Root/main` head (blob `6e9b6c745eefd4cff70b70bb07ef3df2c7390d11`); the original commit itself is not an ancestor. Historical local validation records a 1/1 pass on exact main after clean lockfile install. No duplicate test is added by this evidence group. The merged #415 hosted workflows are historical server/batch validation, not hosted validation of the separate client test.
+- **#68 — partial.** Local bearer scope remains one unencrypted local file with explicit `view`, `preview`, and `download` operations. Merged #348, #363, #397/#398, #414, #416, and #417 cover verifier migration, restart/quota/revocation persistence, anonymous exchange privacy/rate limiting, parent expiry, and sessions already exchanged before revocation. Merged #270/#276/#282 cover protected ciphertext and the DEV-OFF local open path; #290/#294/#296 cover owner-issued offers, the owner-to-recipient CLI, and fixed object-set redemption.
+- **#68 validation:** #414 exact-head Ubuntu/Windows canonical, Edge E2E, CodeQL and Dependency Review results passed. #417 exact-head Security Regression, CodeQL and Dependency Review passed; its local route setup did not reach assertions. A prior task-worktree Windows run passed 11/13 selected cases; two route fixtures timed out before assertions. No equivalent rerun or ACL weakening was performed.
+- **Shared owner/deployment gates:** the owner selected open bearer links for current local-file capabilities; recipient-bound links remain a later option after Virki-powered sign-in. Protected metadata retention and finite lifetime/use policy remain undecided. Independent owner/recipient custody, physical device acceptance, production HTTPS/proxy/rate-limit/log evidence, and operational recovery remain absent. Both issues stay open.
+
+**NEXT:** resolve the remaining owner policy inputs, then gather exact-SHA independent custody, physical durability, and deployment evidence for the relevant issue criteria. Do not infer those gates from local tests or historical hosted CI.
+
 2026-11-12 UTC — **newest execution checkpoint (source/local tests, not release):**
 `Root/main` remains `202146bb73ca8577a0a4017c4556cb8b1e9588a6`.
 Published OPEN/Draft HEADs: #298 `e209a6ee`, #300 `c928d894`,
