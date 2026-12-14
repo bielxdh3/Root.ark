@@ -107,6 +107,16 @@ test("#68 workflow has a distinct full-PR job wired to semantic range outputs, r
   assert.match(full, /node scripts\/issue-68-full-pr-dependency-range\.js/);
   assert.match(full, /base-ref:\s*\$\{\{\s*steps\.range\.outputs\.base-sha\s*\}\}/);
   assert.match(full, /head-ref:\s*\$\{\{\s*steps\.range\.outputs\.head-sha\s*\}\}/);
-  assert.match(full, /uses:\s*actions\/dependency-review-action@v5/);
+  const actionRefs = Array.from(full.matchAll(
+    /^[ \t]*uses:[ \t]*actions\/(checkout|dependency-review-action)@([^\s#]+)(?:[ \t]+#\s*(v\d+))?[ \t]*$/gm,
+  ), ([, action, sha, version]) => ({ action: `actions/${action}`, sha, version }));
+  assert.deepEqual(actionRefs.map(({ action }) => action).sort(), [
+    "actions/checkout",
+    "actions/dependency-review-action",
+  ]);
+  for (const { action, sha, version } of actionRefs) {
+    assert.match(sha, /^[a-f0-9]{40}$/, `${action} must use a full commit SHA`);
+    assert.equal(version, action === "actions/checkout" ? "v7" : "v5");
+  }
   assert.match(full, /fail-on-severity:\s*high/);
 });

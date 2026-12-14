@@ -56,6 +56,22 @@ test("PG18 pull-request paths include zk1 Ed25519 and attested-inventory crypto"
     "do not broaden the crypto trigger beyond the two named families");
 });
 
+test("ZK1 disposable PostgreSQL workflow pins checkout and Node setup to v7 commits", () => {
+  const workflow = fs.readFileSync(path.join(__dirname,
+    "../.github/workflows/zk1-disposable-postgres.yml"), "utf8");
+  const actionRefs = Array.from(workflow.matchAll(
+    /^[ \t]*uses:[ \t]*actions\/(checkout|setup-node)@([^\s#]+)(?:[ \t]+#\s*(v\d+))?[ \t]*$/gm,
+  ), ([, action, sha, version]) => ({ action: `actions/${action}`, sha, version }));
+  assert.deepEqual(actionRefs.map(({ action }) => action).sort(), [
+    "actions/checkout",
+    "actions/setup-node",
+  ]);
+  for (const { action, sha, version } of actionRefs) {
+    assert.match(sha, /^[a-f0-9]{40}$/, `${action} must use a full commit SHA`);
+    assert.equal(version, "v7");
+  }
+});
+
 test("PostgreSQL 18 runner rejects a tag resolving to a different server minor version", () => {
   assert.equal(requirePg18Version("18.6"), true);
   for (const version of ["18.5", "18.7", "19.0", "17.6", "18.6-mismatch", ""]) {
