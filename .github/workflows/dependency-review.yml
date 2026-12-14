@@ -120,7 +120,7 @@ jobs:
 
     steps:
       - name: Checkout full history for trustworthy PR merge-base
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -131,7 +131,7 @@ jobs:
         run: node scripts/issue-68-full-pr-dependency-range.js
 
       - name: Review complete stacked PR 290 dependency delta
-        uses: actions/dependency-review-action@v5
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5
         with:
           base-ref: ${{ steps.range.outputs.base-sha }}
           head-ref: ${{ steps.range.outputs.head-sha }}
