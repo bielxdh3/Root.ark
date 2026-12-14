@@ -45,11 +45,18 @@ function createLoaders({ folders = [], metadata = {}, publicLinks = {} } = {}) {
   };
 }
 
+function errorMessages(error) {
+  return [error?.message, ...(Array.isArray(error?.errors) ? error.errors.flatMap(errorMessages) : [])];
+}
+
 function withFailedTrashSave(run) {
   const saveTrashItem = trashRepository.saveTrashItem;
-  trashRepository.saveTrashItem = () => { throw new Error("injected trash registry failure"); };
+  trashRepository.saveTrashItem = (item) => {
+    if (item.status === "trashed") throw new Error("injected trash registry failure");
+    return saveTrashItem(item);
+  };
   try {
-    assert.throws(run, /injected trash registry failure/);
+    assert.throws(run, (error) => errorMessages(error).some((message) => /injected trash registry failure/.test(message)));
   } finally {
     trashRepository.saveTrashItem = saveTrashItem;
   }
@@ -75,7 +82,7 @@ test("file trash restores the source and metadata when its registry record canno
     fileVersions: { [key]: fileMetadata({ versions: [{ storedAs: "private-v1" }] }) },
     encryptedFiles: { [key]: fileMetadata({ encrypted: true }) },
   };
-  const loaders = createLoaders({ metadata });
+  const loaders = createLoaders({ folders: [folder], metadata });
 
   withFailedTrashSave(() => trashService.moveFileToTrash({
     folder,
@@ -130,9 +137,12 @@ function failPermissionRestoreDuringRollback(loaders, run) {
   const saveTrashItem = trashRepository.saveTrashItem;
   const savePermissions = loaders.saveFilePermissions;
   let rollingBack = false;
-  trashRepository.saveTrashItem = () => {
-    rollingBack = true;
-    throw new Error("injected trash registry failure");
+  trashRepository.saveTrashItem = (item) => {
+    if (item.status === "trashed") {
+      rollingBack = true;
+      throw new Error("injected trash registry failure");
+    }
+    return saveTrashItem(item);
   };
   loaders.saveFilePermissions = (entries) => {
     if (rollingBack) throw new Error("injected permission restore failure");
@@ -140,7 +150,7 @@ function failPermissionRestoreDuringRollback(loaders, run) {
   };
   try {
     assert.throws(run, (error) => error instanceof AggregateError
-      && error.errors.some((item) => /injected permission restore failure/.test(item.message)));
+      && errorMessages(error).some((message) => /injected permission restore failure/.test(message)));
   } finally {
     trashRepository.saveTrashItem = saveTrashItem;
     loaders.saveFilePermissions = savePermissions;
@@ -156,6 +166,7 @@ test("file trash rollback keeps the file isolated when its permissions cannot be
   fs.writeFileSync(source, "restricted bytes");
   const key = `${folderId}/${fileName}`;
   const loaders = createLoaders({
+    folders: [folder],
     metadata: { filePermissions: { [key]: { allowedUsers: ["owner"], folderId, fileName } } },
   });
 
@@ -200,6 +211,7 @@ test("file trash restores normally when the registry write commits and then thro
   const saveTrashItem = trashRepository.saveTrashItem;
   let persistedItem;
   trashRepository.saveTrashItem = (item) => {
+    if (item.status !== "trashed") return saveTrashItem(item);
     persistedItem = saveTrashItem(item);
     throw new Error("injected post-commit trash registry failure");
   };
@@ -243,12 +255,15 @@ test("file trash stays isolated and recovers after a transient confirmation read
   const getTrashItem = trashRepository.getTrashItem;
   let persistedItem;
   let confirmationReadUnavailable = true;
+  let finalStatusWriteAttempted = false;
   trashRepository.saveTrashItem = (item) => {
+    if (item.status !== "trashed") return saveTrashItem(item);
     persistedItem = saveTrashItem(item);
+    finalStatusWriteAttempted = true;
     throw new Error("injected post-commit trash registry failure");
   };
   trashRepository.getTrashItem = (id) => {
-    if (confirmationReadUnavailable) {
+    if (finalStatusWriteAttempted && confirmationReadUnavailable) {
       confirmationReadUnavailable = false;
       throw new Error("injected transient trash registry read failure");
     }
@@ -294,11 +309,15 @@ test("file trash stays isolated when both registry save and confirmation read fa
   const saveTrashItem = trashRepository.saveTrashItem;
   const getTrashItem = trashRepository.getTrashItem;
   let attemptedItem;
+  let finalStatusWriteAttempted = false;
   trashRepository.saveTrashItem = (item) => {
+    if (item.status !== "trashed") return saveTrashItem(item);
     attemptedItem = item;
+    finalStatusWriteAttempted = true;
     throw new Error("injected trash registry write failure");
   };
-  trashRepository.getTrashItem = () => {
+  trashRepository.getTrashItem = (id) => {
+    if (!finalStatusWriteAttempted) return getTrashItem(id);
     throw new Error("injected trash registry confirmation read failure");
   };
   try {
@@ -316,5 +335,26 @@ test("file trash stays isolated when both registry save and confirmation read fa
   const staged = path.join(runtime, "data", "trash", attemptedItem.trashPath);
   assert.equal(fs.existsSync(source), false);
   assert.deepEqual(fs.readFileSync(staged), bytes);
-  assert.equal(trashRepository.getTrashItem(attemptedItem.id), null);
+  assert.equal(trashRepository.getTrashItem(attemptedItem.id).status, "move_pending");
+});
+
+test("JSON trash registry publish failure keeps the previous registry intact", () => {
+  const registryPath = path.join(runtime, "data", "trash-items.json");
+  const originalBytes = Buffer.from("[]\n");
+  fs.mkdirSync(path.dirname(registryPath), { recursive: true });
+  fs.writeFileSync(registryPath, originalBytes);
+  const originalRename = fs.renameSync;
+  const renameError = Object.assign(new Error("injected atomic publish failure"), { code: "EIO" });
+  fs.renameSync = () => { throw renameError; };
+  try {
+    assert.throws(() => trashRepository.saveTrashItem({
+      id: "atomic-publish-failure", itemType: "file", originalFolderId: "root",
+      originalFileName: "private.txt", trashPath: "files/atomic/private.txt", status: "trashed",
+    }), (error) => error === renameError);
+  } finally {
+    fs.renameSync = originalRename;
+  }
+
+  assert.deepEqual(fs.readFileSync(registryPath), originalBytes);
+  assert.deepEqual(fs.readdirSync(path.dirname(registryPath)).filter((name) => name.startsWith("trash-items.json.") && name.endsWith(".tmp")), []);
 });

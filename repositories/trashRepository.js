@@ -1,7 +1,9 @@
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const { getDb, isDbEnabled, jsonStringify, safeJsonParse } = require("../db");
 const { resolveRuntimePath } = require("../src/runtime-paths");
+const { renameSyncWithWindowsEpermRetry } = require("../src/fs-atomic-rename");
 
 const TRASH_JSON_FILE = resolveRuntimePath("data", "trash-items.json");
 
@@ -45,18 +47,54 @@ function rowToItem(row) {
 }
 
 function loadJsonItems() {
-  if (!fs.existsSync(TRASH_JSON_FILE)) return [];
+  let contents;
   try {
-    const entries = JSON.parse(fs.readFileSync(TRASH_JSON_FILE, "utf-8"));
-    return Array.isArray(entries) ? entries.map(normalizeTrashItem) : [];
-  } catch {
-    return [];
+    contents = fs.readFileSync(TRASH_JSON_FILE, "utf-8");
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw new Error("Trash registry could not be read safely", { cause: error });
   }
+  let entries;
+  try { entries = JSON.parse(contents); }
+  catch (error) { throw new Error("Trash registry is malformed", { cause: error }); }
+  if (!Array.isArray(entries)) throw new Error("Trash registry has an invalid structure");
+  return entries.map(normalizeTrashItem);
 }
 
 function saveJsonItems(items) {
-  fs.mkdirSync(path.dirname(TRASH_JSON_FILE), { recursive: true });
-  fs.writeFileSync(TRASH_JSON_FILE, JSON.stringify(items.map(normalizeTrashItem), null, 2));
+  const directory = path.dirname(TRASH_JSON_FILE);
+  fs.mkdirSync(directory, { recursive: true });
+  const temporary = `${TRASH_JSON_FILE}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  let fd;
+  let ownsTemporary = false;
+  let published = false;
+  try {
+    fd = fs.openSync(temporary, "wx", 0o600);
+    ownsTemporary = true;
+    fs.writeFileSync(fd, `${JSON.stringify(items.map(normalizeTrashItem), null, 2)}\n`);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    renameSyncWithWindowsEpermRetry(temporary, TRASH_JSON_FILE);
+    ownsTemporary = false;
+    published = true;
+    if (process.platform !== "win32") {
+      const directoryFd = fs.openSync(directory, "r");
+      try { fs.fsyncSync(directoryFd); } finally { fs.closeSync(directoryFd); }
+    }
+  } catch (error) {
+    if (published && error && typeof error === "object") {
+      error.trashRegistryDirectorySyncFailed = true;
+    }
+    throw error;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    if (ownsTemporary) {
+      try { fs.rmSync(temporary, { force: true }); } catch {}
+    }
+  }
 }
 
 function listTrashItems(options = {}) {
@@ -146,6 +184,20 @@ function saveTrashItem(item) {
   return normalized;
 }
 
+function deleteTrashItemIfStatus(id, status) {
+  if (!id || !status) return false;
+  if (isDbEnabled() && hasTrashTable()) {
+    const result = getDb().prepare("DELETE FROM trash_items WHERE id = ? AND status = ?").run(id, status);
+    return result.changes === 1;
+  }
+  const items = loadJsonItems();
+  const index = items.findIndex((entry) => entry.id === id && entry.status === status);
+  if (index < 0) return false;
+  items.splice(index, 1);
+  saveJsonItems(items);
+  return true;
+}
+
 // Finish a remote deletion only while the persisted record still belongs to
 // the calling worker. A long-running provider call may outlive its lease and
 // another worker may reclaim it, or a replacement may cancel the operation.
@@ -201,14 +253,14 @@ function isFileTrashed(folderId, fileName) {
   if (isDbEnabled() && hasTrashTable()) {
     return Boolean(getDb().prepare(`
       SELECT 1 FROM trash_items
-      WHERE item_type = ? AND status IN (?, ?) AND original_folder_id = ? AND original_file_name = ?
+      WHERE item_type = ? AND status IN (?, ?, ?) AND original_folder_id = ? AND original_file_name = ?
       LIMIT 1
-    `).get("file", "trashed", "remote_delete_pending", folder, name));
+    `).get("file", "trashed", "remote_delete_pending", "move_pending", folder, name));
   }
 
   return loadJsonItems().some((item) => (
     item.itemType === "file" &&
-    ["trashed", "remote_delete_pending"].includes(item.status) &&
+    ["trashed", "remote_delete_pending", "move_pending"].includes(item.status) &&
     item.originalFolderId === folder &&
     item.originalFileName === name
   ));
@@ -235,6 +287,7 @@ function listPendingFileRemoteDeletions(folderId, fileName) {
 module.exports = {
   getTrashItem,
   isFileTrashed,
+  deleteTrashItemIfStatus,
   listPendingFileRemoteDeletions,
   listTrashItems,
   saveTrashItem,

@@ -107,6 +107,6 @@ test("#66 workflow has a distinct full-PR job wired to semantic range outputs, r
   assert.match(full, /node scripts\/issue-66-full-pr-dependency-range\.js/);
   assert.match(full, /base-ref:\s*\$\{\{\s*steps\.range\.outputs\.base-sha\s*\}\}/);
   assert.match(full, /head-ref:\s*\$\{\{\s*steps\.range\.outputs\.head-sha\s*\}\}/);
-  assert.match(full, /uses:\s*actions\/dependency-review-action@v5/);
+  assert.match(full, /uses:\s*actions\/dependency-review-action@[0-9a-f]{40}\s+#\s*v5/);
   assert.match(full, /fail-on-severity:\s*high/);
 });
