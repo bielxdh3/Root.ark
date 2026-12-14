@@ -864,6 +864,9 @@
       + '<label>Chave NOVA de metadados do epoch atual (raw 32 bytes; compromisso SHA-256 no grant)<input type="file" data-zk1-field="catalog-restore-current-metadata"></label>'
       + '<label>Busca por nome (índice local AES-GCM; vazio lista todos)<input type="search" data-zk1-field="catalog-delta-query" maxlength="120" autocomplete="off" spellcheck="false"></label>'
       + '<p class="muted">O catálogo assinado é revalidado a cada busca. O índice cifrado fica no armazenamento deste navegador, até uma mudança do catálogo ou limpeza dos dados do site. Nome e consulta não são enviados ao servidor.</p>'
+      + '<div class="zk1-workspace-actions"><button type="button" class="button button-quiet" data-zk1-action="catalog-delta-list">Buscar nomes protegidos neste dispositivo</button>'
+      + '<button type="button" class="button button-quiet" data-zk1-action="catalog-delta-list-cancel" disabled>Cancelar busca de nomes</button></div>'
+      + '<output data-zk1-field="catalog-search-progress" role="status" aria-live="polite" aria-atomic="true"></output>'
       + '<label>Revisão protegida selecionada para GET cifrado<input type="number" min="1" step="1" data-zk1-field="catalog-delta-read-revision" readonly></label>'
       + '<p class="muted">Selecione um resultado e confirme o GET assinado. Para abrir texto localmente, importe os metadados exatos da versão e a CEK guardados pelo proprietário fora do servidor. O SHA-256 da CEK deve estar fixado em fonte independente; um hash fornecido pelo próprio servidor não prova custódia.</p>'
       + '<label>Metadados canônicos da versão escolhida (.json, arquivo externo ao servidor)<input type="file" data-zk1-field="catalog-preview-metadata" accept=".json,application/json"></label>'
@@ -889,7 +892,6 @@
       + '</fieldset>'
       + '<div class="zk1-workspace-actions"><button type="button" class="button button-quiet" data-zk1-action="catalog-delta-anchor">Ancorar CAS assinado atual</button>'
       + '<button type="button" class="button button-quiet" data-zk1-action="catalog-delta-pull">Conferir e exportar delta cifrado</button>'
-      + '<button type="button" class="button button-quiet" data-zk1-action="catalog-delta-list">Buscar / listar nomes localmente (AES-GCM)</button>'
       + '<button type="button" class="button button-quiet" data-zk1-action="catalog-delta-get">GET assinado do ciphertext selecionado</button>'
       + '<button type="button" class="button button-quiet" data-zk1-action="catalog-delta-preview">GET assinado e prévia de texto com CEK offline</button>'
       + '<button type="button" class="button button-quiet" data-zk1-action="catalog-delta-trash-inspect">Conferir tombstone assinado</button>'
@@ -1036,12 +1038,14 @@
     return dialog;
   }
   async function perform(action) {
-    if (action === "catalog-delta-text-cancel") {
+    if (action === "catalog-delta-text-cancel" || action === "catalog-delta-list-cancel") {
       resetRevisionBatchConsent();
       if (activeTextBatch) {
         activeTextBatch.cancelled = true;
         clearLocalPreview();
-        field("catalog-batch-progress").textContent = "Cancelando; nenhuma correspondência será exibida.";
+        const progressField = action === "catalog-delta-list-cancel"
+          ? "catalog-search-progress" : "catalog-batch-progress";
+        field(progressField).textContent = "Cancelando; nenhuma correspondência será exibida.";
         status("Cancelamento solicitado; a leitura em andamento será descartada.");
       }
       return;
@@ -1050,6 +1054,7 @@
     if (action === "catalog-delta-list") {
       // Invalidate the previously displayed local result before any script,
       // capability, key-import, or listing await can yield to the event loop.
+      field("catalog-search-progress").textContent = "";
       const previousSummary = field("catalog-delta-summary");
       if (previousSummary) previousSummary.textContent = "";
       const previousPrivateList = field("catalog-delta-private-list");
@@ -1103,12 +1108,14 @@
     resetRevisionBatchConsent();
     clearLocalPreview();
     const operationPreviewGeneration = previewGeneration;
-    const textBatch = action === "catalog-delta-text-search"
+    const textBatch = ["catalog-delta-text-search", "catalog-delta-list"].includes(action)
       ? { cancelled: false } : null;
     activeTextBatch = textBatch;
     busy = true;
+    const cancelAction = action === "catalog-delta-list"
+      ? "catalog-delta-list-cancel" : "catalog-delta-text-cancel";
     dialog.querySelectorAll("button").forEach((button) => {
-      button.disabled = !textBatch || button.dataset.zk1Action !== "catalog-delta-text-cancel";
+      button.disabled = !textBatch || button.dataset.zk1Action !== cancelAction;
     });
     status("Validando pins externos, assinatura do proprietário e dispositivo…");
     let privateDer;
@@ -1464,6 +1471,12 @@
                 metadataRaw: raw, term, indexedDBImpl:
                   typeof indexedDB === "object" ? indexedDB : null,
                 assertLive: assertSearchLive,
+                onProgress: ({ completed, total, batch }) => {
+                  assertSearchLive();
+                  const progress = field("catalog-search-progress");
+                  if (progress) progress.textContent = "Lote " + batch + " · "
+                    + completed + " de " + total + " revisões verificadas.";
+                },
               });
               assertSearchLive();
             } catch (error) {
@@ -3057,11 +3070,12 @@
       }
     } catch (_) {
       if (textBatch?.cancelled) {
-        field("catalog-batch-progress").textContent = "Busca cancelada; resultados descartados.";
+        field(action === "catalog-delta-list" ? "catalog-search-progress"
+          : "catalog-batch-progress").textContent = "Busca cancelada; resultados descartados.";
         status("Busca cancelada; nenhuma correspondência parcial foi exibida.");
       } else {
-        if (textBatch) field("catalog-batch-progress").textContent =
-          "Verificação incompleta; resultados descartados.";
+        if (textBatch) field(action === "catalog-delta-list" ? "catalog-search-progress"
+          : "catalog-batch-progress").textContent = "Verificação incompleta; resultados descartados.";
         status("Operação recusada: autoridade, permissão, sessão ou ciphertext não verificado.");
       }
     } finally {
@@ -3101,7 +3115,8 @@
       busy = false;
       if (activeTextBatch === textBatch) activeTextBatch = null;
       dialog.querySelectorAll("button").forEach((button) => {
-        button.disabled = button.dataset.zk1Action === "catalog-delta-text-cancel";
+        button.disabled = ["catalog-delta-text-cancel", "catalog-delta-list-cancel"]
+          .includes(button.dataset.zk1Action);
       });
     }
   }

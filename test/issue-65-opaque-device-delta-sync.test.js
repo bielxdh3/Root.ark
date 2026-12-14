@@ -37,6 +37,18 @@ test("fresh protected catalog listing clears stale UI before asynchronous trust 
   }
 });
 
+test("protected filename search exposes live progress and a native cancel button", () => {
+  const source = fs.readFileSync(path.join(__dirname,
+    "../public/client/rootark-zk1-authenticated-workspace.js"), "utf8");
+  assert.match(source, /data-zk1-action="catalog-delta-list-cancel" disabled>Cancelar busca de nomes/);
+  assert.match(source, /data-zk1-field="catalog-search-progress" role="status" aria-live="polite"/);
+  assert.match(source, /onProgress: \(\{ completed, total, batch \}\)/);
+  const cancel = source.indexOf('if (action === "catalog-delta-text-cancel" || action === "catalog-delta-list-cancel")');
+  const busyGuard = source.indexOf("if (busy) return;", cancel);
+  assert.ok(cancel >= 0 && busyGuard > cancel,
+    "the filename cancel action must remain reachable while the shared operation gate is busy");
+});
+
 test("independently authorized opaque delta client boots without generic sync-v2", () => {
   const source = fs.readFileSync(path.join(__dirname,
     "../public/client/rootark-zk1-opaque-device-delta-sync.js"), "utf8");
@@ -53,56 +65,85 @@ test("independently authorized opaque delta client boots without generic sync-v2
 test("local filename filter caps display, counts all matches, and rejects a corrupt row after the cap", async () => {
   // Controlled signed-reader contract for the display cap. Real signatures and
   // AES-GCM decryption are exercised by browser-opaque-catalog-commit.test.js.
-  const rows = Array.from({ length: 105 }, (_, index) => ({
-    object_id: `opaque-${String(index).padStart(3, "0")}`,
+  const rows = Array.from({ length: 129 }, (_, index) => ({
+    object_id: Buffer.alloc(16, index).toString("base64url"),
     revision: 1, epoch: 1, ciphertext_digest: new Uint8Array(32).fill(8),
     metadata_ciphertext: new Uint8Array(284).fill(9),
   }));
-  const snapshot = { head: { sequence: 1, digest: new Uint8Array(32).fill(7) }, rows };
+  let snapshot;
   let decrypted = 0;
   let rejectLast = false;
+  let cancelled = false;
   const catalog = {
     createClient: () => ({ readAll: async () => snapshot }),
     openMetadata: async ({ objectId }) => {
       decrypted++;
-      if (rejectLast && objectId === rows[104].object_id) throw Error("BAD_METADATA");
+      if (rejectLast && objectId === rows[128].object_id) throw Error("BAD_METADATA");
       if (objectId === rows[0].object_id) return "report-relato\u0301rio [2026].txt";
       return `report-${objectId}.txt`;
     },
   };
   const context = { crypto: crypto.webcrypto, TextEncoder, TextDecoder, btoa, atob,
+    isCancelled: () => cancelled,
+    snapshotJson: JSON.stringify({ head: { sequence: 1, digest: Array(32).fill(7) },
+      rows: rows.map((row) => ({ ...row,
+        ciphertext_digest: [...row.ciphertext_digest],
+        metadata_ciphertext: [...row.metadata_ciphertext] })) }),
     RootarkZk1BrowserOpaqueCatalogCommit: catalog,
     RootarkZk1ProtectedHttpClient: { signProtectedContentOperation() {} },
     RootarkZk1CiphertextRoot: { computeCiphertextRoot() {} },
     RootarkZk1FileContent: {} };
   context.globalThis = context;
   vm.createContext(context);
+  snapshot = vm.runInContext(`(() => {
+    const value = JSON.parse(snapshotJson);
+    return { head: { sequence: value.head.sequence,
+      digest: new Uint8Array(value.head.digest) },
+      rows: value.rows.map((row) => ({ ...row,
+        ciphertext_digest: new Uint8Array(row.ciphertext_digest),
+        metadata_ciphertext: new Uint8Array(row.metadata_ciphertext) })) };
+  })()`, context);
   vm.runInContext(fs.readFileSync(sourceFile, "utf8"), context);
   const client = vm.runInContext(`RootarkZk1OpaqueDeviceDeltaSync.createClient({
-    authority: { signedDeviceGrant: {}, pinnedOwnerHead: { digest: new Uint8Array(32) },
+    authority: { signedDeviceGrant: { device_id: "fixture-device" }, pinnedOwnerHead: { digest: new Uint8Array(32) },
       signerGrants: [], csrfToken: () => "fixture-csrf", isSessionCurrent: () => true },
-    assertLive() {},
+    assertLive() { if (isCancelled()) throw Error("CANCELLED"); },
   })`, context);
   const baseline = await client.readCurrent();
   const key = await crypto.webcrypto.subtle.importKey("raw", crypto.randomBytes(32),
     "AES-GCM", false, ["decrypt"]);
   const result = await client.readPrivateListing(baseline, key, "REPORT-");
-  assert.equal(result.totalMatches, 105);
+  assert.equal(result.totalMatches, 129);
   assert.equal(result.entries.length, 100);
-  assert.equal(decrypted, 105, "the cap must never skip verification of the remaining rows");
-  const unfiltered = await client.readPrivateListing(baseline, key, "");
-  assert.equal(unfiltered.totalMatches, 105,
+  assert.equal(decrypted, 129, "the display cap must never skip verification of the remaining rows");
+  const progress = [];
+  const unfiltered = await client.readPrivateListing(baseline, key, "", (value) => {
+    progress.push([value.completed, value.total, value.batch]);
+  });
+  assert.equal(unfiltered.totalMatches, 129,
     "unfiltered workspace listing must count all current signed object heads");
-  assert.equal(unfiltered.entries.length, 105,
+  assert.equal(unfiltered.entries.length, 129,
     "100-hit limit applies to search results, never to unfiltered workspace listing");
-  assert.equal(unfiltered.entries[104].objectId, rows[104].object_id,
-    "the 105th current object must remain visible for browsing");
-  assert.equal(decrypted, 210,
+  assert.equal(unfiltered.entries[128].objectId, rows[128].object_id,
+    "the 129th current object must remain visible for browsing");
+  assert.deepEqual(progress, Array.from({ length: 17 }, (_, index) => {
+    const completed = (index + 1) * 8;
+    return [completed <= 128 ? completed : 129, 129, completed <= 128 ? 1 : 2];
+  }).filter((entry, index, all) => index === 0 || entry[0] !== all[index - 1][0]),
+  "batch limits of 128 and progress windows of eight revisions are enforced");
+  assert.equal(decrypted, 258,
     "all signed rows are decrypted before display for both query modes");
   const normalized = await client.readPrivateListing(baseline, key, "RELATÓRIO [2026]");
   assert.equal(normalized.totalMatches, 1,
     "casefold and NFC normalization must preserve literal special characters");
   assert.equal(normalized.entries[0].objectId, rows[0].object_id);
+  const beforeCancel = decrypted;
+  await assert.rejects(client.readPrivateListing(baseline, key, "", (value) => {
+    if (value.completed === 8) cancelled = true;
+  }), /ZK_OPAQUE_DELTA_SYNC_DENIED/);
+  assert.equal(decrypted - beforeCancel, 8,
+    "cancel after a progress window prevents any later source revision from opening");
+  cancelled = false;
   rejectLast = true;
   await assert.rejects(client.readPrivateListing(baseline, key, "REPORT-"),
     /ZK_OPAQUE_DELTA_SYNC_DENIED/, "a corrupt row past the cap must fail the whole listing");
@@ -127,7 +168,8 @@ test("cached local search requires fresh signed catalog and never decrypts on a 
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(sourceFile, "utf8"), context);
   const client = vm.runInContext(`RootarkZk1OpaqueDeviceDeltaSync.createClient({
-    authority: { signedDeviceGrant: { account_id: "a", compartment_id: "c", keyring_id: "k" },
+    authority: { signedDeviceGrant: { account_id: "a", compartment_id: "c", keyring_id: "k",
+      device_id: "fixture-device" },
       pinnedOwnerHead: { digest: new Uint8Array(32) },
       signerGrants: [], csrfToken: () => "csrf", isSessionCurrent: () => true },
     assertLive() {},
@@ -231,7 +273,7 @@ test("P2 review: signed historical names cannot resurrect a trashed object's sea
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), context);
   const client = vm.runInContext(`RootarkZk1OpaqueDeviceDeltaSync.createClient({
-    authority: { signedDeviceGrant: {}, pinnedOwnerHead: { digest: new Uint8Array(32) },
+    authority: { signedDeviceGrant: { device_id: "fixture-device" }, pinnedOwnerHead: { digest: new Uint8Array(32) },
       signerGrants: [], csrfToken: () => 'fixture-csrf', isSessionCurrent: () => true },
     assertLive() {},
   })`, context);
@@ -294,7 +336,7 @@ test("P2: independent CAS changing during real filename AEAD denies all local se
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(sourceFile, "utf8"), context);
   const client = vm.runInContext(`RootarkZk1OpaqueDeviceDeltaSync.createClient({
-    authority: { signedDeviceGrant: ${JSON.stringify(scope)},
+    authority: { signedDeviceGrant: ${JSON.stringify({ ...scope, device_id: "fixture-device" })},
       pinnedOwnerHead: { digest: new Uint8Array(32) },
       signerGrants: [], csrfToken: () => "fixture-csrf", isSessionCurrent: () => true },
     assertLive() {},
@@ -379,7 +421,7 @@ test("P2 RED: caller cannot replace the original session guard during genuine pr
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(sourceFile, "utf8"), context);
   fixtureInput = vm.runInContext(`({
-    authority: { signedDeviceGrant: ${JSON.stringify(scope)},
+    authority: { signedDeviceGrant: ${JSON.stringify({ ...scope, device_id: "fixture-device" })},
       pinnedOwnerHead: { digest: new Uint8Array(32) },
       signerGrants: [], csrfToken: () => "fixture-csrf",
       isSessionCurrent: () => true },

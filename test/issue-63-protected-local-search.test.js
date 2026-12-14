@@ -23,7 +23,14 @@ function indexedDBMemory() {
         close() {},
         transaction(name, mode) {
           assert.equal(name, "catalogs");
+          let pending = 0;
+          let aborted = false;
           const tx = {
+            abort() {
+              if (aborted) return;
+              aborted = true;
+              queueMicrotask(() => tx.onabort?.());
+            },
             objectStore() {
               return {
                 get(key) { return request(() => rows.get(key)); },
@@ -45,10 +52,21 @@ function indexedDBMemory() {
           };
           function request(fn) {
             const call = {};
+            pending++;
             queueMicrotask(() => {
-              call.result = fn();
-              call.onsuccess?.();
-              queueMicrotask(() => tx.oncomplete?.());
+              if (aborted) return;
+              try {
+                call.result = fn();
+                call.onsuccess?.();
+              } catch (error) {
+                call.error = error;
+                call.onerror?.();
+                tx.onerror?.();
+              }
+              pending--;
+              if (pending === 0) queueMicrotask(() => {
+                if (!aborted && pending === 0) tx.oncomplete?.();
+              });
             });
             return call;
           }
@@ -73,6 +91,7 @@ function fixture(database, names = ["Relato\u0301rio [2026].txt", "secret-privat
   const ownerDigest = crypto.randomBytes(32).toString("base64url");
   const grant = { ...scope, device_id: "device-current", revoked_at_epoch: null,
     manifest_revision: 7, manifest_digest: ownerDigest, current_epoch: 2 };
+  const grantDigest = crypto.createHash("sha256").update(JSON.stringify(grant)).digest("base64url");
   const entries = names.map((name, i) => ({
     objectId: crypto.randomBytes(16).toString("base64url"),
     revision: 1, epoch: 2,
@@ -86,13 +105,16 @@ function fixture(database, names = ["Relato\u0301rio [2026].txt", "secret-privat
     async verifyPrivateListingHead() {
       remoteReads++;
       if (denied) throw Error("CAS_CHANGED_OR_REVOKED");
-      return { head: baseline.head, scope };
+      return { head: baseline.head, scope, deviceId: grant.device_id, grantDigest };
     },
-    async readPrivateListing(_previous, _key, term) {
+    async readPrivateListing(_previous, _key, term, onProgress) {
       remoteReads++;
       assert.equal(term, "", "the server-backed read never receives a query");
       opened++;
-      return { head: baseline.head, scope, entries, totalMatches: entries.length,
+      if (onProgress) onProgress({ completed: entries.length,
+        total: entries.length, batch: 1 });
+      return { head: baseline.head, scope, deviceId: grant.device_id, grantDigest,
+        entries, totalMatches: entries.length,
         plaintextSentToServer: false, independentlySignedCatalog: true,
         authorizesMutation: false };
     },
@@ -139,13 +161,74 @@ test("local protected index persists encrypted names; reload uses verified CAS a
   const second = await search.search(f.input(key, "secret-"));
   assert.equal(second.entries[0].name, "secret-private-name.txt");
   assert.equal(f.opened, 1, "same authenticated head must reuse encrypted cache");
-  assert.equal(f.remoteReads, 4,
+  const whitespace = await search.search(f.input(key, " RELATÓRIO [2026]"));
+  assert.equal(whitespace.totalMatches, 0, "query whitespace remains literal");
+  assert.equal(f.remoteReads, 6,
     "each invocation verifies signed catalog and rechecks the CAS before release");
   const all = await search.search(f.input(key, ""));
-  assert.equal(all.entries.length, 3);
-  assert.equal(all.entries.at(-1).logicalTrashCandidate, true);
+  assert.equal(all.entries.length, 2);
+  assert.ok(all.entries.every((entry) => !entry.logicalTrashCandidate),
+    "trash tombstones must never enter the protected filename index");
   f.revoke();
   await assert.rejects(search.search(f.input(key, "secret")), /ZK_LOCAL_SEARCH_DENIED/);
+});
+
+test("a cancelled rebuild keeps the prior complete generation and publishes no partial names", async () => {
+  const database = indexedDBMemory();
+  const f = fixture(database);
+  const key = crypto.randomBytes(32);
+  const first = await search.search(f.input(key, "secret"));
+  const prior = structuredClone([...database.rows.entries()]);
+  f.baseline.head = { sequence: f.baseline.head.sequence + 1,
+    digest: crypto.randomBytes(32).toString("base64url") };
+  const cancelled = f.input(key, "secret");
+  cancelled.onProgress = () => { throw Error("CANCELLED"); };
+  await assert.rejects(search.search(cancelled), /ZK_LOCAL_SEARCH_DENIED/);
+  assert.deepEqual([...database.rows.entries()], prior,
+    "an interrupted build must not replace or partially mutate the prior encrypted snapshot");
+  await assert.rejects(first.readPage(0), /ZK_LOCAL_SEARCH_DENIED/,
+    "a result page tied to an older signed catalog head must fail closed");
+});
+
+test("protected filename snapshots are device-bound and clear invalidates open result pages", async () => {
+  const database = indexedDBMemory();
+  const f = fixture(database);
+  const key = crypto.randomBytes(32);
+  const first = await search.search(f.input(key, "secret"));
+  const otherDevice = f.input(key, "secret");
+  otherDevice.grant = { ...otherDevice.grant, device_id: "authorized-device-two" };
+  const otherGrantDigest = crypto.createHash("sha256")
+    .update(JSON.stringify(otherDevice.grant)).digest("base64url");
+  const originalClient = otherDevice.client;
+  otherDevice.client = {
+    async verifyPrivateListingHead(...args) {
+      return { ...await originalClient.verifyPrivateListingHead(...args),
+        deviceId: otherDevice.grant.device_id, grantDigest: otherGrantDigest };
+    },
+    async readPrivateListing(...args) {
+      return { ...await originalClient.readPrivateListing(...args),
+        deviceId: otherDevice.grant.device_id, grantDigest: otherGrantDigest };
+    },
+  };
+  const second = await search.search(otherDevice);
+  assert.equal(second.entries[0].name, "secret-private-name.txt");
+  assert.equal(f.opened, 2, "another authorized device must build its own index generation");
+  assert.equal(database.rows.size, 2, "device-local indexes use distinct storage keys");
+
+  await search.clear(otherDevice);
+  await assert.rejects(second.readPage(0), /ZK_LOCAL_SEARCH_DENIED/,
+    "clearing the active device index invalidates previously rendered pages");
+  assert.equal(first.entries[0].name, "secret-private-name.txt",
+    "clearing one device must not delete another device's encrypted index");
+});
+
+test("a caller cannot bind verified names to a different device grant", async () => {
+  const database = indexedDBMemory();
+  const f = fixture(database);
+  const wrongDevice = f.input(crypto.randomBytes(32), "secret");
+  wrongDevice.grant = { ...wrongDevice.grant, device_id: "forged-device" };
+  await assert.rejects(search.search(wrongDevice), /ZK_LOCAL_SEARCH_DENIED/);
+  assert.equal(database.rows.size, 0, "mismatched trusted device identity must publish no index");
 });
 
 test("P2: cached AES-GCM results remain hidden if signed CAS advances during decryption", async () => {
@@ -186,6 +269,11 @@ test("full 4096-row signed catalog is indexed, returns a bounded 100-hit UI page
   assert.equal(first.totalMatches, 4096);
   assert.equal(first.entries.length, 100);
   assert.equal(f.opened, 1);
+  const stored = [...database.rows.values()][0];
+  assert.ok(Buffer.from(stored.ciphertext, "base64url").length <= 4 * 1024 * 1024 + 16,
+    "the largest accepted signed catalog stays within the serialized index cap");
+  assert.doesNotMatch(JSON.stringify(stored), /report-a+/i,
+    "no protected filename appears in the persisted record context");
   const again = await search.search(f.input(key, "report-"));
   assert.equal(again.totalMatches, 4096);
   assert.equal(f.opened, 1, "persistent cache covers maximum signed catalog size");
@@ -206,7 +294,8 @@ test("signed 4096-revision history pages locally without retaining the metadata 
 
   const readsBeforePage = f.remoteReads;
   const second = await first.readPage(100);
-  assert.equal(f.remoteReads, readsBeforePage + 1, "each page rechecks signed CAS");
+  assert.equal(f.remoteReads, readsBeforePage + 2,
+    "each page checks signed CAS before and after verifying the persisted generation");
   assert.equal(second.entries.length, 100);
   assert.equal(second.entries[0].name, "history-0100");
   assert.equal(second.offset, 100);
@@ -311,15 +400,58 @@ test("explicit local invalidation deletes only the scoped encrypted index", asyn
   const f = fixture(database);
   const key = crypto.randomBytes(32);
   const input = f.input(key, "private");
+  const cacheKey = JSON.stringify([input.grant.account_id, input.grant.compartment_id,
+    input.grant.keyring_id, input.grant.device_id]);
   await search.search(input);
   assert.equal(database.rows.size, 1);
   await search.clear({ grant: input.grant, indexedDBImpl: database, assertLive() {} });
-  assert.equal(database.rows.size, 0);
+  assert.equal(database.rows.get(cacheKey).format,
+    "rootark-zk1-protected-local-search/clear/v1");
+  assert.equal(database.rows.get(cacheKey).ciphertext, undefined,
+    "clear replaces private ciphertext with an opaque generation tombstone");
   await search.search(input);
   assert.equal(f.opened, 2, "mutation must not retain the old index");
+  assert.equal(database.rows.get(cacheKey).format, "rootark-zk1-protected-local-search/v2");
   const offline = await search.search({ ...input, indexedDBImpl: null });
   assert.equal(offline.persistedIndex, false);
   assert.equal(offline.totalMatches, 1);
+});
+
+test("clear from another browser realm prevents a pending index from publishing", async () => {
+  const database = indexedDBMemory();
+  const f = fixture(database);
+  const key = crypto.randomBytes(32);
+  const input = f.input(key, "secret");
+  const cacheKey = JSON.stringify([input.grant.account_id, input.grant.compartment_id,
+    input.grant.keyring_id, input.grant.device_id]);
+  let continueRead;
+  let markReadStarted;
+  const readStarted = new Promise((resolve) => { markReadStarted = resolve; });
+  const readGate = new Promise((resolve) => { continueRead = resolve; });
+  const originalRead = input.client.readPrivateListing.bind(input.client);
+  input.client.readPrivateListing = async (...args) => {
+    const opened = await originalRead(...args);
+    markReadStarted();
+    await readGate;
+    return opened;
+  };
+  const pending = search.search(input);
+  await readStarted;
+
+  const filename = require.resolve("../public/client/rootark-zk1-protected-local-search");
+  const cached = require.cache[filename];
+  delete require.cache[filename];
+  const otherRealm = require(filename);
+  delete require.cache[filename];
+  require.cache[filename] = cached;
+  await otherRealm.clear({ grant: input.grant, indexedDBImpl: database, assertLive() {} });
+  continueRead();
+
+  await assert.rejects(pending, /ZK_LOCAL_SEARCH_DENIED/);
+  assert.equal(database.rows.get(cacheKey).format,
+    "rootark-zk1-protected-local-search/clear/v1");
+  assert.equal(database.rows.get(cacheKey).ciphertext, undefined,
+    "the interrupted realm cannot republish names after another realm clears them");
 });
 
 test("a denied IndexedDB write returns authenticated ephemeral matches without weakening revocation", async () => {
@@ -477,6 +609,15 @@ test("search cap, scope fence and malformed full listing fail closed", async () 
   assert.equal(f.opened, 2);
 });
 
+test("filename query limit counts UTF-16 code units", async () => {
+  const f = fixture(null);
+  const key = crypto.randomBytes(32);
+  await search.search(f.input(key, "😀".repeat(60)));
+  await assert.rejects(search.search(f.input(key, "😀".repeat(61))),
+    /ZK_LOCAL_SEARCH_DENIED/);
+  assert.equal(f.opened, 1, "the 122-unit query must fail before reading the signed source");
+});
+
 test("multi-revision signed catalog indexes only latest revision per object and never resurrects trashed names", async () => {
   const database = indexedDBMemory();
   const scope = {
@@ -487,6 +628,7 @@ test("multi-revision signed catalog indexes only latest revision per object and 
   const ownerDigest = crypto.randomBytes(32).toString("base64url");
   const grant = { ...scope, device_id: "device-current", revoked_at_epoch: null,
     manifest_revision: 7, manifest_digest: ownerDigest, current_epoch: 2 };
+  const grantDigest = crypto.createHash("sha256").update(JSON.stringify(grant)).digest("base64url");
   const trashedId = crypto.randomBytes(16).toString("base64url");
   const renamedId = crypto.randomBytes(16).toString("base64url");
   const rawEntries = [
@@ -511,11 +653,14 @@ test("multi-revision signed catalog indexes only latest revision per object and 
   };
   let opened = 0;
   const client = {
-    async verifyPrivateListingHead() { return { head: baseline.head, scope }; },
+    async verifyPrivateListingHead() {
+      return { head: baseline.head, scope, deviceId: grant.device_id, grantDigest };
+    },
     async readPrivateListing(_prev, _key, term) {
       assert.equal(term, "");
       opened++;
-      return { head: baseline.head, scope, entries: latest, totalMatches: latest.length,
+      return { head: baseline.head, scope, deviceId: grant.device_id, grantDigest,
+        entries: latest, totalMatches: latest.length,
         plaintextSentToServer: false, independentlySignedCatalog: true, authorizesMutation: false };
     },
   };
@@ -536,16 +681,19 @@ test("multi-revision signed catalog indexes only latest revision per object and 
   assert.equal(cachedOldName.reusedIndex, true);
   assert.equal(cachedOldName.totalMatches, 0);
   const unfiltered = await search.search({ ...baseInput, term: "" });
-  assert.equal(unfiltered.totalMatches, 2);
-  assert.equal(unfiltered.entries.length, 2);
+  assert.equal(unfiltered.totalMatches, 1);
+  assert.equal(unfiltered.entries.length, 1,
+    "an empty search still omits the current logical-trash tombstone");
   assert.equal(opened, 1);
 
   // Adversarial: forged opening returning superseded revision 1 instead of revision 2 must deny.
   database.rows.clear();
   const forgedClient = {
-    async verifyPrivateListingHead() { return { head: baseline.head, scope }; },
+    async verifyPrivateListingHead() {
+      return { head: baseline.head, scope, deviceId: grant.device_id, grantDigest };
+    },
     async readPrivateListing() {
-      return { head: baseline.head, scope,
+      return { head: baseline.head, scope, deviceId: grant.device_id, grantDigest,
         entries: [rawEntries[0], rawEntries[3]], totalMatches: 2,
         plaintextSentToServer: false, independentlySignedCatalog: true, authorizesMutation: false };
     },

@@ -306,15 +306,28 @@
             scope: Object.freeze(scopeFor(trust.signedDeviceGrant)) };
         } catch (_) { deny(); }
       }
+      async function currentGrantIdentity() {
+        const grant = trust.signedDeviceGrant;
+        if (!grant || typeof grant.device_id !== "string" || !grant.device_id) deny();
+        return Object.freeze({ deviceId: grant.device_id,
+          grantDigest: b64(new Uint8Array(await crypto.subtle.digest("SHA-256",
+            te.encode(JSON.stringify(grant))))) });
+      }
       async function verifyPrivateListingHead(previous) {
         const { head, scope } = await freshPrivateListing(previous);
+        const identity = await currentGrantIdentity();
         assertLive();
-        return Object.freeze({ head, scope });
+        return Object.freeze({ head, scope, ...identity });
       }
-      async function readPrivateListing(previous, metadataKey, term = "") {
+      async function readPrivateListing(previous, metadataKey, term = "", onProgress) {
         try {
           if (typeof term !== "string" || term.length > 120) deny();
-          const query = term.trim().normalize("NFC").toLowerCase();
+          if (onProgress !== undefined && typeof onProgress !== "function") deny();
+          const reportProgress = onProgress;
+          assertLive();
+          const identity = await currentGrantIdentity();
+          assertLive();
+          const query = term.normalize("NFC").toLowerCase();
           if (typeof catalog.openMetadata !== "function"
             || metadataKey?.type !== "secret"
             || metadataKey?.algorithm?.name !== "AES-GCM"
@@ -326,24 +339,35 @@
           // signed row first, but search/display only the highest revision
           // per object: an old name must not resurrect a trashed/renamed file.
           const latestByObject = new Map();
-          for (const row of current.rows) {
-            assertLive();
-            const name = await catalog.openMetadata({
-              scope: trust.signedDeviceGrant, objectId: row.object_id,
-              revision: row.revision, epoch: row.epoch, metadataKey,
-              ciphertext: bytes(row.metadata_ciphertext, 284),
-            });
-            assertLive();
-            // Preserve the max signed revision regardless of global row order.
-            // Never skip historical decryption/verification for convenience.
-            const previous = latestByObject.get(row.object_id);
-            if (!previous || row.revision > previous.revision) {
-              latestByObject.delete(row.object_id);
-              latestByObject.set(row.object_id, Object.freeze({
-                objectId: row.object_id, revision: row.revision, epoch: row.epoch,
-                name: name === TRASH_NAME ? null : name,
-                logicalTrashCandidate: name === TRASH_NAME,
-              }));
+          const totalRevisions = current.rows.length;
+          for (let batchStart = 0; batchStart < totalRevisions; batchStart += 128) {
+            const batchEnd = Math.min(batchStart + 128, totalRevisions);
+            for (let windowStart = batchStart; windowStart < batchEnd; windowStart += 8) {
+              const windowEnd = Math.min(windowStart + 8, batchEnd);
+              for (let index = windowStart; index < windowEnd; index++) {
+                assertLive();
+                const row = current.rows[index];
+                const name = await catalog.openMetadata({
+                  scope: trust.signedDeviceGrant, objectId: row.object_id,
+                  revision: row.revision, epoch: row.epoch, metadataKey,
+                  ciphertext: bytes(row.metadata_ciphertext, 284),
+                });
+                assertLive();
+                // Preserve the max signed revision regardless of global row order.
+                // Never skip historical decryption/verification for convenience.
+                const previous = latestByObject.get(row.object_id);
+                if (!previous || row.revision > previous.revision) {
+                  latestByObject.delete(row.object_id);
+                  latestByObject.set(row.object_id, Object.freeze({
+                    objectId: row.object_id, revision: row.revision, epoch: row.epoch,
+                    name: name === TRASH_NAME ? null : name,
+                    logicalTrashCandidate: name === TRASH_NAME,
+                  }));
+                }
+              }
+              assertLive();
+              if (reportProgress) reportProgress({ completed: windowEnd, total: totalRevisions,
+                batch: Math.floor(batchStart / 128) + 1 });
             }
           }
           assertLive();
@@ -376,7 +400,7 @@
             if (Object.keys(signed).some((key) => signed[key] !== baseline[key])) deny();
           }
           // One bad entry/key invalidates the ENTIRE list; no partial results.
-          return Object.freeze({ head, scope,
+          return Object.freeze({ head, scope, ...identity,
             entries: Object.freeze(entries), totalMatches,
             plaintextSentToServer: false, independentlySignedCatalog: true,
             authorizesMutation: false });
