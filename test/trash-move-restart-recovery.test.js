@@ -2,14 +2,13 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { createPrivateAuthorityFixture } =
-  require("./support/issue-65-private-authority-fixture");
 
 const previousCwd = process.cwd();
 const previousDbEnabled = process.env.DB_ENABLED;
-const runtime = createPrivateAuthorityFixture("rootark-trash-restart-");
+const runtime = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "rootark-trash-restart-"));
 process.chdir(runtime);
 process.env.DB_ENABLED = "false";
 const trashRepository = require("../repositories/trashRepository");
@@ -200,6 +199,76 @@ test("SQLite treats a pending file move as still occupying its original name", (
     assert.equal(trashRepository.isFileTrashed("sqlite-folder", "private.txt"), false);
   } finally {
     require("../db").closeDb();
+    if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousDatabaseUrl;
+    if (previousDbEnabled === undefined) delete process.env.DB_ENABLED;
+    else process.env.DB_ENABLED = previousDbEnabled;
+  }
+});
+
+test("native SQLite restart reconciliation restores both folder trees once", () => {
+  const database = require("../db");
+  const migrations = require("../db/migrations");
+  const previousDatabaseUrl = process.env.DATABASE_URL;
+  const databasePath = path.join(runtime, "data", "trash-folder-recovery.sqlite");
+  const folderId = "sqlite-folder-restart";
+  const folder = { id: folderId, name: "SQLite restart folder", createdBy: "owner", isRoot: false };
+  const uploadDir = path.join(runtime, "uploads", folderId);
+  const tempDir = path.join(runtime, "temp", folderId);
+  const uploadBytes = Buffer.from("synthetic SQLite upload bytes");
+  const tempBytes = Buffer.from("synthetic SQLite temporary bytes");
+  fs.mkdirSync(uploadDir, { recursive: true });
+  fs.mkdirSync(tempDir, { recursive: true });
+  fs.writeFileSync(path.join(uploadDir, "private.txt"), uploadBytes);
+  fs.writeFileSync(path.join(tempDir, "pending.tmp"), tempBytes);
+  const loaders = createLoaders({ folders: [{ id: "root", isRoot: true }, folder] });
+  loaders.saveFolders = () => { throw new Error("synthetic SQLite interruption after folder staging"); };
+
+  process.env.DB_ENABLED = "true";
+  process.env.DATABASE_URL = databasePath;
+  try {
+    migrations.runMigrations({ backup: false });
+    assert.equal(database.getOpenDatabasePath(), path.resolve(databasePath));
+    assert.equal(trashRepository.usesSqliteTrashStore(), true);
+
+    assert.throws(() => trashService.moveFolderToTrash({
+      folder: { ...folder, uploadDir, tempDir },
+      deletedBy: "owner",
+      deleterSessionVersion: 1,
+      loaders,
+    }), /synthetic SQLite interruption after folder staging/);
+
+    const pending = trashRepository.listTrashItems({ status: "move_pending" });
+    assert.equal(pending.length, 1);
+    const itemId = pending[0].id;
+    const stagedRoot = path.join(runtime, "data", "trash", "folders", itemId);
+    assert.equal(fs.existsSync(uploadDir), false);
+    assert.equal(fs.existsSync(tempDir), false);
+    assert.deepEqual(fs.readFileSync(path.join(stagedRoot, "uploads", "private.txt")), uploadBytes);
+    assert.deepEqual(fs.readFileSync(path.join(stagedRoot, "temp", "pending.tmp")), tempBytes);
+
+    database.closeDb();
+    migrations.runMigrations({ backup: false });
+    assert.equal(database.getOpenDatabasePath(), path.resolve(databasePath));
+    assert.equal(trashService.reconcilePendingTrashMoves(loaders), 1);
+
+    const assertRecoveredOnce = () => {
+      assert.deepEqual(fs.readFileSync(path.join(uploadDir, "private.txt")), uploadBytes);
+      assert.deepEqual(fs.readFileSync(path.join(tempDir, "pending.tmp")), tempBytes);
+      assert.equal(fs.existsSync(path.join(stagedRoot, "uploads")), false);
+      assert.equal(fs.existsSync(path.join(stagedRoot, "temp")), false);
+      assert.deepEqual(loaders.state.folders, [{ id: "root", isRoot: true }, folder]);
+      assert.equal(loaders.state.folders.filter((entry) => entry.id === folderId).length, 1);
+      assert.deepEqual(trashRepository.listTrashItems({ status: "*" }), []);
+    };
+    assertRecoveredOnce();
+
+    database.closeDb();
+    migrations.runMigrations({ backup: false });
+    assert.equal(trashService.reconcilePendingTrashMoves(loaders), 0);
+    assertRecoveredOnce();
+  } finally {
+    database.closeDb();
     if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = previousDatabaseUrl;
     if (previousDbEnabled === undefined) delete process.env.DB_ENABLED;
