@@ -62,6 +62,88 @@ function withFailedTrashSave(run) {
   }
 }
 
+// Run before cases that intentionally leave unrelated pending journals in this shared fixture.
+test("folder trash preserves both staged directory trees and one committed record when final confirmation read fails", (t) => {
+  let persistedItem;
+  let stagedRoot;
+  t.after(() => {
+    if (persistedItem) trashRepository.deleteTrashItemIfStatus(persistedItem.id, persistedItem.status);
+    if (stagedRoot) fs.rmSync(stagedRoot, { recursive: true, force: true });
+  });
+  const folderId = "folder-persisted-write-read-failure";
+  const folder = { id: folderId, name: "Recoverable folder", createdBy: "tester" };
+  const uploadDir = path.join(runtime, "uploads", folderId);
+  const tempDir = path.join(runtime, "temp", folderId);
+  const uploadBytes = Buffer.from("preserve folder upload tree");
+  const tempBytes = Buffer.from("preserve folder temporary tree");
+  fs.mkdirSync(uploadDir, { recursive: true });
+  fs.mkdirSync(tempDir, { recursive: true });
+  fs.writeFileSync(path.join(uploadDir, "private.txt"), uploadBytes);
+  fs.writeFileSync(path.join(tempDir, "pending.tmp"), tempBytes);
+  const folders = [{ id: "root", name: "Root", isRoot: true }, folder];
+  const metadata = {
+    filePermissions: { [`${folderId}/private.txt`]: { allowedUsers: ["reader"] } },
+    fileExpirations: { [`${folderId}/private.txt`]: { expiresAt: "2030-01-01T00:00:00.000Z" } },
+    fileVersions: { [`${folderId}/private.txt`]: { versions: [{ storedAs: "private-v1" }] } },
+    encryptedFiles: { [`${folderId}/private.txt`]: { encrypted: true } },
+  };
+  const loaders = createLoaders({
+    folders,
+    metadata,
+    publicLinks: { active: { folderId, fileName: "private.txt" } },
+  });
+  const priorRecordCount = trashRepository.listTrashItems({ status: "*" }).length;
+  const saveTrashItem = trashRepository.saveTrashItem;
+  const getTrashItem = trashRepository.getTrashItem;
+  let finalStatusWriteAttempted = false;
+  let confirmationReadUnavailable = true;
+  trashRepository.saveTrashItem = (item) => {
+    if (item.status !== "trashed") return saveTrashItem(item);
+    persistedItem = saveTrashItem(item);
+    finalStatusWriteAttempted = true;
+    throw new Error("injected post-commit folder trash registry write failure");
+  };
+  trashRepository.getTrashItem = (id) => {
+    if (finalStatusWriteAttempted && confirmationReadUnavailable) {
+      confirmationReadUnavailable = false;
+      throw new Error("injected transient folder trash registry confirmation read failure");
+    }
+    return getTrashItem(id);
+  };
+  try {
+    assert.throws(() => trashService.moveFolderToTrash({
+      folder: { ...folder, uploadDir, tempDir },
+      deletedBy: "tester",
+      loaders,
+    }), (error) => error instanceof AggregateError
+      && error.errors.some((item) => /post-commit folder trash registry write failure/.test(item.message))
+      && error.errors.some((item) => /transient folder trash registry confirmation read failure/.test(item.message)));
+  } finally {
+    trashRepository.saveTrashItem = saveTrashItem;
+    trashRepository.getTrashItem = getTrashItem;
+  }
+
+  assert.equal(trashService.reconcilePendingTrashMoves(loaders), 0);
+
+  stagedRoot = path.join(runtime, "data", "trash", "folders", persistedItem.id);
+  assert.equal(fs.existsSync(uploadDir), false);
+  assert.equal(fs.existsSync(tempDir), false);
+  assert.deepEqual(fs.readFileSync(path.join(stagedRoot, "uploads", "private.txt")), uploadBytes);
+  assert.deepEqual(fs.readFileSync(path.join(stagedRoot, "temp", "pending.tmp")), tempBytes);
+  assert.deepEqual(loaders.state.folders, [{ id: "root", name: "Root", isRoot: true }]);
+  for (const name of Object.keys(metadata)) assert.deepEqual(loaders.state[name], {});
+  assert.deepEqual(loaders.state.publicLinks, {});
+
+  const records = trashRepository.listTrashItems({ status: "*" });
+  const matchingRecords = records.filter((item) => item.id === persistedItem.id);
+  assert.equal(records.length, priorRecordCount + 1);
+  assert.equal(matchingRecords.length, 1);
+  assert.equal(matchingRecords[0].status, "trashed");
+  assert.equal(matchingRecords[0].itemType, "folder");
+  assert.equal(matchingRecords[0].originalFolderId, folderId);
+  assert.equal(matchingRecords[0].trashPath, `folders/${persistedItem.id}`);
+});
+
 test("file trash restores the source and metadata when its registry record cannot be saved", () => {
   const folderId = "file-rollback";
   const fileName = "private.txt";
