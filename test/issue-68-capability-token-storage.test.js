@@ -141,6 +141,71 @@ test("issue 68: migration is transactional, idempotent, preserves old links, and
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM public_links").get().count, 3);
 });
 
+test("issue 68: unrelated capability writes and a restart preserve legacy URL resolution", (t) => {
+  const { closeDb, getDb } = require("../db");
+  const { db, runMigrations } = openFixture(t, { throughVersion: 9 });
+  const repository = require("../repositories/publicLinksRepository");
+  const legacyToken = "f".repeat(48);
+  const capabilityToken = `C${"1".repeat(47)}`;
+  const capabilityStorageToken = storageKey(capabilityToken);
+  seedLink(db, legacyToken, { legacy: true });
+
+  assert.deepEqual(runMigrations({ backup: false }).applied, [10]);
+  assert.equal(repository.getPublicLinkByToken(legacyToken)?.legacy, true,
+    "the migrated legacy URL still resolves before an unrelated repository write");
+
+  const capability = capabilityLink({
+    fileName: "new-capability.txt",
+    resourceBinding: { version: 2, folderId: "root", fileName: "new-capability.txt", identity: "a".repeat(64) },
+  });
+  assert.equal(repository.createCapability(capabilityToken, capability).status, "ok");
+  assert.equal(db.prepare("SELECT token FROM public_links WHERE token = ?").get(legacyToken)?.token,
+    legacyToken, "the unrelated verifier-keyed insert must leave the legacy row key intact");
+  assert.equal(repository.getPublicLinkByToken(legacyToken)?.legacy, true);
+  assert.deepEqual(repository.getPublicLinkByToken(legacyToken)?.permissions, ["download"],
+    "the legacy row keeps its existing operation policy");
+  assert.equal(repository.getPublicLinkByToken(capabilityToken)?.shareKind, "capability-v1");
+
+  closeDb();
+  const childScript = `
+    const assert = require("node:assert/strict");
+    const { closeDb } = require("./db");
+    const repository = require("./repositories/publicLinksRepository");
+    const legacyToken = process.env.ROOTARK_TEST_LEGACY_TOKEN;
+    const capabilityToken = process.env.ROOTARK_TEST_CAPABILITY_TOKEN;
+    const capabilityStorageToken = process.env.ROOTARK_TEST_CAPABILITY_STORAGE_TOKEN;
+    assert.equal(repository.getPublicLinkByToken(legacyToken)?.legacy, true);
+    assert.deepEqual(repository.getPublicLinkByToken(legacyToken)?.permissions, ["download"]);
+    assert.equal(repository.getPublicLinkByToken(capabilityToken)?.shareKind, "capability-v1");
+    const links = repository.loadPublicLinks();
+    assert.equal(links[legacyToken]?.legacy, true);
+    assert.equal(links[capabilityStorageToken]?.shareKind, "capability-v1");
+    closeDb();
+  `;
+  execFileSync(process.execPath, ["-e", childScript], {
+    cwd: path.resolve(__dirname, ".."),
+    env: {
+      DB_ENABLED: "true",
+      DATABASE_URL: process.env.DATABASE_URL,
+      NODE_ENV: "test",
+      ROOTARK_TEST_LEGACY_TOKEN: legacyToken,
+      ROOTARK_TEST_CAPABILITY_TOKEN: capabilityToken,
+      ROOTARK_TEST_CAPABILITY_STORAGE_TOKEN: capabilityStorageToken,
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      TEMP: process.env.TEMP,
+      TMP: process.env.TMP,
+    },
+    timeout: 15_000,
+  });
+
+  const reopenedDb = getDb();
+  assert.equal(repository.getPublicLinkByToken(legacyToken)?.legacy, true,
+    "the old URL continues to resolve in the parent after a fresh process reopened SQLite");
+  assert.equal(repository.getPublicLinkByToken(capabilityToken)?.shareKind, "capability-v1");
+  assert.notEqual(db, reopenedDb, "the parent verifies against a newly opened SQLite connection");
+});
+
 test("issue 68: migration preserves an issued v9 capability's quota, expiry, and revocation", (t) => {
   const { db, runMigrations } = openFixture(t, { throughVersion: 9 });
   const repository = require("../repositories/publicLinksRepository");
