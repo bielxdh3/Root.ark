@@ -18,17 +18,21 @@ function tap(names = EXPECTED_EDGE_CASES, { skipped = [], failed = [], summaryOv
   return output.join("\n");
 }
 
-test("mandatory Edge gate accepts six unique executed E2E cases and no skipped cases", () => {
-  assert.equal(EXPECTED_EDGE_CASES.length, 6);
+test("mandatory Edge gate independently requires both delta and progress E2E cases", () => {
+  assert.ok(EXPECTED_EDGE_CASES.includes(
+    "real Edge CSP exposes normal authenticated manual delta import, but no unconsented sync"));
+  assert.ok(EXPECTED_EDGE_CASES.includes(
+    "real Edge renders synthetic protected filename progress/cancel DOM flow"));
+  assert.equal(EXPECTED_EDGE_CASES.length, 7);
   const evidence = assessEdgeTap(tap(), 0);
-  assert.equal(evidence.verifiedCases, 6);
+  assert.equal(evidence.verifiedCases, 7);
   assert.equal(evidence.skipped, 0);
 });
 
 test("mandatory Edge gate recognizes Node TAP escaped hash in the owner V1 #128 title", () => {
   const escapedNodeTap = tap().replaceAll("V1 #128", "V1 \\#128");
   const evidence = assessEdgeTap(escapedNodeTap, 0);
-  assert.equal(evidence.verifiedCases, 6);
+  assert.equal(evidence.verifiedCases, 7);
   const duplicate = tap([...EXPECTED_EDGE_CASES, EXPECTED_EDGE_CASES[3]])
     .replace("V1 #128", "V1 \\#128");
   assert.throws(() => assessEdgeTap(duplicate, 0), /duplicate/i);

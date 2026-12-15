@@ -298,6 +298,6 @@ test("Edge test child consumer emits only safe diagnostics on failure and cannot
   }
   assert.deepEqual(emitted, [`EDGE_CHILD_DIAG_V1 exit=1 spawn=none failCount=1 top=19:${sha(name)}:${sha(relative)}:timeout nested=none`]);
   assert.throws(() => assessEdgeTap(tap(), 1), /failed/);
-  assert.equal(EXPECTED_EDGE_CASES.length, 6);
+  assert.equal(EXPECTED_EDGE_CASES.length, 7);
   assert.equal(EDGE_FILES.length, 5);
 });
