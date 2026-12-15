@@ -228,7 +228,7 @@ test("#67: stage crash leaves an indeterminate signed intent; resume never repea
   assert.equal(f.store.history("alice", "object-2").length, 2);
 });
 
-test("#67: repeated resume after lost ACK preserves restored bytes and later untracked data", async (t) => {
+test("#67: restart resume preserves restored bytes and later untracked file metadata without reapplying restore", async (t) => {
   const f = await fixture(t);
   const preview = await f.engine.previewHistoricalRestorePlan(f.requests);
   const push = f.adapter.push;
@@ -266,7 +266,18 @@ test("#67: repeated resume after lost ACK preserves restored bytes and later unt
   const untrackedPath = path.join(f.local, "later-untracked.txt");
   const untrackedBytes = Buffer.from("later synthetic owner data");
   await fsp.writeFile(untrackedPath, untrackedBytes);
-  const repeated = await reopened.restoreHistoricalPlan(preview, { confirm: true, resume: true });
+  await fsp.chmod(untrackedPath, 0o640);
+  const untrackedTimestamp = new Date("2026-01-02T03:04:05.000Z");
+  await fsp.utimes(untrackedPath, untrackedTimestamp, untrackedTimestamp);
+  const untrackedBeforeRestart = await fsp.stat(untrackedPath);
+  const expectedUntrackedMetadata = {
+    mode: untrackedBeforeRestart.mode & 0o777,
+    size: untrackedBeforeRestart.size,
+    mtimeMs: untrackedBeforeRestart.mtimeMs,
+  };
+
+  const restarted = await new SyncEngine(f.opts).open();
+  const repeated = await restarted.restoreHistoricalPlan(preview, { confirm: true, resume: true });
 
   assert.equal(repeated.completed, 2);
   assert.equal(repeated.remaining, 0);
@@ -276,11 +287,17 @@ test("#67: repeated resume after lost ACK preserves restored bytes and later unt
   assert.equal(f.pushes(), 2, "repeat resume does not create another recovery commit");
   assert.equal(f.store.history("alice", "object-1").length, 3);
   assert.equal(f.store.history("alice", "object-2").length, 3);
-  assert.equal((await reopened.journal.recover()).length, 0);
+  assert.equal((await restarted.journal.recover()).length, 0);
   for (const [index, restoredPath] of restoredPaths.entries()) {
     assert.deepEqual(await fsp.readFile(restoredPath), expectedBytes[index]);
   }
   assert.deepEqual(await fsp.readFile(untrackedPath), untrackedBytes);
+  const untrackedAfterRestart = await fsp.stat(untrackedPath);
+  assert.deepEqual({
+    mode: untrackedAfterRestart.mode & 0o777,
+    size: untrackedAfterRestart.size,
+    mtimeMs: untrackedAfterRestart.mtimeMs,
+  }, expectedUntrackedMetadata);
 });
 
 test("#67: changed preview plan aborts before any write, and missing custody fails closed", async (t) => {
