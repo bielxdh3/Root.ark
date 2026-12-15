@@ -52,6 +52,17 @@ on:
       - 'android/gradle.properties'
   workflow_dispatch:
 
+  push:
+    branches:
+      - 'bielxdh3/root-android-64-apk-ci'
+    paths:
+      - '.github/workflows/zk65-provider-android-focused.yml'
+      - 'android/app/**'
+      - 'android/core/**'
+      - 'android/build.gradle.kts'
+      - 'android/settings.gradle.kts'
+      - 'android/gradle.properties'
+
 permissions:
   contents: read
 
@@ -130,6 +141,40 @@ jobs:
       - name: Run Kotlin core and Android app JVM tests and compile launcher
         working-directory: android
         run: gradle --no-daemon :core:test :app:testDebugUnitTest :app:assembleDebug
+      - name: Record synthetic Android debug APK provenance
+        shell: bash
+        working-directory: android
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk"
+          apk_sha256="$(sha256sum "$apk" | awk '{print $1}')"
+          {
+            printf 'artifact_type=synthetic-android-debug-apk\n'
+            printf 'build_commit_sha=%s\n' "$GITHUB_SHA"
+            printf 'event_name=%s\n' "$GITHUB_EVENT_NAME"
+            printf 'pull_request_base_sha=%s\n' "${PR_BASE_SHA:-}"
+            printf 'pull_request_head_sha=%s\n' "${PR_HEAD_SHA:-}"
+            printf 'workflow_run_id=%s\n' "$GITHUB_RUN_ID"
+            printf 'workflow_run_attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
+            printf 'apk_sha256=%s\n' "$apk_sha256"
+          } | tee "$apk.provenance.txt"
+      - name: Upload synthetic Android debug APK
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          github.event_name == 'push' ||
+          (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rootark-android-debug-${{ github.sha }}
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/app-debug.apk.provenance.txt
+          if-no-files-found: error
+          retention-days: 3
       - name: Verify Kotlin tests did not change tracked files
         run: git diff --exit-code
       - name: Diagnose Gradle-generated untracked paths without reading contents
