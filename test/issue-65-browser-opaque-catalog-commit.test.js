@@ -299,7 +299,11 @@ test("browser UMD: two-device signed commit, exact GET, additive delta, ACK loss
   await assert.rejects(receiver.readPrivateListing(receiverBefore, incorrectListingKey),
     /ZK_OPAQUE_DELTA_SYNC_DENIED/, "wrong owner metadata key fails closed");
   const beforePrivateListPuts = putRequests, beforePrivateListCommits = commits;
-  const privateListing = await receiver.readPrivateListing(receiverBefore, listingKey);
+  const filenameProgress = [];
+  const privateListing = await receiver.readPrivateListing(receiverBefore, listingKey, "",
+    ({ completed, total, batch }) => filenameProgress.push([completed, total, batch]));
+  assert.deepEqual(filenameProgress, [[1, 1, 1]],
+    "the actual owner-signed source reports a final short progress window");
   assert.deepEqual(privateListing.entries.map((entry) =>
     [entry.objectId, entry.revision, entry.name]),
   [[objectId, 1, "sensitive/private/account.txt"]]);
@@ -313,6 +317,8 @@ test("browser UMD: two-device signed commit, exact GET, additive delta, ACK loss
   assert.deepEqual(matching.entries.map((entry) => entry.name), ["sensitive/private/account.txt"],
     "manual search must match signed and locally decrypted filenames only");
   assert.equal(matching.totalMatches, 1);
+  const padded = await receiver.readPrivateListing(receiverBefore, listingKey, " PRIVATE/ACCOUNT ");
+  assert.equal(padded.totalMatches, 0, "query whitespace remains part of the literal term");
   const beforeSelectedGetRequests = csrfRequests;
   const selectedCiphertext = await receiver.readSelectedCiphertext(
     receiverBefore, matching.entries[0].objectId, matching.entries[0].revision);

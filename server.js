@@ -12292,29 +12292,25 @@ app.get("/list", fileListRateLimit, authenticate, requirePermission("listFiles")
   }
 });
 
-// Issue #63 step 1: with the database enabled, the FTS5 index narrows which listed files
-// go through the visibility pipeline. Protected (encrypted) names are never indexed; they
-// are always kept as candidates so they stay searchable exactly as before. Permission,
-// trash, expiry, encryption and the substring filter in filterSearchResults still apply.
-// Any index failure or zero FTS hits falls back to the full existing scan.
+// Issue #63: ordinary FTS contains only server-readable basenames. Protected
+// filenames are searched by the authorized client and never returned by this route.
+// Any index failure or zero FTS hits falls back to the ordinary visibility scan.
 async function listSearchVisibleFiles(req, folder, caches, q) {
   if (!q || !shouldUseDatabase() || !fileSearchIndexRepository.buildMatchQuery(q)) {
-    return listVisibleFilesForFolder(req, folder, caches);
+    return (await listVisibleFilesForFolder(req, folder, caches))
+      .filter((file) => file?.isEncrypted !== true);
   }
 
   const files = await listFilesWithCloudDetails(folder.uploadDir, folder.id, "uploads");
+  const isProtected = (name) => Boolean(getEncryptedFileMetadata(folder.id, name, caches.encryptedFiles));
   let candidateNames = null;
   try {
-    const isProtected = (name) => Boolean(getEncryptedFileMetadata(folder.id, name, caches.encryptedFiles));
     fileSearchIndexRepository.syncFolder(folder.id, files.map((file) => file.name), isProtected);
     const SEARCH_HIT_LIMIT = 50000;
     const hits = fileSearchIndexRepository.search(q, SEARCH_HIT_LIMIT, folder.id);
     // A truncated hit list could drop real matches, so fall back to the full scan.
     if (hits.length && hits.length < SEARCH_HIT_LIMIT) {
       candidateNames = new Set(hits.map((hit) => hit.fileName));
-      for (const file of files) {
-        if (isProtected(file.name)) candidateNames.add(file.name);
-      }
     }
   } catch {
     candidateNames = null;
@@ -12322,7 +12318,9 @@ async function listSearchVisibleFiles(req, folder, caches, q) {
 
   const selected = candidateNames ? files.filter((file) => candidateNames.has(file.name)) : files;
   caches.fileExpirations = loadFileExpirations();
-  return selected.map((file) => buildVisibleFileEntry(req, folder, file, caches)).filter(Boolean);
+  return selected.filter((file) => !isProtected(file.name))
+    .map((file) => buildVisibleFileEntry(req, folder, file, caches))
+    .filter((file) => file && file.isEncrypted !== true);
 }
 
 async function handleFileSearch(req, res) {

@@ -46,7 +46,8 @@
         };
       };
     const sync = root.RootarkZk1OpaqueDeviceDeltaSync.createClient({
-      authority: { signedDeviceGrant: fixture?.scope || {}, pinnedOwnerHead: { epoch: 1,
+      authority: { signedDeviceGrant: { ...(fixture?.scope || {}),
+        device_id: fixture?.scope?.device_id || "fixture-device" }, pinnedOwnerHead: { epoch: 1,
         digest: new Uint8Array(32) }, signerGrants: [],
       csrfToken: () => "csrf-a", isSessionCurrent: () => live },
       assertLive() { if (!live) throw Error("LOGOUT"); },

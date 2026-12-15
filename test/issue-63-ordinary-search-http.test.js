@@ -64,6 +64,7 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
   const dataDir = path.join(sandbox, "data");
   const uploadsDir = path.join(sandbox, "uploads");
   const fileName = "ordinary-search-report.txt";
+  const protectedName = "protected-confidential-report.txt";
   const databasePath = path.join(dataDir, "rootark.sqlite");
   const adminPassword = crypto.randomBytes(24).toString("base64url");
   const userPassword = crypto.randomBytes(24).toString("base64url");
@@ -72,9 +73,10 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
   fs.mkdirSync(uploadsDir, { recursive: true });
   fs.cpSync(path.join(ROOT, "public"), path.join(sandbox, "public"), { recursive: true });
   fs.writeFileSync(path.join(uploadsDir, fileName), "disposable ordinary search fixture\n");
+  fs.writeFileSync(path.join(uploadsDir, protectedName), "disposable protected search fixture\n");
 
   const inheritedEnv = Object.fromEntries(
-    ["PATH", "PATHEXT", "SystemRoot", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE"]
+    ["PATH", "PATHEXT", "SystemRoot", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "NODE_PATH"]
       .flatMap((key) => process.env[key] === undefined ? [] : [[key, process.env[key]]])
   );
   const baseEnv = {
@@ -104,7 +106,9 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
     "process.env.DB_ENABLED = 'true';",
     `process.env.DATABASE_URL = ${JSON.stringify(databasePath)};`,
     `require(${JSON.stringify(MIGRATIONS)}).runMigrations({ backup: false });`,
+    `require(${JSON.stringify(path.join(ROOT, "repositories", "encryptedFilesRepository"))}).saveEncryptedFiles({${JSON.stringify(`root/${protectedName}`)}: {encryptionLevel: 'client-key'}});`,
     `require(${JSON.stringify(SEARCH_INDEX)}).upsert('root', ${JSON.stringify(fileName)});`,
+    `require(${JSON.stringify(SEARCH_INDEX)}).upsert('root', ${JSON.stringify(protectedName)});`,
   ].join("\n");
   const secrets = [adminPassword, userPassword, baseEnv.JWT_SECRET, sandbox, ROOT];
   const seeded = spawnSync(process.execPath, ["-e", seed], { encoding: "utf8", env: baseEnv, windowsHide: true });
@@ -143,4 +147,14 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
   const unmatched = await request(port, "/files/search?folderId=root&q=absentphrase", { headers: { cookie } });
   assert.equal(unmatched.status, 200, unmatched.body);
   assert.deepEqual(JSON.parse(unmatched.body), []);
+
+  const protectedMatch = await request(port, "/files/search?folderId=root&q=confidential", { headers: { cookie } });
+  assert.equal(protectedMatch.status, 200, protectedMatch.body);
+  assert.deepEqual(JSON.parse(protectedMatch.body), [],
+    "ordinary FTS must not return metadata-marked protected filenames");
+
+  const shortQueryFallback = await request(port, "/files/search?folderId=root&q=or", { headers: { cookie } });
+  assert.equal(shortQueryFallback.status, 200, shortQueryFallback.body);
+  assert.deepEqual(JSON.parse(shortQueryFallback.body).map((file) => file.name), [fileName],
+    "short-query full scans must exclude protected filenames while preserving readable names");
 });

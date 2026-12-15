@@ -367,13 +367,15 @@ test("real Edge CSP: verified local results select an opaque object without HTML
       const baseline={head,entries:[{objectId,revision:7,epoch:2}]};
       const grant={...scope,device_id:"fixture-device",current_epoch:2,
         manifest_revision:8,manifest_digest:ownerDigest,revoked_at_epoch:null};
+      const grantDigest=b64(new Uint8Array(await crypto.subtle.digest("SHA-256",
+        new TextEncoder().encode(JSON.stringify(grant)))));
       const localMetadataRaw=crypto.getRandomValues(new Uint8Array(32));
       let openedLocal;
       try {
         openedLocal=await window.RootarkZk1ProtectedLocalSearch.search({
           client:{
-            verifyPrivateListingHead:async()=>({scope,head}),
-            readPrivateListing:async()=>({scope,head,totalMatches:1,
+            verifyPrivateListingHead:async()=>({scope,head,deviceId:grant.device_id,grantDigest}),
+            readPrivateListing:async()=>({scope,head,deviceId:grant.device_id,grantDigest,totalMatches:1,
               entries:[{objectId,revision:7,epoch:2,name:"stale-private-name.txt",
                 logicalTrashCandidate:false}],plaintextSentToServer:false,
               independentlySignedCatalog:true,authorizesMutation:false}),
@@ -407,7 +409,7 @@ test("real Edge CSP: verified local results select an opaque object without HTML
       };
       const oldSearch=window.RootarkZk1ProtectedLocalSearch.search({
         client:{
-          verifyPrivateListingHead:async()=>({scope,head}),
+          verifyPrivateListingHead:async()=>({scope,head,deviceId:grant.device_id,grantDigest}),
           // With indexedDB disabled, a fresh search first awaits the REAL
           // verified listing. verifyPrivateListingHead is only called for a
           // reused index or a subsequent page, never for this initial read.
@@ -415,7 +417,7 @@ test("real Edge CSP: verified local results select an opaque object without HTML
             oldReadStarted=true;
             releaseOldListing=()=>{
               oldReadReleased=true;
-              resolve({scope,head,totalMatches:1,
+              resolve({scope,head,deviceId:grant.device_id,grantDigest,totalMatches:1,
                 entries:[{objectId,revision:7,epoch:2,name:"old-private-name.txt",
                   logicalTrashCandidate:false}],plaintextSentToServer:false,
                 independentlySignedCatalog:true,authorizesMutation:false});
@@ -436,8 +438,8 @@ test("real Edge CSP: verified local results select an opaque object without HTML
         newMetadataRaw=crypto.getRandomValues(new Uint8Array(32));
         freshSearch=await window.RootarkZk1ProtectedLocalSearch.search({
           client:{
-            verifyPrivateListingHead:async()=>({scope,head}),
-            readPrivateListing:async()=>({scope,head,totalMatches:1,
+            verifyPrivateListingHead:async()=>({scope,head,deviceId:grant.device_id,grantDigest}),
+            readPrivateListing:async()=>({scope,head,deviceId:grant.device_id,grantDigest,totalMatches:1,
               entries:[{objectId,revision:7,epoch:2,name:"new-private-name.txt",
                 logicalTrashCandidate:false}],plaintextSentToServer:false,
               independentlySignedCatalog:true,authorizesMutation:false}),

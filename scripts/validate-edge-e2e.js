@@ -24,6 +24,7 @@ const EXPECTED_EDGE_CASES = Object.freeze([
   "real Edge verifies owner V1 #128 -> V2 epoch handoff under strict CSP/loopback",
   "REAL Edge: authenticated signed CBOR v2 archive export/import and failure fencing",
   "Edge allows both independently configured loopback probes and blocks an unlisted origin",
+  "real Edge renders synthetic protected filename progress/cancel DOM flow",
 ]);
 
 function assessEdgeTap(output, exitCode) {

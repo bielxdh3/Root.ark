@@ -37,6 +37,18 @@ test("fresh protected catalog listing clears stale UI before asynchronous trust 
   }
 });
 
+test("protected filename search exposes live progress and a native cancel button", () => {
+  const source = fs.readFileSync(path.join(__dirname,
+    "../public/client/rootark-zk1-authenticated-workspace.js"), "utf8");
+  assert.match(source, /data-zk1-action="catalog-delta-list-cancel" disabled>Cancelar busca de nomes/);
+  assert.match(source, /data-zk1-field="catalog-search-progress" role="status" aria-live="polite"/);
+  assert.match(source, /onProgress: \(\{ completed, total, batch \}\)/);
+  const cancel = source.indexOf('if (action === "catalog-delta-text-cancel" || action === "catalog-delta-list-cancel")');
+  const busyGuard = source.indexOf("if (busy) return;", cancel);
+  assert.ok(cancel >= 0 && busyGuard > cancel,
+    "the filename cancel action must remain reachable while the shared operation gate is busy");
+});
+
 test("independently authorized opaque delta client boots without generic sync-v2", () => {
   const source = fs.readFileSync(path.join(__dirname,
     "../public/client/rootark-zk1-opaque-device-delta-sync.js"), "utf8");
@@ -53,56 +65,85 @@ test("independently authorized opaque delta client boots without generic sync-v2
 test("local filename filter caps display, counts all matches, and rejects a corrupt row after the cap", async () => {
   // Controlled signed-reader contract for the display cap. Real signatures and
   // AES-GCM decryption are exercised by browser-opaque-catalog-commit.test.js.
-  const rows = Array.from({ length: 105 }, (_, index) => ({
-    object_id: `opaque-${String(index).padStart(3, "0")}`,
+  const rows = Array.from({ length: 129 }, (_, index) => ({
+    object_id: Buffer.alloc(16, index).toString("base64url"),
     revision: 1, epoch: 1, ciphertext_digest: new Uint8Array(32).fill(8),
     metadata_ciphertext: new Uint8Array(284).fill(9),
   }));
-  const snapshot = { head: { sequence: 1, digest: new Uint8Array(32).fill(7) }, rows };
+  let snapshot;
   let decrypted = 0;
   let rejectLast = false;
+  let cancelled = false;
   const catalog = {
     createClient: () => ({ readAll: async () => snapshot }),
     openMetadata: async ({ objectId }) => {
       decrypted++;
-      if (rejectLast && objectId === rows[104].object_id) throw Error("BAD_METADATA");
+      if (rejectLast && objectId === rows[128].object_id) throw Error("BAD_METADATA");
       if (objectId === rows[0].object_id) return "report-relato\u0301rio [2026].txt";
       return `report-${objectId}.txt`;
     },
   };
   const context = { crypto: crypto.webcrypto, TextEncoder, TextDecoder, btoa, atob,
+    isCancelled: () => cancelled,
+    snapshotJson: JSON.stringify({ head: { sequence: 1, digest: Array(32).fill(7) },
+      rows: rows.map((row) => ({ ...row,
+        ciphertext_digest: [...row.ciphertext_digest],
+        metadata_ciphertext: [...row.metadata_ciphertext] })) }),
     RootarkZk1BrowserOpaqueCatalogCommit: catalog,
     RootarkZk1ProtectedHttpClient: { signProtectedContentOperation() {} },
     RootarkZk1CiphertextRoot: { computeCiphertextRoot() {} },
     RootarkZk1FileContent: {} };
   context.globalThis = context;
   vm.createContext(context);
+  snapshot = vm.runInContext(`(() => {
+    const value = JSON.parse(snapshotJson);
+    return { head: { sequence: value.head.sequence,
+      digest: new Uint8Array(value.head.digest) },
+      rows: value.rows.map((row) => ({ ...row,
+        ciphertext_digest: new Uint8Array(row.ciphertext_digest),
+        metadata_ciphertext: new Uint8Array(row.metadata_ciphertext) })) };
+  })()`, context);
   vm.runInContext(fs.readFileSync(sourceFile, "utf8"), context);
   const client = vm.runInContext(`RootarkZk1OpaqueDeviceDeltaSync.createClient({
-    authority: { signedDeviceGrant: {}, pinnedOwnerHead: { digest: new Uint8Array(32) },
+    authority: { signedDeviceGrant: { device_id: "fixture-device" }, pinnedOwnerHead: { digest: new Uint8Array(32) },
       signerGrants: [], csrfToken: () => "fixture-csrf", isSessionCurrent: () => true },
-    assertLive() {},
+    assertLive() { if (isCancelled()) throw Error("CANCELLED"); },
   })`, context);
   const baseline = await client.readCurrent();
   const key = await crypto.webcrypto.subtle.importKey("raw", crypto.randomBytes(32),
     "AES-GCM", false, ["decrypt"]);
   const result = await client.readPrivateListing(baseline, key, "REPORT-");
-  assert.equal(result.totalMatches, 105);
+  assert.equal(result.totalMatches, 129);
   assert.equal(result.entries.length, 100);
-  assert.equal(decrypted, 105, "the cap must never skip verification of the remaining rows");
-  const unfiltered = await client.readPrivateListing(baseline, key, "");
-  assert.equal(unfiltered.totalMatches, 105,
+  assert.equal(decrypted, 129, "the display cap must never skip verification of the remaining rows");
+  const progress = [];
+  const unfiltered = await client.readPrivateListing(baseline, key, "", (value) => {
+    progress.push([value.completed, value.total, value.batch]);
+  });
+  assert.equal(unfiltered.totalMatches, 129,
     "unfiltered workspace listing must count all current signed object heads");
-  assert.equal(unfiltered.entries.length, 105,
+  assert.equal(unfiltered.entries.length, 129,
     "100-hit limit applies to search results, never to unfiltered workspace listing");
-  assert.equal(unfiltered.entries[104].objectId, rows[104].object_id,
-    "the 105th current object must remain visible for browsing");
-  assert.equal(decrypted, 210,
+  assert.equal(unfiltered.entries[128].objectId, rows[128].object_id,
+    "the 129th current object must remain visible for browsing");
+  assert.deepEqual(progress, Array.from({ length: 17 }, (_, index) => {
+    const completed = (index + 1) * 8;
+    return [completed <= 128 ? completed : 129, 129, completed <= 128 ? 1 : 2];
+  }).filter((entry, index, all) => index === 0 || entry[0] !== all[index - 1][0]),
+  "batch limits of 128 and progress windows of eight revisions are enforced");
+  assert.equal(decrypted, 258,
     "all signed rows are decrypted before display for both query modes");
   const normalized = await client.readPrivateListing(baseline, key, "RELATÓRIO [2026]");
   assert.equal(normalized.totalMatches, 1,
     "casefold and NFC normalization must preserve literal special characters");
   assert.equal(normalized.entries[0].objectId, rows[0].object_id);
+  const beforeCancel = decrypted;
+  await assert.rejects(client.readPrivateListing(baseline, key, "", (value) => {
+    if (value.completed === 8) cancelled = true;
+  }), /ZK_OPAQUE_DELTA_SYNC_DENIED/);
+  assert.equal(decrypted - beforeCancel, 8,
+    "cancel after a progress window prevents any later source revision from opening");
+  cancelled = false;
   rejectLast = true;
   await assert.rejects(client.readPrivateListing(baseline, key, "REPORT-"),
     /ZK_OPAQUE_DELTA_SYNC_DENIED/, "a corrupt row past the cap must fail the whole listing");
@@ -127,7 +168,8 @@ test("cached local search requires fresh signed catalog and never decrypts on a 
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(sourceFile, "utf8"), context);
   const client = vm.runInContext(`RootarkZk1OpaqueDeviceDeltaSync.createClient({
-    authority: { signedDeviceGrant: { account_id: "a", compartment_id: "c", keyring_id: "k" },
+    authority: { signedDeviceGrant: { account_id: "a", compartment_id: "c", keyring_id: "k",
+      device_id: "fixture-device" },
       pinnedOwnerHead: { digest: new Uint8Array(32) },
       signerGrants: [], csrfToken: () => "csrf", isSessionCurrent: () => true },
     assertLive() {},
@@ -231,7 +273,7 @@ test("P2 review: signed historical names cannot resurrect a trashed object's sea
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(sourceFile, 'utf8'), context);
   const client = vm.runInContext(`RootarkZk1OpaqueDeviceDeltaSync.createClient({
-    authority: { signedDeviceGrant: {}, pinnedOwnerHead: { digest: new Uint8Array(32) },
+    authority: { signedDeviceGrant: { device_id: "fixture-device" }, pinnedOwnerHead: { digest: new Uint8Array(32) },
       signerGrants: [], csrfToken: () => 'fixture-csrf', isSessionCurrent: () => true },
     assertLive() {},
   })`, context);
@@ -294,7 +336,7 @@ test("P2: independent CAS changing during real filename AEAD denies all local se
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(sourceFile, "utf8"), context);
   const client = vm.runInContext(`RootarkZk1OpaqueDeviceDeltaSync.createClient({
-    authority: { signedDeviceGrant: ${JSON.stringify(scope)},
+    authority: { signedDeviceGrant: ${JSON.stringify({ ...scope, device_id: "fixture-device" })},
       pinnedOwnerHead: { digest: new Uint8Array(32) },
       signerGrants: [], csrfToken: () => "fixture-csrf", isSessionCurrent: () => true },
     assertLive() {},
@@ -379,7 +421,7 @@ test("P2 RED: caller cannot replace the original session guard during genuine pr
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(sourceFile, "utf8"), context);
   fixtureInput = vm.runInContext(`({
-    authority: { signedDeviceGrant: ${JSON.stringify(scope)},
+    authority: { signedDeviceGrant: ${JSON.stringify({ ...scope, device_id: "fixture-device" })},
       pinnedOwnerHead: { digest: new Uint8Array(32) },
       signerGrants: [], csrfToken: () => "fixture-csrf",
       isSessionCurrent: () => true },
@@ -682,4 +724,317 @@ test("real Edge CSP exposes normal authenticated manual delta import, but no unc
   assert.doesNotMatch(result.stdout, /EDGE_DELTA_UI_FAIL/);
   assert.equal(protectedRequests, 0,
     "opening the authenticated opt-in interface must never auto-sync or issue PUT/GET");
+});
+
+test("real Edge renders synthetic protected filename progress/cancel DOM flow", {
+  timeout: 40_000,
+}, async (t) => {
+  const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+  if (process.platform !== "win32" || !fs.existsSync(edge)) {
+    t.skip("Edge Windows unavailable"); return;
+  }
+  const source = fs.readFileSync(path.join(__dirname,
+    "../public/client/rootark-zk1-authenticated-workspace.js"), "utf8");
+  const dependencies = source.match(/const dependencyNames = \[([\s\S]*?)\];/)[1]
+    .match(/"rootark-[^"]+"/g).map((name) => JSON.parse(name));
+  const allowed = new Set(["rootark-zk1-authenticated-workspace", ...dependencies]);
+  const root = path.join(__dirname, "../public/client");
+  const progressCallbacks = [...source.matchAll(/onProgress:\s*(\(\{ completed, total, batch \}\) => \{[\s\S]*?\n[ \t]{16}\})\s*,/g)];
+  assert.equal(progressCallbacks.length, 1, "expected one live filename progress callback");
+  const testMarker = "    let privateDer;";
+  assert.equal(source.split(testMarker).length, 2, "expected one UI operation fixture marker");
+  const fixtureBranch = [
+    "    if (action === \"catalog-delta-list\" && window.__rootarkUiEvidence?.enabled === true) {",
+    "      const operationEpoch = sessionEpoch;",
+    "      const initialCsrf = currentCsrf();",
+    "      const assertLive = () => {",
+    "        if (sessionEpoch !== operationEpoch || textBatch?.cancelled || dialog?.open !== true",
+    "          || currentCsrf() !== initialCsrf) fail();",
+    "      };",
+    "      const searchGeneration = protectedLocalSearchGeneration;",
+    "      const term = protectedLocalSearchTerm;",
+    "      const assertSearchLive = () => {",
+    "        assertLive();",
+    "        if (searchGeneration !== protectedLocalSearchGeneration",
+    "          || field(\"catalog-delta-query\")?.value !== term) {",
+    "          const error = new Error(\"SEARCH_SUPERSEDED\");",
+    "          error.code = \"SEARCH_SUPERSEDED\";",
+    "          throw error;",
+    "        }",
+    "      };",
+    "      window.__rootarkUiEvidence.installProgress(action, " + progressCallbacks[0][1] + ");",
+    "      return;",
+    "    }",
+  ].join("\n");
+  const instrumentedSource = source.replace(testMarker, fixtureBranch + "\n" + testMarker);
+  const html = "<!doctype html><meta charset='utf-8'>"
+    + "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+    + "<link rel='stylesheet' href='/styles/app.css'>"
+    + "<link rel='stylesheet' href='/styles/zk1-workspace-content.css'>"
+    + "<section class='protected-client-panel'><p id='protectedClientStatus'></p></section>"
+    + "<output id='edge-delta-ui-result'>PENDING</output>"
+    + "<script defer src='/bootstrap.js'></script>"
+    + "<script defer src='/client/rootark-zk1-authenticated-workspace.js'></script>"
+    + "<script defer src='/ui-probe.js'></script>";
+  const hostHtml = "<!doctype html><meta charset='utf-8'>"
+    + "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+    + "<link rel='stylesheet' href='/styles/edge-frame.css'>"
+    + "<output id='edge-frame-result'>PENDING</output>"
+    + "<iframe id='edge-ui-frame' scrolling='no'></iframe>"
+    + "<script defer src='/frame-host.js'></script>";
+  const hostCss = "html,body{margin:0;padding:0}iframe{display:block;border:0}";
+  const frameHost = [
+    "(() => {",
+    "  const query = new URLSearchParams(location.search);",
+    "  const width = Number(query.get('width'));",
+    "  const height = Number(query.get('height'));",
+    "  const output = document.getElementById('edge-frame-result');",
+    "  const frame = document.getElementById('edge-ui-frame');",
+    "  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {",
+    "    output.textContent = 'EDGE_DELTA_UI_FAIL:INVALID_FRAME_SIZE';",
+    "    return;",
+    "  }",
+    "  let received = false;",
+    "  const timer = setTimeout(() => {",
+    "    if (received) return;",
+    "    output.textContent = 'EDGE_DELTA_UI_FAIL:FRAME_RESULT_TIMEOUT width=' + width",
+    "      + ' height=' + height + ' frame=' + frame.clientWidth + 'x' + frame.clientHeight",
+    "      + ' ready=' + (frame.contentDocument?.readyState || 'none');",
+    "  }, 14000);",
+    "  window.addEventListener('message', (event) => {",
+    "    if (received || event.origin !== location.origin || event.source !== frame.contentWindow) return;",
+    "    const data = event.data;",
+    "    if (!data || data.kind !== 'rootark-edge-ui-result' || typeof data.result !== 'string') return;",
+    "    received = true;",
+    "    clearTimeout(timer);",
+    "    const frameWidth = frame.clientWidth;",
+    "    const frameHeight = frame.clientHeight;",
+    "    const contentWidth = frame.contentWindow.innerWidth;",
+    "    const contentHeight = frame.contentWindow.innerHeight;",
+    "    const visualWidth = frame.contentWindow.visualViewport?.width;",
+    "    const visualHeight = frame.contentWindow.visualViewport?.height;",
+    "    if (frameWidth !== width || frameHeight !== height",
+    "      || contentWidth !== width || contentHeight !== height",
+    "      || visualWidth !== width || visualHeight !== height",
+    "      || data.contentViewport?.innerWidth !== width",
+    "      || data.contentViewport?.innerHeight !== height",
+    "      || data.contentViewport?.visualWidth !== width",
+    "      || data.contentViewport?.visualHeight !== height) {",
+    "      output.textContent = 'EDGE_DELTA_UI_FAIL:FRAME_CONTENT_VIEWPORT_MISMATCH expected='",
+    "        + width + 'x' + height + ' frame=' + frameWidth + 'x' + frameHeight",
+    "        + ' inner=' + contentWidth + 'x' + contentHeight",
+    "        + ' visual=' + visualWidth + 'x' + visualHeight",
+    "        + ' reported=' + JSON.stringify(data.contentViewport);",
+    "      return;",
+    "    }",
+    "    if (data.result === 'EDGE_DELTA_UI_PASS:' + width) {",
+    "      output.textContent = 'EDGE_DELTA_UI_PASS:' + width",
+    "        + ':frame=' + frameWidth + 'x' + frameHeight",
+    "        + ':inner=' + contentWidth + 'x' + contentHeight",
+    "        + ':visual=' + visualWidth + 'x' + visualHeight;",
+    "      return;",
+    "    }",
+    "    output.textContent = data.result;",
+    "  });",
+    "  frame.width = width;",
+    "  frame.height = height;",
+    "  frame.src = '/workspace?width=' + width + '&height=' + height;",
+    "})();",
+  ].join('\n');
+  const bootstrap = "document.cookie='rootark_csrf=fixture-csrf; path=/';"
+    + "window.RootarkApi={get:async()=>({enabled:true,"
+    + "securityVersion:2,signedHistoryRequired:true,opaqueCatalogV1:true})};"
+    + "let resolveProgressReady;window.__rootarkUiEvidence={enabled:true,progress:null,"
+    + "installAttempts:0,action:null,emitCount:0,progressReady:new Promise(resolve=>{"
+    + "resolveProgressReady=resolve;}),installProgress(action,progress){"
+    + "if(this.installAttempts!==0||typeof progress!=='function')"
+    + "throw Error('FIXTURE_PROGRESS_INSTALL_INVALID');this.installAttempts++;"
+    + "this.action=action;this.progress=progress;resolveProgressReady({action,progress});},"
+    + "emitProgress(payload){"
+    + "if(typeof this.progress!=='function')throw Error('FIXTURE_PROGRESS_NOT_READY');"
+    + "this.emitCount++;return this.progress(payload);}};";
+  const probe = `window.addEventListener("load", async()=>{
+    const out=document.getElementById("edge-delta-ui-result");
+    const waitForCondition=(description,read,timeoutMs)=>new Promise((resolve,reject)=>{
+      let finished=false,observer,timer;
+      const finish=(error,value)=>{
+        if(finished)return;
+        finished=true;
+        clearTimeout(timer);
+        observer.disconnect();
+        error?reject(error):resolve(value);
+      };
+      const check=()=>{
+        try{const value=read();if(value)finish(null,value);}
+        catch(error){finish(error);}
+      };
+      observer=new MutationObserver(check);
+      observer.observe(document.documentElement,{attributes:true,characterData:true,
+        childList:true,subtree:true});
+      timer=setTimeout(()=>finish(Error("FIXTURE_WAIT_TIMEOUT:"+description+":"+JSON.stringify({
+        width:innerWidth,height:innerHeight,output:out.textContent.slice(0,120),
+        status:document.querySelector('[data-zk1-field="status"]')?.textContent.slice(0,120)||""
+      }))),timeoutMs);
+      check();
+    });
+    const waitForProgress=(search,cancel,statusField)=>new Promise((resolve,reject)=>{
+      const evidence=window.__rootarkUiEvidence;
+      const timer=setTimeout(()=>reject(Error("FIXTURE_PROGRESS_NOT_READY:"+JSON.stringify({
+        action:evidence.action,installAttempts:evidence.installAttempts,
+        callbackInstalled:typeof evidence.progress==="function",
+        searchDisabled:search.disabled,cancelDisabled:cancel.disabled,
+        status:statusField.textContent.slice(0,120),
+        contentViewport:{innerWidth,innerHeight,visualWidth:visualViewport?.width,
+          visualHeight:visualViewport?.height}
+      }))),2400);
+      evidence.progressReady.then((installed)=>{clearTimeout(timer);resolve(installed);},
+        (error)=>{clearTimeout(timer);reject(error);});
+    });
+    const report=result=>{
+      out.textContent=result;
+      parent.postMessage({kind:"rootark-edge-ui-result",result,
+        contentViewport:{innerWidth,innerHeight,visualWidth:visualViewport?.width,
+          visualHeight:visualViewport?.height}},location.origin);
+    };
+    try{
+      window.dispatchEvent(new Event("rootark:workspace-rendered"));
+      const opener=await waitForCondition("CAPABILITY_GATE_MISSING",
+        ()=>document.getElementById("zk1-workspace-open"),2400);
+      opener.click();
+      const dlg=await waitForCondition("NOT_AUTHENTICATED_ENTRY",()=>{
+        const candidate=document.querySelector("dialog.zk1-workspace-dialog");
+        return candidate?.open?candidate:null;
+      },2400);
+      const expectedWidth=Number(new URLSearchParams(location.search).get("width"));
+      const expectedHeight=Number(new URLSearchParams(location.search).get("height"));
+      const measuredViewport={innerWidth,innerHeight,visualWidth:visualViewport?.width,
+        visualHeight:visualViewport?.height};
+      if(measuredViewport.innerWidth!==expectedWidth
+        ||measuredViewport.innerHeight!==expectedHeight
+        ||measuredViewport.visualWidth!==expectedWidth
+        ||measuredViewport.visualHeight!==expectedHeight)
+        throw Error("CONTENT_VIEWPORT_MISMATCH_"+JSON.stringify(measuredViewport));
+      const names=["catalog-delta-anchor","catalog-delta-list","catalog-delta-pull",
+        "catalog-delta-import","catalog-delta-publish"];
+      for(const name of names){
+        if(!dlg.querySelector('[data-zk1-action="'+name+'"]'))
+          throw Error("MISSING_ACTION_"+name);
+      }
+      const localQuery=dlg.querySelector('[data-zk1-field="catalog-delta-query"]');
+      if(!localQuery||localQuery.type!=="search"||localQuery.maxLength!==120)
+        throw Error("MISSING_BOUNDED_LOCAL_FILENAME_QUERY");
+      localQuery.value="secret-local-only-term";
+      if(!dlg.querySelector('[data-zk1-field="catalog-restore-epoch-opt-in"]')
+        || !dlg.querySelector('[data-zk1-field="catalog-restore-rekey-grant"]')
+        || !dlg.querySelector('[data-zk1-field="catalog-restore-current-cek"]')
+        || !dlg.querySelector('[data-zk1-field="catalog-restore-current-metadata"]'))
+        throw Error("MISSING_CURRENT_OWNER_REKEY_PROOF");
+      const consent=dlg.querySelector('[data-zk1-field="catalog-delta-opt-in"]');
+      if(!consent || consent.checked)throw Error("SILENT_AUTO_SYNC");
+      dlg.querySelector('[data-zk1-action="catalog-delta-import"]').click();
+      const statusField=dlg.querySelector('[data-zk1-field="status"]');
+      await waitForCondition("UNCONSENTED_IMPORT_NOT_DENIED",
+        ()=>statusField.textContent.includes("Operação recusada"),3000);
+      const restore=dlg.querySelector('[data-zk1-action="catalog-delta-restore"]');
+      if(!restore)throw Error("HISTORICAL_RESTORE_ACTION_MISSING");
+      await waitForCondition("HISTORICAL_RESTORE_STILL_BUSY",
+        ()=>restore.disabled?null:restore,3000);
+      const restoreStatus=dlg.querySelector('[data-zk1-field="status"]');
+      restoreStatus.textContent="RESTORE_NOT_DISPATCHED";
+      restore.click();
+      if(restoreStatus.textContent==="RESTORE_NOT_DISPATCHED")
+        throw Error("HISTORICAL_RESTORE_SILENT_NOOP");
+      await waitForCondition("UNAUTHORIZED_RESTORE_NOT_DENIED",
+        ()=>restoreStatus.textContent.includes("Operação recusada"),3000);
+      const search=dlg.querySelector('[data-zk1-action="catalog-delta-list"]');
+      const cancel=dlg.querySelector('[data-zk1-action="catalog-delta-list-cancel"]');
+      const progress=dlg.querySelector('[data-zk1-field="catalog-search-progress"]');
+      if(search.tagName!=="BUTTON"||search.tabIndex<0||cancel.tagName!=="BUTTON"
+        ||cancel.tabIndex<0||cancel.disabled!==true||progress.getAttribute("role")!=="status"
+        ||progress.getAttribute("aria-live")!=="polite"
+        ||progress.getAttribute("aria-atomic")!=="true")
+        throw Error("PROTECTED_SEARCH_DOM_CONTRACT_MISSING");
+      search.focus();
+      if(document.activeElement!==search)throw Error("SEARCH_BUTTON_NOT_FOCUSABLE");
+      search.click();
+      if(search.disabled!==true||cancel.disabled!==false)
+        throw Error("PROGRESS_CANCEL_CONTROLS_NOT_TOGGLED");
+      const installed=await waitForProgress(search,cancel,statusField);
+      if(installed.action!=="catalog-delta-list"
+        ||installed.progress!==window.__rootarkUiEvidence.progress
+        ||window.__rootarkUiEvidence.installAttempts!==1)
+        throw Error("FIXTURE_PROGRESS_PATH_MISMATCH:"+JSON.stringify({
+          action:installed.action,installAttempts:window.__rootarkUiEvidence.installAttempts
+        }));
+      window.__rootarkUiEvidence.emitProgress({completed:8,total:16,batch:1});
+      if(window.__rootarkUiEvidence.emitCount!==1
+        ||!progress.textContent.includes("8 de 16 revis"))
+        throw Error("LIVE_PROGRESS_NOT_RENDERED");
+      cancel.focus();
+      if(document.activeElement!==cancel)throw Error("CANCEL_BUTTON_NOT_FOCUSABLE");
+      const rects=[cancel,progress].map(el=>el.getBoundingClientRect());
+      if(rects.some(r=>r.left<0||r.right>innerWidth)||rects[0].bottom>rects[1].top)
+        throw Error("PROGRESS_CONTROLS_LAYOUT_INVALID_"+innerWidth);
+      cancel.click();
+      if(!progress.textContent.includes("Cancelando; nenhuma correspond"))
+        throw Error("CANCEL_STATE_NOT_RENDERED");
+      let lateProgressRejected=false;
+      try{window.__rootarkUiEvidence.emitProgress({completed:16,total:16,batch:2});}
+      catch(_){lateProgressRejected=true;}
+      if(!lateProgressRejected||window.__rootarkUiEvidence.emitCount!==2)
+        throw Error("CANCELLED_SEARCH_ACCEPTED_LATE_PROGRESS");
+      report("EDGE_DELTA_UI_PASS:"+innerWidth);
+    }catch(error){report("EDGE_DELTA_UI_FAIL:"+error.message);}
+  });`;
+  let protectedRequests = 0;
+  const server = http.createServer((request, response) => {
+    response.setHeader("Content-Security-Policy",
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'");
+    const pathname = new URL(request.url, "http://127.0.0.1").pathname;
+    if (pathname.startsWith("/zk-1/v1/")) protectedRequests++;
+    const name = /^\/client\/([a-z0-9-]+)\.js$/.exec(pathname)?.[1];
+    const content = pathname === "/styles/app.css"
+      ? fs.readFileSync(path.join(__dirname, "../public/styles/app.css"), "utf8")
+      : pathname === "/styles/zk1-workspace-content.css"
+        ? fs.readFileSync(path.join(__dirname, "../public/styles/zk1-workspace-content.css"), "utf8")
+        : pathname === "/styles/edge-frame.css" ? hostCss
+        : pathname === "/host" ? hostHtml
+          : pathname === "/workspace" ? html
+      : pathname === "/frame-host.js" ? frameHost
+        : pathname === "/bootstrap.js" ? bootstrap
+        : pathname === "/ui-probe.js" ? probe
+          : name && allowed.has(name)
+            ? name === "rootark-zk1-authenticated-workspace"
+              ? instrumentedSource
+              : fs.readFileSync(path.join(root, name + ".js"), "utf8") : null;
+    response.writeHead(content === null ? 404 : 200, {
+      "Content-Type": pathname === "/host" || pathname === "/workspace"
+        ? "text/html; charset=utf-8"
+        : pathname.startsWith("/styles/") ? "text/css; charset=utf-8"
+          : "text/javascript; charset=utf-8",
+    });
+    response.end(content ?? "");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "zk-delta-normal-edge-"));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+  });
+  for (const [width, height] of [[1280, 900], [390, 844], [320, 800]]) {
+    const result = await promisify(execFile)(edge, ["--headless=new", "--disable-gpu",
+      "--no-first-run", "--disable-extensions", "--no-default-browser-check",
+      "--window-size=" + width + "," + height, "--virtual-time-budget=15000",
+      "--user-data-dir=" + path.join(folder, "edge-" + width), "--dump-dom",
+      "http://127.0.0.1:" + server.address().port + "/host?width=" + width
+        + "&height=" + height], {
+      timeout: 35000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
+    });
+    assert.match(result.stdout, new RegExp("EDGE_DELTA_UI_PASS:" + width
+      + ":frame=" + width + "x" + height + ":inner=" + width + "x" + height
+      + ":visual=" + width + "x" + height));
+    assert.doesNotMatch(result.stdout, /EDGE_DELTA_UI_FAIL/);
+  }
+  assert.equal(protectedRequests, 0,
+    "the synthetic UI fixture must not issue protected API requests");
 });
