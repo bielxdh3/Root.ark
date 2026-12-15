@@ -643,12 +643,13 @@ test("real Edge renders synthetic protected filename progress/cancel DOM flow", 
     "          throw error;",
     "        }",
     "      };",
-    "      window.__rootarkUiEvidence.progress = " + progressCallbacks[0][1] + ";",
+    "      window.__rootarkUiEvidence.installProgress(action, " + progressCallbacks[0][1] + ");",
     "      return;",
     "    }",
   ].join("\n");
   const instrumentedSource = source.replace(testMarker, fixtureBranch + "\n" + testMarker);
   const html = "<!doctype html><meta charset='utf-8'>"
+    + "<meta name='viewport' content='width=device-width, initial-scale=1'>"
     + "<link rel='stylesheet' href='/styles/app.css'>"
     + "<link rel='stylesheet' href='/styles/zk1-workspace-content.css'>"
     + "<section class='protected-client-panel'><p id='protectedClientStatus'></p></section>"
@@ -656,33 +657,144 @@ test("real Edge renders synthetic protected filename progress/cancel DOM flow", 
     + "<script defer src='/bootstrap.js'></script>"
     + "<script defer src='/client/rootark-zk1-authenticated-workspace.js'></script>"
     + "<script defer src='/ui-probe.js'></script>";
-  const bootstrap = "window.RootarkApi={get:async()=>({enabled:true,"
+  const hostHtml = "<!doctype html><meta charset='utf-8'>"
+    + "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+    + "<link rel='stylesheet' href='/styles/edge-frame.css'>"
+    + "<output id='edge-frame-result'>PENDING</output>"
+    + "<iframe id='edge-ui-frame' scrolling='no'></iframe>"
+    + "<script defer src='/frame-host.js'></script>";
+  const hostCss = "html,body{margin:0;padding:0}iframe{display:block;border:0}";
+  const frameHost = [
+    "(() => {",
+    "  const query = new URLSearchParams(location.search);",
+    "  const width = Number(query.get('width'));",
+    "  const height = Number(query.get('height'));",
+    "  const output = document.getElementById('edge-frame-result');",
+    "  const frame = document.getElementById('edge-ui-frame');",
+    "  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {",
+    "    output.textContent = 'EDGE_DELTA_UI_FAIL:INVALID_FRAME_SIZE';",
+    "    return;",
+    "  }",
+    "  let received = false;",
+    "  const timer = setTimeout(() => {",
+    "    if (received) return;",
+    "    output.textContent = 'EDGE_DELTA_UI_FAIL:FRAME_RESULT_TIMEOUT width=' + width",
+    "      + ' height=' + height + ' frame=' + frame.clientWidth + 'x' + frame.clientHeight",
+    "      + ' ready=' + (frame.contentDocument?.readyState || 'none');",
+    "  }, 14000);",
+    "  window.addEventListener('message', (event) => {",
+    "    if (received || event.origin !== location.origin || event.source !== frame.contentWindow) return;",
+    "    const data = event.data;",
+    "    if (!data || data.kind !== 'rootark-edge-ui-result' || typeof data.result !== 'string') return;",
+    "    received = true;",
+    "    clearTimeout(timer);",
+    "    const frameWidth = frame.clientWidth;",
+    "    const frameHeight = frame.clientHeight;",
+    "    const contentWidth = frame.contentWindow.innerWidth;",
+    "    const contentHeight = frame.contentWindow.innerHeight;",
+    "    const visualWidth = frame.contentWindow.visualViewport?.width;",
+    "    const visualHeight = frame.contentWindow.visualViewport?.height;",
+    "    if (frameWidth !== width || frameHeight !== height",
+    "      || contentWidth !== width || contentHeight !== height",
+    "      || visualWidth !== width || visualHeight !== height",
+    "      || data.contentViewport?.innerWidth !== width",
+    "      || data.contentViewport?.innerHeight !== height",
+    "      || data.contentViewport?.visualWidth !== width",
+    "      || data.contentViewport?.visualHeight !== height) {",
+    "      output.textContent = 'EDGE_DELTA_UI_FAIL:FRAME_CONTENT_VIEWPORT_MISMATCH expected='",
+    "        + width + 'x' + height + ' frame=' + frameWidth + 'x' + frameHeight",
+    "        + ' inner=' + contentWidth + 'x' + contentHeight",
+    "        + ' visual=' + visualWidth + 'x' + visualHeight",
+    "        + ' reported=' + JSON.stringify(data.contentViewport);",
+    "      return;",
+    "    }",
+    "    if (data.result === 'EDGE_DELTA_UI_PASS:' + width) {",
+    "      output.textContent = 'EDGE_DELTA_UI_PASS:' + width",
+    "        + ':frame=' + frameWidth + 'x' + frameHeight",
+    "        + ':inner=' + contentWidth + 'x' + contentHeight",
+    "        + ':visual=' + visualWidth + 'x' + visualHeight;",
+    "      return;",
+    "    }",
+    "    output.textContent = data.result;",
+    "  });",
+    "  frame.width = width;",
+    "  frame.height = height;",
+    "  frame.src = '/workspace?width=' + width + '&height=' + height;",
+    "})();",
+  ].join('\n');
+  const bootstrap = "document.cookie='rootark_csrf=fixture-csrf; path=/';"
+    + "window.RootarkApi={get:async()=>({enabled:true,"
     + "securityVersion:2,signedHistoryRequired:true,opaqueCatalogV1:true})};"
-    + "window.__rootarkUiEvidence={enabled:true,progress:null,emitProgress(payload){"
+    + "let resolveProgressReady;window.__rootarkUiEvidence={enabled:true,progress:null,"
+    + "installAttempts:0,action:null,emitCount:0,progressReady:new Promise(resolve=>{"
+    + "resolveProgressReady=resolve;}),installProgress(action,progress){"
+    + "if(this.installAttempts!==0||typeof progress!=='function')"
+    + "throw Error('FIXTURE_PROGRESS_INSTALL_INVALID');this.installAttempts++;"
+    + "this.action=action;this.progress=progress;resolveProgressReady({action,progress});},"
+    + "emitProgress(payload){"
     + "if(typeof this.progress!=='function')throw Error('FIXTURE_PROGRESS_NOT_READY');"
-    + "return this.progress(payload);}};";
+    + "this.emitCount++;return this.progress(payload);}};";
   const probe = `window.addEventListener("load", async()=>{
     const out=document.getElementById("edge-delta-ui-result");
-    const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    const waitForCondition=(description,read,timeoutMs)=>new Promise((resolve,reject)=>{
+      let finished=false,observer,timer;
+      const finish=(error,value)=>{
+        if(finished)return;
+        finished=true;
+        clearTimeout(timer);
+        observer.disconnect();
+        error?reject(error):resolve(value);
+      };
+      const check=()=>{
+        try{const value=read();if(value)finish(null,value);}
+        catch(error){finish(error);}
+      };
+      observer=new MutationObserver(check);
+      observer.observe(document.documentElement,{attributes:true,characterData:true,
+        childList:true,subtree:true});
+      timer=setTimeout(()=>finish(Error("FIXTURE_WAIT_TIMEOUT:"+description+":"+JSON.stringify({
+        width:innerWidth,height:innerHeight,output:out.textContent.slice(0,120),
+        status:document.querySelector('[data-zk1-field="status"]')?.textContent.slice(0,120)||""
+      }))),timeoutMs);
+      check();
+    });
+    const waitForProgress=(search,cancel,statusField)=>new Promise((resolve,reject)=>{
+      const evidence=window.__rootarkUiEvidence;
+      const timer=setTimeout(()=>reject(Error("FIXTURE_PROGRESS_NOT_READY:"+JSON.stringify({
+        action:evidence.action,installAttempts:evidence.installAttempts,
+        callbackInstalled:typeof evidence.progress==="function",
+        searchDisabled:search.disabled,cancelDisabled:cancel.disabled,
+        status:statusField.textContent.slice(0,120),
+        contentViewport:{innerWidth,innerHeight,visualWidth:visualViewport?.width,
+          visualHeight:visualViewport?.height}
+      }))),2400);
+      evidence.progressReady.then((installed)=>{clearTimeout(timer);resolve(installed);},
+        (error)=>{clearTimeout(timer);reject(error);});
+    });
+    const report=result=>{
+      out.textContent=result;
+      parent.postMessage({kind:"rootark-edge-ui-result",result,
+        contentViewport:{innerWidth,innerHeight,visualWidth:visualViewport?.width,
+          visualHeight:visualViewport?.height}},location.origin);
+    };
     try{
       window.dispatchEvent(new Event("rootark:workspace-rendered"));
-      let opener=null;
-      for(let i=0;i<80;i++){
-        opener=document.getElementById("zk1-workspace-open");
-        if(opener)break;
-        await sleep(30);
-      }
-      if(!opener)throw Error("CAPABILITY_GATE_MISSING");
+      const opener=await waitForCondition("CAPABILITY_GATE_MISSING",
+        ()=>document.getElementById("zk1-workspace-open"),2400);
       opener.click();
-      let dlg;
-      for(let i=0;i<80;i++){
-        dlg=document.querySelector("dialog.zk1-workspace-dialog");
-        if(dlg?.open)break;
-        await sleep(30);
-      }
-      if(!dlg?.open)throw Error("NOT_AUTHENTICATED_ENTRY");
+      const dlg=await waitForCondition("NOT_AUTHENTICATED_ENTRY",()=>{
+        const candidate=document.querySelector("dialog.zk1-workspace-dialog");
+        return candidate?.open?candidate:null;
+      },2400);
       const expectedWidth=Number(new URLSearchParams(location.search).get("width"));
-      if(innerWidth!==expectedWidth)throw Error("VIEWPORT_WIDTH_MISMATCH_"+innerWidth);
+      const expectedHeight=Number(new URLSearchParams(location.search).get("height"));
+      const measuredViewport={innerWidth,innerHeight,visualWidth:visualViewport?.width,
+        visualHeight:visualViewport?.height};
+      if(measuredViewport.innerWidth!==expectedWidth
+        ||measuredViewport.innerHeight!==expectedHeight
+        ||measuredViewport.visualWidth!==expectedWidth
+        ||measuredViewport.visualHeight!==expectedHeight)
+        throw Error("CONTENT_VIEWPORT_MISMATCH_"+JSON.stringify(measuredViewport));
       const names=["catalog-delta-anchor","catalog-delta-list","catalog-delta-pull",
         "catalog-delta-import","catalog-delta-publish"];
       for(const name of names){
@@ -701,28 +813,20 @@ test("real Edge renders synthetic protected filename progress/cancel DOM flow", 
       const consent=dlg.querySelector('[data-zk1-field="catalog-delta-opt-in"]');
       if(!consent || consent.checked)throw Error("SILENT_AUTO_SYNC");
       dlg.querySelector('[data-zk1-action="catalog-delta-import"]').click();
-      for(let i=0;i<100;i++){
-        if(dlg.querySelector('[data-zk1-field="status"]').textContent
-          .includes("Operação recusada"))break;
-        await sleep(30);
-      }
-      if(!dlg.querySelector('[data-zk1-field="status"]').textContent
-        .includes("Operação recusada"))throw Error("UNCONSENTED_IMPORT_NOT_DENIED");
+      const statusField=dlg.querySelector('[data-zk1-field="status"]');
+      await waitForCondition("UNCONSENTED_IMPORT_NOT_DENIED",
+        ()=>statusField.textContent.includes("Operação recusada"),3000);
       const restore=dlg.querySelector('[data-zk1-action="catalog-delta-restore"]');
       if(!restore)throw Error("HISTORICAL_RESTORE_ACTION_MISSING");
-      for(let i=0;i<100&&restore.disabled;i++)await sleep(30);
-      if(restore.disabled)throw Error("HISTORICAL_RESTORE_STILL_BUSY");
+      await waitForCondition("HISTORICAL_RESTORE_STILL_BUSY",
+        ()=>restore.disabled?null:restore,3000);
       const restoreStatus=dlg.querySelector('[data-zk1-field="status"]');
       restoreStatus.textContent="RESTORE_NOT_DISPATCHED";
       restore.click();
       if(restoreStatus.textContent==="RESTORE_NOT_DISPATCHED")
         throw Error("HISTORICAL_RESTORE_SILENT_NOOP");
-      for(let i=0;i<100;i++){
-        if(restoreStatus.textContent.includes("Operação recusada"))break;
-        await sleep(30);
-      }
-      if(!restoreStatus.textContent.includes("Operação recusada"))
-        throw Error("UNAUTHORIZED_RESTORE_NOT_DENIED");
+      await waitForCondition("UNAUTHORIZED_RESTORE_NOT_DENIED",
+        ()=>restoreStatus.textContent.includes("Operação recusada"),3000);
       const search=dlg.querySelector('[data-zk1-action="catalog-delta-list"]');
       const cancel=dlg.querySelector('[data-zk1-action="catalog-delta-list-cancel"]');
       const progress=dlg.querySelector('[data-zk1-field="catalog-search-progress"]');
@@ -736,8 +840,16 @@ test("real Edge renders synthetic protected filename progress/cancel DOM flow", 
       search.click();
       if(search.disabled!==true||cancel.disabled!==false)
         throw Error("PROGRESS_CANCEL_CONTROLS_NOT_TOGGLED");
+      const installed=await waitForProgress(search,cancel,statusField);
+      if(installed.action!=="catalog-delta-list"
+        ||installed.progress!==window.__rootarkUiEvidence.progress
+        ||window.__rootarkUiEvidence.installAttempts!==1)
+        throw Error("FIXTURE_PROGRESS_PATH_MISMATCH:"+JSON.stringify({
+          action:installed.action,installAttempts:window.__rootarkUiEvidence.installAttempts
+        }));
       window.__rootarkUiEvidence.emitProgress({completed:8,total:16,batch:1});
-      if(!progress.textContent.includes("8 de 16 revis"))
+      if(window.__rootarkUiEvidence.emitCount!==1
+        ||!progress.textContent.includes("8 de 16 revis"))
         throw Error("LIVE_PROGRESS_NOT_RENDERED");
       cancel.focus();
       if(document.activeElement!==cancel)throw Error("CANCEL_BUTTON_NOT_FOCUSABLE");
@@ -750,31 +862,36 @@ test("real Edge renders synthetic protected filename progress/cancel DOM flow", 
       let lateProgressRejected=false;
       try{window.__rootarkUiEvidence.emitProgress({completed:16,total:16,batch:2});}
       catch(_){lateProgressRejected=true;}
-      if(!lateProgressRejected)throw Error("CANCELLED_SEARCH_ACCEPTED_LATE_PROGRESS");
-      out.textContent="EDGE_DELTA_UI_PASS:"+innerWidth;
-    }catch(error){out.textContent="EDGE_DELTA_UI_FAIL:"+error.message;}
+      if(!lateProgressRejected||window.__rootarkUiEvidence.emitCount!==2)
+        throw Error("CANCELLED_SEARCH_ACCEPTED_LATE_PROGRESS");
+      report("EDGE_DELTA_UI_PASS:"+innerWidth);
+    }catch(error){report("EDGE_DELTA_UI_FAIL:"+error.message);}
   });`;
   let protectedRequests = 0;
   const server = http.createServer((request, response) => {
     response.setHeader("Content-Security-Policy",
-      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'");
-    if (/\/zk-1\/v1\/(catalog|content)\//.test(request.url)) protectedRequests++;
-    const name = /^\/client\/([a-z0-9-]+)\.js$/.exec(request.url)?.[1];
-    const content = request.url === "/styles/app.css"
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'");
+    const pathname = new URL(request.url, "http://127.0.0.1").pathname;
+    if (pathname.startsWith("/zk-1/v1/")) protectedRequests++;
+    const name = /^\/client\/([a-z0-9-]+)\.js$/.exec(pathname)?.[1];
+    const content = pathname === "/styles/app.css"
       ? fs.readFileSync(path.join(__dirname, "../public/styles/app.css"), "utf8")
-      : request.url === "/styles/zk1-workspace-content.css"
+      : pathname === "/styles/zk1-workspace-content.css"
         ? fs.readFileSync(path.join(__dirname, "../public/styles/zk1-workspace-content.css"), "utf8")
-        : request.url === "/" || request.url.startsWith("/?width=") ? html
-      : request.url === "/bootstrap.js" ? bootstrap
-        : request.url === "/ui-probe.js" ? probe
+        : pathname === "/styles/edge-frame.css" ? hostCss
+        : pathname === "/host" ? hostHtml
+          : pathname === "/workspace" ? html
+      : pathname === "/frame-host.js" ? frameHost
+        : pathname === "/bootstrap.js" ? bootstrap
+        : pathname === "/ui-probe.js" ? probe
           : name && allowed.has(name)
             ? name === "rootark-zk1-authenticated-workspace"
               ? instrumentedSource
               : fs.readFileSync(path.join(root, name + ".js"), "utf8") : null;
     response.writeHead(content === null ? 404 : 200, {
-      "Content-Type": request.url === "/" || request.url.startsWith("/?width=")
+      "Content-Type": pathname === "/host" || pathname === "/workspace"
         ? "text/html; charset=utf-8"
-        : request.url.startsWith("/styles/") ? "text/css; charset=utf-8"
+        : pathname.startsWith("/styles/") ? "text/css; charset=utf-8"
           : "text/javascript; charset=utf-8",
     });
     response.end(content ?? "");
@@ -790,10 +907,13 @@ test("real Edge renders synthetic protected filename progress/cancel DOM flow", 
       "--no-first-run", "--disable-extensions", "--no-default-browser-check",
       "--window-size=" + width + "," + height, "--virtual-time-budget=15000",
       "--user-data-dir=" + path.join(folder, "edge-" + width), "--dump-dom",
-      "http://127.0.0.1:" + server.address().port + "/?width=" + width], {
+      "http://127.0.0.1:" + server.address().port + "/host?width=" + width
+        + "&height=" + height], {
       timeout: 35000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
     });
-    assert.match(result.stdout, new RegExp("EDGE_DELTA_UI_PASS:" + width));
+    assert.match(result.stdout, new RegExp("EDGE_DELTA_UI_PASS:" + width
+      + ":frame=" + width + "x" + height + ":inner=" + width + "x" + height
+      + ":visual=" + width + "x" + height));
     assert.doesNotMatch(result.stdout, /EDGE_DELTA_UI_FAIL/);
   }
   assert.equal(protectedRequests, 0,
