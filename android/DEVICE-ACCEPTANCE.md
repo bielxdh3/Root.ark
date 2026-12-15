@@ -57,9 +57,9 @@ claimed. JVM tests and the debug APK build do not replace these checks.
 - Keyguard: `dumpsys trust` reported `secure=false` and `deviceLocked=0`.
   After wake and `wm dismiss-keyguard`, WindowManager reported
   `isKeyguardShowing=false`. No PIN was requested or entered.
-- Display power: `stay_on_while_plugged_in` was `7` before the run. The display
-  was set to stay on over USB for the round and restored to false afterward;
-  the final setting read back as `0`.
+- Display power: `stay_on_while_plugged_in` was `7` before the run. It was set
+  to stay on over USB for the round, then set to off (`0`) afterward; the
+  recorded starting value `7` was not restored.
 - App availability: package-specific PackageManager lookup reported
   `Unable to find package: dev.rootark.android`; a launch attempt reported
   `No activities found to run`. No APK was installed.
