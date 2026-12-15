@@ -1,10 +1,11 @@
 # Android physical-device acceptance
 
-Status: **incomplete.** The supplied APK was verified and installed on the
-Fossibot, but a trusted HTTPS endpoint could not be made reachable and the app
-remained behind Android keyguard. No authenticated list, TOTP login, or protected
-viewer result is claimed. JVM tests and the debug APK build do not replace these
-checks (see [README](README.md#verification-and-remaining-gaps)).
+Status: **incomplete.** Round 1 records a verified APK installation, but Round 2
+found no trusted HTTPS certificate path and no launchable app under the
+`dev.rootark.android` package on the Fossibot. No authenticated list, TOTP
+login, protected viewer, screenshot/task switcher, or backup-transfer result is
+claimed. JVM tests and the debug APK build do not replace these checks (see
+[README](README.md#verification-and-remaining-gaps)).
 
 ## Prerequisites
 
@@ -49,22 +50,50 @@ checks (see [README](README.md#verification-and-remaining-gaps)).
   swipe left the device on the keyguard/notification shade. No credential was
   requested or entered.
 
+### Round 2 run record — 2026-12-15
+
+- Starting checkpoint: branch `bielxdh3/root-64-fossibot-acceptance`, SHA
+  `ae6c246075b313b067884cfe9a31dcc389d2d2ef`; the worktree was clean before
+  device work.
+- Keyguard: `dumpsys trust` reported `secure=false` and `deviceLocked=0`.
+  After wake and `wm dismiss-keyguard`, WindowManager reported
+  `isKeyguardShowing=false`. No PIN was requested or entered.
+- Display power: `stay_on_while_plugged_in` was `7` before the run. The display
+  was set to stay on over USB for the round and restored to false afterward;
+  the final setting read back as `0`.
+- App availability: package-specific PackageManager lookup reported
+  `Unable to find package: dev.rootark.android`; a launch attempt reported
+  `No activities found to run`. No APK was installed.
+- HTTPS fallback: Tailscale `1.106.5` was running and the device peer was
+  online. `tailscale serve status` had no Serve configuration. Tailscale
+  certificate issuance returned `500 Internal Server Error: your Tailscale
+  account does not support getting TLS certs`. No currently valid matching
+  certificate was found in the Windows user or machine personal stores, and
+  the worktree search found no PEM/CRT/CER/PFX/P12 certificate. No server or Serve
+  route was created, no existing route was changed, and no CA or trust bypass
+  was used.
+- Because no trusted HTTPS path was available, this round did not send login,
+  TOTP, or metadata requests. The fallback checks 3, 7, and 12 could not start:
+  the app package was absent, so there was no authenticated inventory row or
+  viewer for check 3, no MainActivity for screenshot/task-switcher inspection
+  in check 7, and no app-private directory or backup operation for check 12.
+
 ## Checklist
 
 | # | Check | Expected | Result |
 |---|---|---|---|
-| 1 | HTTPS login and TOTP on a real network | Succeeds; cleartext and invalid certificates are refused | **Blocked:** no trusted HTTPS origin reached the device, and keyguard prevented app interaction. No login or TOTP request was sent. |
-| 2 | Paged metadata list | Pages load; 401, 403 and 409 behave as documented | **Blocked:** no authenticated app session or device list request; 401/403/409 were not exercised on the handset. The available fixture is synthetic and the local service received only its health check. |
-| 3 | Protected content without enrollment | Blocked screen, no plaintext | **Blocked:** no authenticated inventory row was available to select. Source review confirms `showProtectedObject` uses the blocked state when `VerifiedTextPreview.isAvailable` is false. |
+| 1 | HTTPS login and TOTP on a real network | Succeeds; cleartext and invalid certificates are refused | **Blocked in rounds 1 and 2:** no trusted HTTPS origin reached the device. Round 2 Tailscale certificate issuance failed because the account does not support TLS certificates; no matching alternate certificate was available. No login or TOTP request was sent. |
+| 2 | Paged metadata list | Pages load; 401, 403 and 409 behave as documented | **Blocked in rounds 1 and 2:** no trusted HTTPS app session; 401/403/409 were not exercised on the handset. No metadata request was sent in Round 2. |
+| 3 | Protected content without enrollment | Blocked screen, no plaintext | **Blocked:** no authenticated inventory row was available to select. Round 2 also found the app package absent, so no protected viewer was opened. Prior source review says `showProtectedObject` uses the blocked state when `VerifiedTextPreview.isAvailable` is false. |
 | 4 | Keystore key security level (`KeyInfo`) | Hardware-backed, user authentication required, bounded validity window | **aguarda bloqueio de tela**: `AndroidKeySecurityPolicy` requires TEE or StrongBox, hardware-enforced device credential, and a 30-second validity window. No key was created or inspected on device. |
 | 5 | Protected read after the validity window | Asks for PIN or biometric again | **aguarda bloqueio de tela**: the key is configured for device-credential authentication with a 30-second window; no credential prompt was triggered. |
 | 6 | Protected read with valid enrollment | Verified text preview of at most 64 KiB | **aguarda bloqueio de tela**: requires device credential and an owner-approved V2 enrollment package; no package was imported. |
-| 7 | Screenshot and task switcher | Content hidden (`FLAG_SECURE`) | **Partial:** WindowManager reported `SECURE` on `MainActivity`. Screenshot and task-switcher preview were not visually checked while keyguard remained active. |
+| 7 | Screenshot and task switcher | Content hidden (`FLAG_SECURE`) | **Partial:** the prior WindowManager observation reported `SECURE` on `MainActivity`; screenshot and task-switcher preview were not visually checked. Round 2 could not launch the app because its package was absent. |
 | 8 | Background, logout, restart | Session, preview and ciphertext cache are gone | **Session portion blocked:** no authenticated session was established. Preview/cache/restart remainder: **aguarda bloqueio de tela**. Source review confirms `onStop` calls `clearSensitiveState`, which clears session, preview, offline inventory, and ciphertext cache. |
 | 9 | Owner floor after reboot | Persists; a stale or revoked grant is refused | **aguarda bloqueio de tela**: no owner floor was provisioned or tested across reboot. |
 | 10 | Floor file removed or replaced | Access denied, no silent re-enrollment | **aguarda bloqueio de tela**: no floor file was modified. |
 | 11 | Floor lock via `Os.open` and `fstat` | Descriptor identity matches; no descriptor leak over repeated reads | **aguarda bloqueio de tela**: source uses `O_NOFOLLOW` / `O_CLOEXEC`, `fstat`, and explicit descriptor close; repeated device reads were not run. |
-| 12 | App-private storage and backup | Not readable by other apps, excluded from backup | **Partial:** shell UID received `Permission denied` for the app-private directory; PackageManager flags omitted `ALLOW_BACKUP`. Source manifest sets `allowBackup=false` and excludes app data in backup/device-transfer rules. No second-app probe or backup transfer was run. |
+| 12 | App-private storage and backup | Not readable by other apps, excluded from backup | **Partial:** the prior shell UID check received `Permission denied` for the app-private directory; PackageManager flags omitted `ALLOW_BACKUP`. Source manifest sets `allowBackup=false` and excludes app data in backup/device-transfer rules. No second-app probe or backup transfer was run; Round 2 found the app package absent and performed no private-storage or backup operation. |
 
 ## Source checks for screen-lock-dependent cases
 
