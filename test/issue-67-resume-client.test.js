@@ -252,6 +252,20 @@ test("#67: pause-review adapter rejects a server response that includes filename
   await assert.rejects(adapter.pauseReview("device-a"), /Unknown sync pause review response field/i);
 });
 
+test("#67 P3: pause-review adapter accepts capacity-triggered pause reviews", async () => {
+  const expected = {
+    protocolVersion: 2, deviceId: "device-a", paused: true,
+    reason: "capacity_limit", limit: 1, windowMs: 60000,
+    evidenceAvailable: false, destructiveEvents: 0, affectedObjectCount: 0,
+    affectedObjects: [], truncated: false,
+  };
+  const adapter = createOpaqueSyncAdapter({ baseUrl: "https://example.invalid",
+    fetchImpl: async () => new Response(JSON.stringify(expected),
+      { status: 200, headers: { "content-type": "application/json" } }),
+  });
+  assert.deepEqual(await adapter.pauseReview("device-a"), expected);
+});
+
 test("#67: pause-review adapter reports when legacy pause evidence is unavailable", async () => {
   const payload = {
     protocolVersion: 2, deviceId: "device-a", paused: true,

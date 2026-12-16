@@ -687,7 +687,8 @@ class SyncObjectStore {
     if (!bucket) {
       if (Object.keys(buckets).length >= maxKeys) pruneExpired();
       if (Object.keys(buckets).length >= maxKeys) {
-        return { exceeded: true, objectExceeded: false, limit: maxDestructive, windowMs, objectLimit: maxPerObject };
+        return { exceeded: true, reason: "capacity_limit", objectExceeded: false,
+          limit: maxKeys, windowMs, objectLimit: maxPerObject };
       }
       bucket = { events: [], objects: {} };
       setOwnRecord(buckets, deviceKey, bucket);
@@ -704,16 +705,21 @@ class SyncObjectStore {
         .reduce((total, entry) => total + Object.keys(entry.objects).length, 0);
       if (objectCount() >= maxKeys) pruneExpired();
       if (objectCount() >= maxKeys) {
-        return { exceeded: true, objectExceeded: true, limit: maxDestructive, windowMs, objectLimit: maxPerObject };
+        return { exceeded: true, reason: "capacity_limit", objectExceeded: false,
+          limit: maxKeys, windowMs, objectLimit: maxPerObject };
       }
       objectEvents = [];
     }
     objectEvents = live(objectEvents);
     objectEvents.push(at);
     setOwnRecord(bucket.objects, objectKey, objectEvents.slice(-(maxPerObject + 1)));
-    return { exceeded: bucket.events.length > maxDestructive || objectEvents.length > maxPerObject,
-      objectExceeded: objectEvents.length > maxPerObject,
-      limit: maxDestructive, windowMs, objectLimit: maxPerObject };
+    const deviceExceeded = bucket.events.length > maxDestructive;
+    const objectExceeded = objectEvents.length > maxPerObject;
+    return { exceeded: deviceExceeded || objectExceeded,
+      reason: objectExceeded ? "object_burst" : deviceExceeded ? "destructive_burst" : null,
+      objectExceeded,
+      limit: objectExceeded ? maxPerObject : maxDestructive,
+      windowMs, objectLimit: maxPerObject };
   }
 
   async put(username, input) {
@@ -810,11 +816,11 @@ class SyncObjectStore {
       if (destructive) {
         const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at);
         if (burst.exceeded) {
-          const limit = burst.objectExceeded ? burst.objectLimit : burst.limit;
+          const limit = burst.limit;
           ensureOwnMap(user, "pausedDevices");
           user.pausedDevices[pausedKey(input.deviceId)] = {
             pausedAt: new Date(at).toISOString(), pauseNonce: crypto.randomUUID(),
-            reason: burst.objectExceeded ? "object_burst" : "destructive_burst",
+            reason: burst.reason,
             limit, windowMs: burst.windowMs,
             reviewSummary: summarizePauseEvidence(
               ownRecord(user.burstCounters, pausedKey(input.deviceId)), at, burst.windowMs),
@@ -941,7 +947,7 @@ class SyncObjectStore {
         }
         const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at);
         if (burst.exceeded) {
-          const limit = burst.objectExceeded ? burst.objectLimit : burst.limit;
+          const limit = burst.limit;
           // Persist the sticky protective pause and attempt counters ONLY,
           // never the staged object/seen/version changes of either member.
           setOwnRecord(committedUser, "burstCounters", user.burstCounters);
@@ -949,7 +955,7 @@ class SyncObjectStore {
             pausedKey(input.deviceId), {
               pausedAt: new Date(at).toISOString(),
               pauseNonce: crypto.randomUUID(),
-              reason: burst.objectExceeded ? "object_burst" : "destructive_burst",
+              reason: burst.reason,
               limit, windowMs: burst.windowMs,
               reviewSummary: summarizePauseEvidence(
                 ownRecord(user.burstCounters, pausedKey(input.deviceId)), at, burst.windowMs),

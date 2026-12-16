@@ -403,7 +403,7 @@
         const evidenceAvailable = payload.evidenceAvailable === undefined
           ? Boolean(payload.destructiveEvents || payload.affectedObjectCount)
           : payload.evidenceAvailable;
-        if (!new Set(["destructive_burst", "object_burst", "unknown"]).has(payload.reason)
+        if (!new Set(["destructive_burst", "object_burst", "capacity_limit", "unknown"]).has(payload.reason)
           || !Number.isSafeInteger(payload.limit) || payload.limit < 1
           || !Number.isSafeInteger(payload.windowMs) || payload.windowMs < 1
           || typeof evidenceAvailable !== "boolean"

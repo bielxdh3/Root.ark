@@ -10,9 +10,11 @@ const path = require("node:path");
 const test = require("node:test");
 
 const protocol = require("../sync-client/rootark-sync-protocol");
+const { createAuthorizationProof } = require("../sync-client/rootark-sync-authorization");
 const { SyncObjectStore, registerSyncRoutes } = require("../src/routes/sync");
 const { applySyncResumeAccountProof } = require("../src/services/syncResumeAccountProof");
 const { DEFAULT_MAX_DESTRUCTIVE, DEFAULT_WINDOW_MS, createSyncBurstGuard } = require("../src/services/syncBurstGuard");
+const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
 
 // ---- unit tests of the metadata-only guard ----
 
@@ -1425,6 +1427,8 @@ test("issue 67 store: durable device-key capacity returns a pause decision witho
   const full = await record("device-b", "object-b", 1001);
   assert.equal(full.exceeded, true);
   assert.equal(full.objectExceeded, false);
+  assert.equal(full.reason, "capacity_limit");
+  assert.equal(full.limit, 1);
 
   const restarted = await new SyncObjectStore(storagePath, { burstGuard }).open();
   const buckets = restarted.state.users.alice.burstCounters;
@@ -1444,12 +1448,117 @@ test("issue 67 store: durable object-key capacity returns a pause decision witho
   assert.equal((await record("object-a", 1000)).exceeded, false);
   const full = await record("object-b", 1001);
   assert.equal(full.exceeded, true);
-  assert.equal(full.objectExceeded, true);
+  assert.equal(full.objectExceeded, false, "capacity exhaustion did not cross the per-object burst threshold");
+  assert.equal(full.reason, "capacity_limit");
+  assert.equal(full.limit, 1);
 
   const restarted = await new SyncObjectStore(storagePath, { burstGuard }).open();
   const bucket = restarted.state.users.alice.burstCounters["d:device-a"];
   assert.deepEqual(bucket.events, [1000, 1001]);
   assert.deepEqual(bucket.objects, { "o:object-a": [1000] });
+});
+
+test("issue 67 store: capacity pauses report the capacity reason and key limit", async (t) => {
+  for (const scenario of [
+    { name: "device table", overflowingDevice: "device-b", overflowingObject: "object-2" },
+    { name: "object table", overflowingDevice: "device-a", overflowingObject: "object-2" },
+  ]) {
+    await t.test(scenario.name, async (child) => {
+      const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-capacity-review-"));
+      child.after(() => fsp.rm(dir, { recursive: true, force: true }));
+      const burstGuard = createSyncBurstGuard({
+        maxDestructive: 8, maxPerObject: 16, windowMs: 600000, maxKeys: 1, env: {},
+      });
+      const store = await new SyncObjectStore(path.join(dir, "objects.json"), { burstGuard }).open();
+      const key = crypto.randomBytes(32);
+      const first = createFor(1, key);
+      const second = createFor(2, key);
+      assert.equal((await store.put("alice", first)).kind, "stored");
+      assert.equal((await store.put("alice", second)).kind, "stored");
+
+      const update = (created, deviceId) => protocol.createOperation({
+        operation: "update", objectId: created.objectId, fileId: created.fileId,
+        versionId: `${created.objectId}-v2`, operationId: `${created.objectId}-${deviceId}-update`,
+        deviceId, keyEpoch: "epoch-1", compartmentId: "private",
+        revision: { counter: 2, deviceId }, baseRevision: created.revision,
+        metadata: { path: created.metadata.path, name: created.metadata.name, size: 4 },
+        plaintext: Buffer.from("updated"), fileKey: key,
+      });
+
+      assert.equal((await store.put("alice", update(first, "device-a"))).kind, "stored");
+      const attempted = await store.put("alice", update(second, scenario.overflowingDevice));
+      assert.equal(attempted.kind, "paused", "capacity pressure must remain fail-closed");
+      assert.equal(store.list("alice", scenario.overflowingObject)[0].revision.counter, 1,
+        "the rejected destructive operation must not change the current object");
+
+      const review = store.pauseReview("alice", scenario.overflowingDevice);
+      assert.equal(review.paused, true);
+      assert.equal(review.reason, "capacity_limit");
+      assert.equal(review.limit, 1, "the review must report the configured key capacity, not a burst threshold");
+    });
+  }
+});
+
+test("issue 67 signed batch: capacity pauses retain the capacity reason and limit", async (t) => {
+  const dir = process.platform === "win32"
+    ? path.join(process.env.LOCALAPPDATA, `rootark-issue67-signed-capacity-${crypto.randomBytes(8).toString("hex")}`)
+    : await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-signed-capacity-"));
+  if (process.platform === "win32") ensureWindowsChunkUploadRoot(dir);
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const burstGuard = createSyncBurstGuard({
+    maxDestructive: 8, maxPerObject: 16, windowMs: 600000, maxKeys: 1, env: {},
+  });
+  const store = await new SyncObjectStore(path.join(dir, "objects.json"), {
+    atomicDeviceRegistry: true, burstGuard,
+  }).open();
+  const signers = new Map(["device-a", "device-b"].map((deviceId) => [
+    deviceId, crypto.generateKeyPairSync("ed25519"),
+  ]));
+  const fileKeys = new Map(["object-a", "object-b"].map((objectId) => [
+    objectId, crypto.randomBytes(32),
+  ]));
+  const publicKey = (deviceId) => signers.get(deviceId).publicKey
+    .export({ format: "der", type: "spki" }).toString("base64url");
+  let epoch = (await store.enrollDevice({
+    username: "alice", deviceId: "device-a", publicKey: publicKey("device-a"), expectedEpoch: 0,
+  })).epoch;
+  epoch = (await store.enrollDevice({
+    username: "alice", deviceId: "device-b", publicKey: publicKey("device-b"), expectedEpoch: epoch,
+  })).epoch;
+
+  const make = async (operation, objectId, deviceId, counter, baseRevision, metadata) => {
+    const input = protocol.createOperation({
+      operation, objectId, fileId: `file-${objectId}`, versionId: `${objectId}-v${counter}`,
+      operationId: `${operation}-${objectId}-${deviceId}-${counter}`,
+      deviceId, keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId }, baseRevision,
+      metadata, plaintext: Buffer.from("disposable ciphertext"), fileKey: fileKeys.get(objectId),
+    });
+    const signer = signers.get(deviceId);
+    input.authorization = await createAuthorizationProof(input, {
+      username: "alice", publicKey: publicKey(deviceId), privateKey: signer.privateKey,
+      expiresAt: Date.now() + 60000,
+    });
+    return input;
+  };
+
+  const createA = await make("create", "object-a", "device-a", 1, null, { path: "a.txt" });
+  const createB = await make("create", "object-b", "device-a", 1, null, { path: "b.txt" });
+  assert.equal((await store.put("alice", createA)).kind, "stored");
+  assert.equal((await store.put("alice", createB)).kind, "stored");
+  const updateA = await make("update", "object-a", "device-a", 2, createA.revision, { path: "a.txt" });
+  assert.equal((await store.put("alice", updateA)).kind, "stored");
+  const before = store.list("alice");
+
+  const deleted = await make("delete", "object-a", "device-b", 3, updateA.revision, { path: "a.txt" });
+  const moved = await make("move", "object-b", "device-b", 2, createB.revision,
+    { path: "a.txt", sourcePath: "b.txt" });
+  assert.equal((await store.putSignedBatch("alice", [deleted, moved])).kind, "paused");
+  assert.deepEqual(store.list("alice"), before, "capacity rejection must preserve both batch objects");
+
+  const review = store.pauseReview("alice", "device-b");
+  assert.equal(review.reason, "capacity_limit");
+  assert.equal(review.limit, 1);
 });
 
 async function raceTwoDeviceResumes(t, codeForAccount) {
