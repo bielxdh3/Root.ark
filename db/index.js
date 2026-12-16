@@ -85,7 +85,10 @@ function getDatabasePath() {
   return path.resolve(ROOT_DIR, configured);
 }
 
-function getDb() {
+function getDb({ allowWhenDisabled = false } = {}) {
+  if (!allowWhenDisabled && !isDbEnabled()) {
+    throw Object.assign(new Error("SQLite storage is disabled"), { code: "DATABASE_DISABLED" });
+  }
   if (dbInstance) {
     refreshStrictSyncMode(dbInstance);
     return dbInstance;
@@ -110,9 +113,11 @@ function getDb() {
     database.pragma("synchronous = FULL");
     refreshStrictSyncMode(database);
     database.pragma("foreign_keys = ON");
+    database.pragma("trusted_schema = OFF");
     if (String(database.pragma("journal_mode", { simple: true })).toLowerCase() !== "wal"
-      || database.pragma("synchronous", { simple: true }) !== 2) {
-      throw new Error("SQLite recovery store requires durable WAL/FULL");
+      || database.pragma("synchronous", { simple: true }) !== 2
+      || database.pragma("trusted_schema", { simple: true }) !== 0) {
+      throw new Error("SQLite main database requires durable WAL/FULL and trusted_schema=OFF");
     }
     dbInstance = database;
     return dbInstance;

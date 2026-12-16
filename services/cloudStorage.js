@@ -283,13 +283,32 @@ function createCloudStorage(options = {}) {
   function folder() { if (!options.gdrive?.folderId) throw cloudError("configuration", "Google Drive folder is not configured"); return options.gdrive.folderId; }
   function escapeQuery(value) { return String(value).replace(/\\/g, "\\\\").replace(/'/g, "\\'"); }
   async function findDriveFile(cloudKey, folderId, area, signal = undefined) {
-    const result = await (await drive()).files.list({
-      q: `appProperties has { key='rootArkKey' and value='${escapeQuery(cloudKey)}' } and trashed=false`,
-      fields: "files(id,name,parents,appProperties)",
-      spaces: "drive",
-      pageSize: 100,
-    }, signal ? { signal } : undefined);
-    const files = result.data.files || [];
+    const files = [];
+    const visited = new Set();
+    let pageToken;
+    let pages = 0;
+    while (true) {
+      if (++pages > 1000) throw cloudError("provider_error", "Drive lookup page limit exceeded");
+      const result = await (await drive()).files.list({
+        q: `appProperties has { key='rootArkKey' and value='${escapeQuery(cloudKey)}' } and trashed=false`,
+        fields: "nextPageToken,files(id,name,parents,appProperties)",
+        spaces: "drive",
+        pageSize: 100,
+        pageToken,
+      }, signal ? { signal } : undefined);
+      const pageFiles = result?.data?.files || [];
+      if (!Array.isArray(pageFiles) || pageFiles.length > 100) {
+        throw cloudError("provider_error", "Invalid Drive lookup page");
+      }
+      files.push(...pageFiles);
+      const nextToken = result?.data?.nextPageToken;
+      if (nextToken == null) break;
+      if (typeof nextToken !== "string" || !nextToken || nextToken.length > 4096 || visited.has(nextToken)) {
+        throw cloudError("provider_error", "Invalid Drive lookup page token");
+      }
+      visited.add(nextToken);
+      pageToken = nextToken;
+    }
     for (const file of files) assertDriveFileOwnership(file, cloudKey, folderId, area);
     return files.sort((a, b) => String(a.id).localeCompare(String(b.id)))[0] || null;
   }

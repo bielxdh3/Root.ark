@@ -32,7 +32,9 @@ function validateInput(input) {
     throw recoveryError("INVALID_RECOVERY_PACKAGE");
   }
   const passwordLength = Buffer.byteLength(input.password, "utf8");
-  if (passwordLength < 1 || passwordLength > 1024) throw recoveryError("INVALID_RECOVERY_PACKAGE");
+  if (Array.from(input.password).length < 12 || passwordLength > 1024) {
+    throw recoveryError("INVALID_RECOVERY_PACKAGE");
+  }
   const passwordBytes = new TextEncoder().encode(input.password);
   if (!Buffer.isBuffer(input.salt) && !(input.salt instanceof Uint8Array)) {
     clearSecret(passwordBytes);

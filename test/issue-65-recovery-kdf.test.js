@@ -136,11 +136,16 @@ test("mapsWorkerStartupErrorExitTimeoutAndAllocationFailureToRecoveryKdfFailed",
 
 test("rejectsInvalidPasswordAndSaltBeforeStartingWorker", async (t) => {
   let starts = 0;
-  t.mock.method(workerThreads, "Worker", fakeWorkerClass(() => {
+  t.mock.method(workerThreads, "Worker", fakeWorkerClass((worker) => {
     starts += 1;
+    setImmediate(() => worker.emit("error", new Error("unexpected worker start")));
   }));
 
   await assert.rejects(deriveRecoveryKeyBounded({ password: "", salt }));
+  await assert.rejects(
+    deriveRecoveryKeyBounded({ password: "short", salt }),
+    (error) => error instanceof RootarkZkError && error.code === "INVALID_RECOVERY_PACKAGE",
+  );
   await assert.rejects(deriveRecoveryKeyBounded({ password: "x".repeat(1025), salt }));
   await assert.rejects(deriveRecoveryKeyBounded({ password, salt: Buffer.alloc(15) }));
   assert.equal(starts, 0);

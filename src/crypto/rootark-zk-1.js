@@ -104,7 +104,6 @@ const nativeTypedArrayByteLength = Object.getOwnPropertyDescriptor(
 const nativeUint8ArraySet = NativeUint8Array.prototype.set;
 const nativeBufferConcat = NativeBuffer.concat.bind(NativeBuffer);
 const nativeBufferIsBuffer = NativeBuffer.isBuffer.bind(NativeBuffer);
-const nativeBufferEquals = NativeBuffer.prototype.equals;
 const nativeBufferSubarray = NativeBuffer.prototype.subarray;
 const nativeBufferToString = NativeBuffer.prototype.toString;
 const nativeBufferFill = NativeBuffer.prototype.fill;
@@ -1244,8 +1243,10 @@ async function verifyAuthorizationCore(manifest, signature, publicKey, expected 
         const actual = source[field];
         let same;
         if (isBytes(actual) && isBytes(expectedMap[field])) {
-          same = nativeReflectApply(nativeBufferEquals, nativeBufferFrom(actual),
-            [nativeBufferFrom(expectedMap[field])]);
+          const actualBytes = nativeBufferFrom(actual);
+          const expectedBytes = nativeBufferFrom(expectedMap[field]);
+          same = actualBytes.length === expectedBytes.length
+            && nativeCryptoTimingSafeEqual(actualBytes, expectedBytes);
         } else if (normalizeIntegers && (field === "epoch" || field === "expiry")) {
           try {
             same = uint(actual, field === "expiry" ? MAX_I63 : MAX_U64) === uint(expectedMap[field], field === "expiry" ? MAX_I63 : MAX_U64);
@@ -1294,6 +1295,20 @@ async function verifyAuthorizationCore(manifest, signature, publicKey, expected 
       }
       if (claimed !== true) fail("REPLAY_DETECTED", SECURITY_CLASS.AUTHENTICATION);
     }
+  }
+  if (normalized.envelope_version === 1) {
+    if (!nativeNumberIsSafeInteger(expectedMap.now) || typeof expectedMap.claimReplay !== "function") {
+      fail("REPLAY_STATE_REQUIRED", SECURITY_CLASS.ENVIRONMENT);
+    }
+    const now = uint(expectedMap.now, MAX_I63, "INVALID_CURRENT_TIME");
+    if (normalized.expiry <= now) fail("AUTHORIZATION_EXPIRED", SECURITY_CLASS.AUTHENTICATION);
+    let claimed;
+    try {
+      claimed = await expectedMap.claimReplay(snapshotCborValue(normalized));
+    } catch (_) {
+      fail("REPLAY_CHECK_FAILED", SECURITY_CLASS.ENVIRONMENT);
+    }
+    if (claimed !== true) fail("REPLAY_DETECTED", SECURITY_CLASS.AUTHENTICATION);
   }
   return normalized;
 }

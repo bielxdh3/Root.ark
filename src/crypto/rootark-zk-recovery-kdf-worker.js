@@ -21,7 +21,7 @@ function matchesProfile(value) {
 async function run() {
   if (!workerData || !matchesProfile(workerData.profile)
     || !(workerData.password instanceof Uint8Array)
-    || workerData.password.byteLength < 1 || workerData.password.byteLength > 1024
+    || workerData.password.byteLength < 12 || workerData.password.byteLength > 1024
     || !(workerData.salt instanceof Uint8Array) || workerData.salt.byteLength !== 16) {
     throw new Error("invalid worker input");
   }

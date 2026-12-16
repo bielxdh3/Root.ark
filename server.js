@@ -46,6 +46,10 @@ const { scheduleAutomaticBackups } = require("./services/backupScheduler");
 const { assertZk10LegacyBackupNotStrict, isZk10LegacyBackupStrict } = require("./src/services/zk10LegacyBackupDeny");
 const { getServerMasterKey: readServerMasterKey } = require("./services/serverMasterKey");
 const {
+  getLegacySharePasswordSessionMac,
+  getSharePasswordSessionMac: makeSharePasswordSessionMac,
+} = require("./src/services/sharePasswordSessionMac");
+const {
   assertSafeChunkUploadAncestors,
   createChunkUploadQuota,
   isValidQuotaAccountKey,
@@ -1905,14 +1909,7 @@ function getSharePasswordCookieName(token, req = null) {
 }
 
 function getSharePasswordSessionMac(token, passwordHash, expiresAtMs) {
-  return crypto.createHmac("sha256", JWT_SECRET)
-    .update("rootark:share-password-session:v1\0", "utf8")
-    .update(token, "utf8")
-    .update("\0", "utf8")
-    .update(String(passwordHash), "utf8")
-    .update("\0", "utf8")
-    .update(String(expiresAtMs), "utf8")
-    .digest();
+  return makeSharePasswordSessionMac(JWT_SECRET, token, passwordHash, expiresAtMs);
 }
 
 function setSharePasswordCookie(req, res, token, link) {
@@ -1922,7 +1919,7 @@ function setSharePasswordCookie(req, res, token, link) {
   if (!passwordHash || !Number.isFinite(linkExpiresAtMs) || expiresAtMs <= Date.now()) return;
 
   const mac = getSharePasswordSessionMac(token, passwordHash, expiresAtMs).toString("base64url");
-  res.cookie(getSharePasswordCookieName(token, req), `v1.${expiresAtMs}.${mac}`, {
+  res.cookie(getSharePasswordCookieName(token, req), `v2.${expiresAtMs}.${mac}`, {
     httpOnly: true,
     sameSite: req.capabilityAlias ? "strict" : "lax",
     secure: isShareCookieSecure(req),
@@ -1940,20 +1937,23 @@ function hasValidSharePasswordSession(req, token, link) {
     return false;
   }
 
-  const match = /^v1\.(\d{1,16})\.([A-Za-z0-9_-]{43})$/.exec(cookieValue);
+  const match = /^v([12])\.(\d{1,16})\.([A-Za-z0-9_-]{43})$/.exec(cookieValue);
   if (!match) return false;
 
-  const expiresAtMs = Number(match[1]);
+  const version = Number(match[1]);
+  const expiresAtMs = Number(match[2]);
   const linkExpiresAtMs = new Date(link.expiresAt).getTime();
   if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now() || !Number.isFinite(linkExpiresAtMs) || expiresAtMs > linkExpiresAtMs) {
     return false;
   }
 
-  const providedMac = Buffer.from(match[2], "base64url");
-  if (providedMac.length !== 32 || providedMac.toString("base64url") !== match[2]) return false;
+  const providedMac = Buffer.from(match[3], "base64url");
+  if (providedMac.length !== 32 || providedMac.toString("base64url") !== match[3]) return false;
 
   const passwordHash = link.passwordHash || link.password_hash;
-  const expectedMac = getSharePasswordSessionMac(token, passwordHash, expiresAtMs);
+  const expectedMac = version === 1
+    ? getLegacySharePasswordSessionMac(JWT_SECRET, token, passwordHash, expiresAtMs)
+    : getSharePasswordSessionMac(token, passwordHash, expiresAtMs);
   return crypto.timingSafeEqual(providedMac, expectedMac);
 }
 

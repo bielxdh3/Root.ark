@@ -19,6 +19,7 @@ const { withJsonAuditLock } = require("../repositories/jsonAuditLock");
 const actionHistoryRepository = require("../repositories/actionHistoryRepository");
 const trashRepository = require("../repositories/trashRepository");
 const backupRepository = require("../repositories/backupRepository");
+const { selectUsersForMigration } = require("./jsonMigrationUsers");
 
 const DATA_DIR = path.join(ROOT_DIR, "data");
 const IMPORT_MARKER = "legacy_json_sqlite_import";
@@ -219,14 +220,14 @@ function ensureObject(value, name) {
 
 function getUsersJson() {
   const localUsers = readJson("users.local.json", null);
-  if (Array.isArray(localUsers) && localUsers.length) return localUsers;
-  return ensureArray(readJson("users.json", []), "users.json");
+  const users = ensureArray(readJson("users.json", []), "users.json");
+  return selectUsersForMigration(localUsers, users);
 }
 
 function migrateLocked() {
   const sourceHash = sourceFingerprint();
   const archiveHash = archivedAuditFingerprint();
-  const db = getDb();
+  const db = getDb({ allowWhenDisabled: true });
   const previousImport = readImportMarker(db);
   const previousArchive = readImportMarker(db, AUDIT_IMPORT_MARKER);
   if (previousImport !== null) {
@@ -258,13 +259,14 @@ function migrateLocked() {
   // Check before backups or schema changes as well as inside the write lock.
   assertEmptyImportTables(db);
 
+  const users = getUsersJson();
   const backupPath = backupDataDirectory();
   console.log(`Backup da pasta data criado em: ${backupPath}`);
 
   runMigrations();
 
   const payload = {
-    users: getUsersJson(),
+    users,
     folders: ensureArray(readJson("folders.json", []), "folders.json"),
     pendingUploads: ensureObject(readJson("pending-uploads.json", {}), "pending-uploads.json"),
     publicLinks: ensureObject(readJson("public-links.json", {}), "public-links.json"),

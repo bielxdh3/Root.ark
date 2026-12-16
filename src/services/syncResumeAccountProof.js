@@ -20,13 +20,19 @@ function authorizationDigest(user) {
   ])).digest("hex");
 }
 
+function constantTimeDigestEqual(left, right) {
+  if (typeof left !== "string" || typeof right !== "string"
+    || !/^[0-9a-f]{64}$/.test(left) || !/^[0-9a-f]{64}$/.test(right)) return false;
+  return crypto.timingSafeEqual(Buffer.from(left, "hex"), Buffer.from(right, "hex"));
+}
+
 function applySyncResumeAccountProof(user, claim) {
   if (!user || user.username !== claim?.username || user.disabled || !user.totpEnabled
     || user.password !== claim.passwordHash || (user.sessionVersion || 0) !== claim.sessionVersion
-    || secretDigest(user) !== claim.secretDigest
-    || authorizationDigest(user) !== claim.authorizationDigest
+    || !constantTimeDigestEqual(secretDigest(user), claim.secretDigest)
+    || !constantTimeDigestEqual(authorizationDigest(user), claim.authorizationDigest)
     || !/^[0-9a-f]{64}$/.test(claim.expectedReplayDigest || "")) return "conflict";
-  if (replayDigest(user) === claim.expectedReplayDigest) return "already";
+  if (constantTimeDigestEqual(replayDigest(user), claim.expectedReplayDigest)) return "already";
   const proof = claim.proof;
   if (proof?.type === "recovery" && typeof proof.hash === "string"
     && Array.isArray(user.totpRecoveryHashes)) {
@@ -39,7 +45,7 @@ function applySyncResumeAccountProof(user, claim) {
   } else {
     return "conflict";
   }
-  return replayDigest(user) === claim.expectedReplayDigest ? "committed" : "conflict";
+  return constantTimeDigestEqual(replayDigest(user), claim.expectedReplayDigest) ? "committed" : "conflict";
 }
 
 module.exports = { applySyncResumeAccountProof, authorizationDigest, replayDigest, secretDigest };
