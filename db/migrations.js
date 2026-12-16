@@ -343,7 +343,8 @@ const MIGRATIONS = [
     version: 12,
     name: "audit_event_hmac_chain",
     up(db) {
-      const columns = new Set(db.pragma("table_info(audit_logs)").map((column) => column.name));
+      const columns = new Set(db.prepare("PRAGMA table_info(audit_logs)").all()
+        .map((column) => column.name));
       if (!columns.has("seq")) db.exec("ALTER TABLE audit_logs ADD COLUMN seq INTEGER");
       if (!columns.has("prev_hash")) db.exec("ALTER TABLE audit_logs ADD COLUMN prev_hash TEXT");
       if (!columns.has("hmac")) db.exec("ALTER TABLE audit_logs ADD COLUMN hmac TEXT");

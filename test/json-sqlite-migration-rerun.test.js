@@ -24,6 +24,7 @@ function withMigrationFixture(run) {
       "src/services/syncResumeAccountProof.js",
       "src/services/syncSqliteAccountWriteFence.js",
       "src/services/zk1PrivateSqlitePath.js",
+      "src/services/auditHmacChain.js",
     ]) {
       const destination = path.join(fixture, file);
       fs.mkdirSync(path.dirname(destination), { recursive: true });

@@ -2423,18 +2423,8 @@ function validateStrictAuditRestoreArchive(extractedRoot, manifest) {
   return { source: included ? source : null, primary, strict: archiveStrict, liveStrict };
 }
 
-function stableAuditValue(value) {
-  if (Array.isArray(value)) return value.map(stableAuditValue);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stableAuditValue(value[key])]));
-  }
-  return value;
-}
-
 function sameAuditEvidence(left, right, mainStructured = false) {
-  const a = mainStructured ? auditRepository.normalizeMainAuditLog(left) : left;
-  const b = mainStructured ? auditRepository.normalizeMainAuditLog(right) : right;
-  return JSON.stringify(stableAuditValue(a)) === JSON.stringify(stableAuditValue(b));
+  return auditRepository.sameAuditEvidence(left, right, mainStructured);
 }
 
 function collectCurrentSqliteAuditEvidence() {
@@ -2604,6 +2594,17 @@ function reconcileMigratedJsonAuditForRestore(archive, currentEvidence) {
         }
       }
     }).immediate();
+    if (!archive.source && !currentEvidence.length) {
+      const chainTables = restored.prepare(`SELECT name FROM sqlite_master
+        WHERE type='table' AND name IN ('audit_chain_state','audit_chain_enrollment')`).all();
+      if (chainTables.length === 2) {
+        const enrollment = restored.prepare("SELECT initialized FROM audit_chain_enrollment WHERE id=1").get();
+        const chainState = restored.prepare("SELECT id FROM audit_chain_state WHERE id=1").get();
+        if (enrollment?.initialized === 1 && chainState) {
+          auditRepository.reconcileAuditHmacChainState(restored, [], []);
+        }
+      }
+    }
   } finally {
     journal?.close();
     restored?.close();
@@ -2705,6 +2706,9 @@ function restoreStrictAuditSidecar(archive, currentEvidence, transactionId) {
           FROM audit_logs WHERE id=?`)
         : null;
       const put = db.prepare("INSERT INTO archived_audit (id,event) VALUES (?,?) ON CONFLICT(id) DO NOTHING");
+      const putPending = db.prepare("INSERT INTO pending_audit (id,event) VALUES (?,?) ON CONFLICT(id) DO NOTHING");
+      const updatePending = db.prepare("UPDATE pending_audit SET event=? WHERE id=?");
+      let pendingCount = db.prepare("SELECT COUNT(*) AS count FROM pending_audit").get().count;
       db.transaction(() => {
         for (const { log: entry, source } of currentEvidence) {
           const serialized = JSON.stringify(entry);
@@ -2720,10 +2724,18 @@ function restoreStrictAuditSidecar(archive, currentEvidence, transactionId) {
               throw Error("Strict audit collision has divergent evidence");
             }
           }
-          // Identical evidence already in the selected backup survives as-is.
-          // Copying its pending/main form into archived_audit would both
-          // suppress a still-active event and risk a raw/normalized mismatch.
-          if (saved || pendingRow || mainRow) {
+          // Selected/current pending events keep their active visibility, but
+          // are rewritten with the HMAC signed while preparing restore. New
+          // pending events stay within the journal's existing capacity cap.
+          if (saved || mainRow) continue;
+          if (source === "pending") {
+            if (pendingRow) updatePending.run(serialized, entry.id);
+            else {
+              if (++pendingCount > auditRepository.MAX_DEFERRED_AUDITS) {
+                throw Error("Restored pending audit journal capacity cannot preserve current evidence");
+              }
+              putPending.run(entry.id, serialized);
+            }
             continue;
           }
           if (Buffer.byteLength(serialized) > 64 * 1024
@@ -2746,7 +2758,14 @@ function restoreStrictAuditSidecar(archive, currentEvidence, transactionId) {
               if (log?.id !== id) throw new Error("Restored audit archive identity mismatch");
               return log;
             });
-          auditRepository.reconcileAuditHmacChainState(db, archivedLogs);
+          const pendingLogs = function* pendingAuditHistory() {
+            for (const { id, event } of db.prepare("SELECT id,event FROM pending_audit ORDER BY rowid").iterate()) {
+              const log = JSON.parse(event);
+              if (log?.id !== id) throw new Error("Restored pending audit identity mismatch");
+              yield log;
+            }
+          };
+          auditRepository.reconcileAuditHmacChainState(db, archivedLogs, pendingLogs());
         }
       }
     } finally {
