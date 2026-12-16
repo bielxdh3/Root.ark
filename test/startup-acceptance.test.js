@@ -31,6 +31,9 @@ function sanitize(output, secrets) {
 }
 
 function waitForExit(child, timeoutMs, secrets) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
+  }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`process did not exit within ${timeoutMs}ms`)), timeoutMs);
     child.once("exit", (code, signal) => {
@@ -45,6 +48,18 @@ function waitForExit(child, timeoutMs, secrets) {
     throw new Error(sanitize(error.message, secrets));
   });
 }
+
+test("waitForExit observes a child that exits before it begins waiting", { timeout: 5_000 }, async () => {
+  const child = spawn(process.execPath, ["-e", "process.exit(7)"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", resolve);
+  });
+  assert.deepEqual(await waitForExit(child, 20, []), { code: 7, signal: null });
+});
 
 function startServer({ cwd, port, jwtSecret, envOverrides = {}, preloadPath }) {
   const env = { ...process.env, PORT: String(port), DB_ENABLED: "false" };

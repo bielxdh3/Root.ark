@@ -969,7 +969,8 @@ function initializeAuditHmacChain(db, key) {
   let state = { seq: 0, headHash: GENESIS_HASH, headId: null };
   const signedById = new Map();
   for (const { log } of history) {
-    const signed = signAuditEvent(log, state.seq + 1, state.headHash, key);
+    const signed = signAuditEvent(normalizeMainAuditLog(withoutAuditChainMetadata(log)),
+      state.seq + 1, state.headHash, key);
     signedById.set(signed.id, signed);
     state = { seq: signed.seq, headHash: signed.hmac, headId: signed.id };
   }

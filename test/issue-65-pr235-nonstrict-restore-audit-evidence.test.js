@@ -120,6 +120,7 @@ const makeEvent = (id, eventType = "auth.login.failed") => ({
   } else if (scenario === "late-divergent") {
     assert.throws(() => audit.saveAuditLogs({ logs: [makeEvent("A-before-backup", "auth.login.success")] }),
       /collision|divergent/i, "a late conflicting ID must be rejected without changing acknowledged evidence");
+    audit.deferAuditLog(makeEvent("B-after-backup"));
   } else if (scenario === "oversized") {
     audit.saveAuditLogs({ logs: [{ ...makeEvent("B-after-backup"),
       details: { payload: "Z".repeat(70 * 1024) } }] });

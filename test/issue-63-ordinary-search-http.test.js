@@ -93,6 +93,7 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
     ROOTARK_DEV_BOOTSTRAP_USER_PASSWORD: userPassword,
     TOTP_POLICY: "optional",
     JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
+    AUDIT_HMAC_KEY: crypto.randomBytes(48).toString("base64url"),
     TRUSTED_PROXIES: "",
   };
 
@@ -110,7 +111,7 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
     `require(${JSON.stringify(SEARCH_INDEX)}).upsert('root', ${JSON.stringify(fileName)});`,
     `require(${JSON.stringify(SEARCH_INDEX)}).upsert('root', ${JSON.stringify(protectedName)});`,
   ].join("\n");
-  const secrets = [adminPassword, userPassword, baseEnv.JWT_SECRET, sandbox, ROOT];
+  const secrets = [adminPassword, userPassword, baseEnv.JWT_SECRET, baseEnv.AUDIT_HMAC_KEY, sandbox, ROOT];
   const seeded = spawnSync(process.execPath, ["-e", seed], { encoding: "utf8", env: baseEnv, windowsHide: true });
   const seedOutput = createRedactedOutputTail({ secrets });
   seedOutput.push(`${seeded.stdout || ""}${seeded.stderr || ""}`);

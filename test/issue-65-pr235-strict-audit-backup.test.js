@@ -352,7 +352,12 @@ for (const origin of ["pending", "main", "current", "stored-pending", "stored-ma
           }
           return true;
         });
-        if(!replay) assert.equal(restore.assertNoPendingWholeRestore().recovered,false);
+        if(!replay){
+          if(mode.startsWith("stored-")) assert.throws(()=>restore.assertNoPendingWholeRestore(),
+            error=>error?.code==="AUDIT_INTEGRITY_FAILED",
+            "automatic terminal recovery must remain blocked when acknowledged chain evidence was deleted");
+          else assert.equal(restore.assertNoPendingWholeRestore().recovered,false);
+        }
         if(mode.startsWith("stored-")&&!replay){
           assert.throws(()=>audit.loadAuditLogs(),error=>error?.code==="SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
             "a deleted live chain event must remain unavailable rather than being hidden by restore");

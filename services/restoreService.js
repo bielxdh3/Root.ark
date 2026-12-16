@@ -2728,6 +2728,10 @@ function restoreStrictAuditSidecar(archive, currentEvidence, transactionId) {
           // are rewritten with the HMAC signed while preparing restore. New
           // pending events stay within the journal's existing capacity cap.
           if (saved || mainRow) continue;
+          if (source === "main" && pendingRow) {
+            updatePending.run(serialized, entry.id);
+            continue;
+          }
           if (source === "pending") {
             if (pendingRow) updatePending.run(serialized, entry.id);
             else {
