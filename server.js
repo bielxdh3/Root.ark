@@ -1490,6 +1490,18 @@ function sendWebDavUnauthorized(req, res, reason = "invalid_credentials", status
 const webDavCredentialCache = createWebDavCredentialCache();
 
 async function authenticateWebDavRequest(req, res) {
+  if (!req.secure && !isDirectLoopbackTestRequest(req)) {
+    auditLog(
+      "webdav.login.failed",
+      getAuditActor(req, "anonymous"),
+      { type: "webdav", id: WEBDAV_PATH },
+      "authenticate",
+      "failure",
+      { reason: "insecure_transport", method: req.method, path: getSafeWebDavAuditPath(req) }
+    );
+    res.status(403).send("HTTPS required");
+    return false;
+  }
   const header = String(req.headers.authorization || "");
   let username = "";
   let password = "";
@@ -1498,12 +1510,26 @@ async function authenticateWebDavRequest(req, res) {
     parseFailure = "missing_basic_auth";
   } else {
     try {
-      const decoded = Buffer.from(header.slice(6), "base64").toString("utf-8");
-      const separator = decoded.indexOf(":");
-      if (separator === -1) parseFailure = "malformed_basic_auth";
-      else {
-        username = decoded.slice(0, separator).trim();
-        password = decoded.slice(separator + 1);
+      const token = header.slice(6);
+      if (!token || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(token)) {
+        parseFailure = "malformed_basic_auth";
+      } else {
+        const credentialBytes = Buffer.from(token, "base64");
+        if (credentialBytes.toString("base64") !== token) {
+          parseFailure = "malformed_basic_auth";
+        } else {
+          const decoded = credentialBytes.toString("utf-8");
+          if (!Buffer.from(decoded, "utf-8").equals(credentialBytes)) {
+            parseFailure = "malformed_basic_auth";
+          } else {
+            const separator = decoded.indexOf(":");
+            if (separator === -1) parseFailure = "malformed_basic_auth";
+            else {
+              username = decoded.slice(0, separator).trim();
+              password = decoded.slice(separator + 1);
+            }
+          }
+        }
       }
     } catch {
       parseFailure = "malformed_basic_auth";
@@ -1612,7 +1638,12 @@ function parseWebDavSegments(req) {
   return suffix.split("/").map((segment) => {
     let decoded = segment;
     for (let index = 0; index < 3; index += 1) {
-      const next = decodeURIComponent(decoded);
+      let next;
+      try {
+        next = decodeURIComponent(decoded);
+      } catch {
+        throw new Error("Caminho WebDAV invalido");
+      }
       if (next === decoded) break;
       decoded = next;
     }
@@ -2602,7 +2633,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
 function buildPublicShareUrl(req, token) {
   return `${req.protocol}://${req.get("host")}/share/${token}`;
 }
-function isDirectLoopbackShareRequest(req) {
+function isDirectLoopbackTestRequest(req) {
   // This exception is only for the in-process test fixture. Production must
   // prove HTTPS through the configured trusted-proxy chain or a TLS socket;
   // loopback peer addresses are not proof that no reverse proxy is present.
@@ -2644,7 +2675,7 @@ function capabilityPublicOrigin(req) {
   // The loopback exception exists only for disposable fixtures. Production
   // must always have an operator-approved canonical HTTPS origin, regardless
   // of Host, X-Forwarded-Host, or which address a reverse proxy uses.
-  if (NODE_ENV === "test" && isDirectLoopbackShareRequest(req)) {
+  if (NODE_ENV === "test" && isDirectLoopbackTestRequest(req)) {
     return getExpectedOrigin(req, app.get("trust proxy fn"));
   }
   return null;
@@ -10904,8 +10935,57 @@ async function listVisibleFilesForFolder(req, folder, caches = getFileListCaches
 }
 
 async function getWebDavVisibleFiles(req, folder) {
+  if (!getSafeWebDavFolderDirectory(folder)) return [];
   const visible = await listVisibleFilesForFolder(req, folder);
-  return visible.filter((file) => !isWebDavEncryptedFile(folder.id, file.name) && !isWebDavInternalStoredFile(folder.id, file.name));
+  return visible.filter((file) => !isWebDavEncryptedFile(folder.id, file.name)
+    && !isWebDavInternalStoredFile(folder.id, file.name)
+    && isSafeWebDavFilePath(folder, file.name, path.join(folder.uploadDir, file.name)));
+}
+
+function sameWebDavStoragePath(left, right) {
+  const resolvedLeft = path.resolve(left);
+  const resolvedRight = path.resolve(right);
+  return process.platform === "win32"
+    ? resolvedLeft.toLowerCase() === resolvedRight.toLowerCase()
+    : resolvedLeft === resolvedRight;
+}
+
+function getSafeWebDavFolderDirectory(folder) {
+  if (!folder || typeof folder.id !== "string" || !folder.id) return null;
+  if (folder.id !== ROOT_FOLDER_ID && !/^[A-Za-z0-9_-]{1,80}$/.test(folder.id)) return null;
+  const uploadRoot = path.resolve("./uploads");
+  const expectedFolder = getFolderStoragePath("./uploads", folder.id);
+  if (folder.id !== ROOT_FOLDER_ID && !isSafeFolderChildPath(uploadRoot, expectedFolder)) return null;
+  if (folder.uploadDir && !sameWebDavStoragePath(folder.uploadDir, expectedFolder)) return null;
+
+  try {
+    const canonicalRoot = fs.realpathSync.native(uploadRoot);
+    const expectedCanonicalFolder = folder.id === ROOT_FOLDER_ID
+      ? canonicalRoot
+      : path.resolve(canonicalRoot, folder.id);
+    const canonicalFolder = fs.realpathSync.native(expectedFolder);
+    if (!sameWebDavStoragePath(canonicalFolder, expectedCanonicalFolder)
+      || !fs.statSync(canonicalFolder).isDirectory()) return null;
+    return { uploadRoot: canonicalRoot, folderPath: canonicalFolder };
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) return null;
+    throw error;
+  }
+}
+
+function isSafeWebDavFilePath(folder, fileName, filePath) {
+  const directory = getSafeWebDavFolderDirectory(folder);
+  if (!directory || typeof fileName !== "string" || !fileName || path.basename(fileName) !== fileName) return false;
+  const expectedPath = path.resolve(directory.folderPath, fileName);
+  if (!isSafeFolderChildPath(directory.folderPath, expectedPath)
+    || !sameWebDavStoragePath(filePath, path.join(folder.uploadDir, fileName))) return false;
+  try {
+    const canonicalFile = fs.realpathSync.native(filePath);
+    return sameWebDavStoragePath(canonicalFile, expectedPath) && fs.statSync(canonicalFile).isFile();
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) return false;
+    throw error;
+  }
 }
 
 async function resolveWebDavFile(req, res, folder, fileName) {
@@ -10919,6 +10999,7 @@ async function resolveWebDavFile(req, res, folder, fileName) {
     return { blocked: true, status: 403, message: "Arquivos criptografados nao estao disponiveis via WebDAV neste MVP" };
   }
   if (!hasFileAccess(req, folder, name)) return null;
+  if (!getSafeWebDavFolderDirectory(folder)) return null;
 
   const filePath = path.join(folder.uploadDir, name);
   await ensureCloudFileCached(folder.id, name, filePath, "uploads", () => !isFileInTrash(folder.id, name));
@@ -10927,11 +11008,12 @@ async function resolveWebDavFile(req, res, folder, fileName) {
   if (!req.user?.permissions?.listFiles || !currentFolder || !hasFolderAccess(req, currentFolder) || !hasFileAccess(req, currentFolder, name)) return null;
   if (isWebDavFileExpired(folder.id, name) || isWebDavEncryptedFile(folder.id, name) || isWebDavInternalStoredFile(folder.id, name)) return null;
   if (!isFolderAvailable(folder.id) || isFileInTrash(folder.id, name) || isFileExpired(folder.id, name)) return null;
-  if (!isExistingFile(filePath)) return null;
+  const webDavFolder = hydrateFolderForWebDav(currentFolder);
+  if (!isExistingFile(filePath) || !isSafeWebDavFilePath(webDavFolder, name, filePath)) return null;
 
   return {
     type: "file",
-    folder: hydrateFolderForWebDav(currentFolder),
+    folder: webDavFolder,
     name,
     filePath,
     stats: fs.statSync(filePath),
@@ -11056,6 +11138,9 @@ async function sendWebDavPropfind(req, res, segments) {
   const target = await resolveWebDavTarget(req, res, segments);
   if (res.headersSent) return;
   if (!target || target.blocked) return res.status(target?.status || 404).send(target?.message || "Not found");
+  if (target.type === "root" && !req.user?.permissions?.listFiles) {
+    return res.status(403).send("List permission required");
+  }
 
   const responses = [];
 
@@ -11958,7 +12043,7 @@ async function resumeWebDavMoveCloudJournals() {
   }
 }
 
-async function handleWebDavMove(req, res, segments) {
+async function handleWebDavMove(req, res, segments, lockHeld = false) {
   if (!WEBDAV_ALLOW_MOVE) return res.status(405).send("MOVE is disabled for WebDAV MVP");
   if (!req.user?.permissions?.upload) return res.status(403).send("Upload permission required");
   const source = await resolveWebDavTarget(req, res, segments);
@@ -11966,6 +12051,12 @@ async function handleWebDavMove(req, res, segments) {
   const destinationSegments = getWebDavMoveDestination(req);
   const destination = destinationSegments && getWebDavUploadTarget(req, destinationSegments);
   if (!source || source.type !== "file" || !destination) return res.status(409).send("Invalid MOVE target");
+  if (!lockHeld) {
+    return runCloudMoveLifecycleMutation(source.folder.id, destination.folder.id, source.name, async () => {
+      if (res.headersSent) return;
+      return handleWebDavMove(req, res, segments, true);
+    }, res);
+  }
   if (!refreshAuthenticatedUser(req, res)) return;
   const currentSource = getFolderById(source.folder.id);
   const currentDestination = getFolderById(destination.folder.id);
@@ -12815,7 +12906,7 @@ const createPublicShare = async (req, res) => {
   if (isCapability && !capabilityPublicOrigin(req)) {
     return res.status(503).json({ error: "Origem publica HTTPS de capacidades nao configurada" });
   }
-  if (isCapability && !req.secure && !isDirectLoopbackShareRequest(req)) {
+  if (isCapability && !req.secure && !isDirectLoopbackTestRequest(req)) {
     return res.status(403).json({ error: "HTTPS obrigatorio para capacidades" });
   }
   // A capability must never silently ignore a requested broader operation,
@@ -13024,7 +13115,7 @@ app.get("/share/c", shareRateLimit, (req, res) => {
     || capabilityPublicOrigin(req) !== getExpectedOrigin(req, app.get("trust proxy fn"))) {
     return res.status(403).type("text/plain").send("Origem de capacidade negada");
   }
-  if (!req.secure && !isDirectLoopbackShareRequest(req)) {
+  if (!req.secure && !isDirectLoopbackTestRequest(req)) {
     return res.status(403).type("text/plain").send("HTTPS obrigatorio");
   }
   const nonce = crypto.randomBytes(16).toString("base64");
@@ -13054,7 +13145,7 @@ app.post("/share/c/exchange", shareRateLimit, requireSameOriginPublicShareMutati
     if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
       return res.status(403).json({ error: "Origem negada" });
     }
-    if (!req.secure && !isDirectLoopbackShareRequest(req)) {
+    if (!req.secure && !isDirectLoopbackTestRequest(req)) {
       return res.status(403).json({ error: "HTTPS obrigatorio" });
     }
     const token = req.body.token;

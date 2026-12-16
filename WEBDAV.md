@@ -23,7 +23,8 @@ Com `npm start`, use as mesmas variáveis antes do comando.
 
 ## Endpoint
 
-- URL local: `http://localhost:3000/dav`
+- URL local via proxy TLS: `https://localhost:3000/dav`
+- A conexao direta do Node usa HTTP; para Basic Auth, use proxy TLS e configure `TRUSTED_PROXIES`.
 - URL pública: `https://seu-dominio/dav`
 
 ## Autenticação
@@ -48,6 +49,8 @@ Em produção, use HTTPS para proteger usuário e senha durante a conexão.
 - `LOCK`/`UNLOCK`: retorna não suportado. O MVP não finge lock para evitar corrupção.
 - Arquivos criptografados: não são listados nem baixados via WebDAV neste MVP, porque alguns exigem senha/interação.
 - Pastas aninhadas: o Root.ark trabalha com pastas lógicas de primeiro nível; MKCOL aninhado retorna erro.
+
+Basic Auth so e aceito somente sobre HTTPS. Configure o proxy TLS em `TRUSTED_PROXIES` para que o servidor reconheca a conexao segura.
 
 ## Windows
 
@@ -74,11 +77,11 @@ Clientes WebDAV comuns funcionam com Basic Auth, por exemplo `davfs2`, gerenciad
 ## Testes rápidos
 
 ```powershell
-curl.exe -i -X PROPFIND http://localhost:3000/dav
-curl.exe -i -u admin:admin123 -X PROPFIND http://localhost:3000/dav
-curl.exe -i -u admin:admin123 -T .\teste.txt http://localhost:3000/dav/teste.txt
-curl.exe -i -u admin:admin123 -X MKCOL http://localhost:3000/dav/NovaPastaWebDAV
-curl.exe -i -u admin:admin123 -X DELETE http://localhost:3000/dav/teste.txt
+curl.exe -i -X PROPFIND https://localhost:3000/dav
+curl.exe -i -u admin:admin123 -X PROPFIND https://localhost:3000/dav
+curl.exe -i -u admin:admin123 -T .\teste.txt https://localhost:3000/dav/teste.txt
+curl.exe -i -u admin:admin123 -X MKCOL https://localhost:3000/dav/NovaPastaWebDAV
+curl.exe -i -u admin:admin123 -X DELETE https://localhost:3000/dav/teste.txt
 ```
 
 O `DELETE` deve retornar bloqueado no MVP.
