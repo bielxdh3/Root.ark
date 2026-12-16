@@ -1,4 +1,7 @@
 "use strict";
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(15);
+
 
 // All certificates and Ed25519 private keys are generated in disposable
 // restricted test storage. This fixture is COHOSTED: it does not establish
@@ -483,7 +486,7 @@ test("ZK10 DEV-OFF real Express login/JWT → signed never_enrolled mTLS → dur
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const storagePath = path.join(dir, "sync.json");
   const users = [
-    { username: "alice", password: bcrypt.hashSync("alice-test-only", 4),
+    { username: "alice", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4),
       sessionVersion: 0, role: "user", totpEnabled: false,
       permissions: { listFiles: true, upload: true, delete: true } },
     { username: "bob", password: bcrypt.hashSync("bob-test-only", 4),
@@ -626,7 +629,7 @@ test("ZK10 DEV-OFF real Express login/JWT → signed never_enrolled mTLS → dur
   assert.equal((await httpWebDavRead(enabled.port, bob)).status, 200,
     "another verified never_enrolled account remains readable");
   const blockedResume = await httpJson(enabled.port,
-    "/sync/v1/devices/device-a/resume", "POST", { password: "alice-test-only" }, alice);
+    "/sync/v1/devices/device-a/resume", "POST", { password: RANDOM_TEST_PASSWORD_1 }, alice);
   assert.equal(blockedResume.status, 403, "resume must not reopen legacy writes after cutover");
   assert.equal((await httpJson(enabled.port, "/sync/v1/objects", "GET",
     undefined, bob)).status, 200);

@@ -1,3 +1,6 @@
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(8);
+
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
@@ -34,7 +37,7 @@ function createWebDavFixture(prefix) {
   const dir = fs.mkdtempSync(path.join(fixtureBase, prefix));
   fs.mkdirSync(path.join(dir, "data"));
   fs.mkdirSync(path.join(dir, "uploads"));
-  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync("password", 10), role: "admin", permissions: { upload: true }, sessionVersion: 0 }]));
+  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: { upload: true }, sessionVersion: 0 }]));
   try { fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction"); } catch {}
   return dir;
 }
@@ -289,7 +292,7 @@ test("configured WebSocket rate boundary is enforced at runtime", { timeout: 20_
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port, { WEBDAV_ENABLED: "false", REALTIME_MAX_MESSAGES_PER_WINDOW: "2", REALTIME_RATE_WINDOW_MS: "1000" }), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
   await ready(child, port, t.signal);
-  const body = JSON.stringify({ username: "agent", password: "password" });
+  const body = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_1 });
   const login = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, body });
   const cookie = login.headers["set-cookie"].map((item) => item.split(";", 1)[0]).join("; ");
   const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie }, origin: `http://127.0.0.1:${port}` });
@@ -317,7 +320,7 @@ test("file rename notifies active workspace sessions over WebSocket", { timeout:
   });
   await ready(child, port, t.signal);
 
-  const loginBody = JSON.stringify({ username: "agent", password: "password" });
+  const loginBody = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_1 });
   const login = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(loginBody) }, body: loginBody });
   assert.equal(login.status, 200);
   const cookies = login.headers["set-cookie"].map((item) => item.split(";", 1)[0]);

@@ -1,4 +1,7 @@
 "use strict";
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(18);
+
 
 // Real server child, real /auth/login JWT and WebDAV Basic request. No owner
 // authority is bootstrapped here: strict mode must fail closed, not infer an
@@ -42,7 +45,7 @@ test("W145 strict signed Sync cutover cannot be bypassed through authenticated W
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zk65-w145-real-webdav-"));
   fs.mkdirSync(path.join(tmp, "data"));
   fs.writeFileSync(path.join(tmp, "data", "users.json"), JSON.stringify([{
-    username: "alice", password: bcrypt.hashSync("alice-dev-password", 10),
+    username: "alice", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10),
     role: "user", sessionVersion: 0,
     permissions: { listFiles: true, upload: true, createFolders: true },
   }]));
@@ -70,7 +73,7 @@ test("W145 strict signed Sync cutover cannot be bypassed through authenticated W
       await new Promise((resolve) => setTimeout(resolve, 75)); }
   }
   assert.ok(started, "real server failed to boot: " + stderr.slice(-1800));
-  const body = JSON.stringify({ username: "alice", password: "alice-dev-password" });
+  const body = JSON.stringify({ username: "alice", password: RANDOM_TEST_PASSWORD_1 });
   const login = await request(port, "/auth/login", "POST", {
     "content-type": "application/json", "content-length": Buffer.byteLength(body),
   }, body);

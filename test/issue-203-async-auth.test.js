@@ -1,4 +1,8 @@
 "use strict";
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(14);
+const RANDOM_TEST_PASSWORD_2 = randomTestPassword(8);
+
 
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
@@ -89,7 +93,7 @@ test("async recovery-code generation preserves legacy encoding and scrypt hash b
 test("concurrent wrong-password logins from one IP cannot exceed the rate limit before blocking", async () => {
   await withEnv({ LOGIN_RATE_LIMIT_MAX: "5", LOGIN_BLOCK_THRESHOLD: "10", LOGIN_DELAY_BASE: "0", LOGIN_RATE_LIMIT_WINDOW: "60" }, async () => {
     const name = `c203a${++counter}`;
-    const harness = createHarness([{ username: name, password: bcrypt.hashSync("right-password", 4), role: "user", permissions: {}, sessionVersion: 0 }]);
+    const harness = createHarness([{ username: name, password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4), role: "user", permissions: {}, sessionVersion: 0 }]);
     const ip = `10.203.0.${counter}`;
     const results = await Promise.all(Array.from({ length: 40 }, () => harness.call("/auth/login", { username: name, password: "wrong" }, ip)));
     assert.equal(harness.stats.compareSyncCalls, 0);
@@ -97,7 +101,7 @@ test("concurrent wrong-password logins from one IP cannot exceed the rate limit 
     assert.equal(results.filter((r) => r.code === 401).length, harness.stats.compareCalls);
     assert.equal(results.filter((r) => r.code === 429).length, 40 - harness.stats.compareCalls);
     // Reservations are fully released: the IP stays limited by recorded failures (not stuck by leaked pending counters).
-    const after = await harness.call("/auth/login", { username: name, password: "right-password" }, ip);
+    const after = await harness.call("/auth/login", { username: name, password: RANDOM_TEST_PASSWORD_1 }, ip);
     assert.equal(after.code, 429);
   });
 });
@@ -105,11 +109,11 @@ test("concurrent wrong-password logins from one IP cannot exceed the rate limit 
 test("concurrent wrong-password logins across many IPs cannot exceed the per-username block threshold", async () => {
   await withEnv({ LOGIN_RATE_LIMIT_MAX: "5", LOGIN_BLOCK_THRESHOLD: "10", LOGIN_DELAY_BASE: "0", LOGIN_RATE_LIMIT_WINDOW: "60" }, async () => {
     const name = `c203b${++counter}`;
-    const harness = createHarness([{ username: name, password: bcrypt.hashSync("right-password", 4), role: "user", permissions: {}, sessionVersion: 0 }]);
+    const harness = createHarness([{ username: name, password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4), role: "user", permissions: {}, sessionVersion: 0 }]);
     const results = await Promise.all(Array.from({ length: 40 }, (_, i) => harness.call("/auth/login", { username: name, password: "wrong" }, `10.204.${counter}.${i + 1}`)));
     assert.ok(harness.stats.compareCalls <= 10, `password checks started: ${harness.stats.compareCalls}`);
     assert.ok(results.every((r) => r.code === 401 || r.code === 429));
-    const correct = await harness.call("/auth/login", { username: name, password: "right-password" }, `10.205.${counter}.1`);
+    const correct = await harness.call("/auth/login", { username: name, password: RANDOM_TEST_PASSWORD_1 }, `10.205.${counter}.1`);
     assert.equal(correct.code, 429);
   });
 });
@@ -117,10 +121,10 @@ test("concurrent wrong-password logins across many IPs cannot exceed the per-use
 test("a successful async login releases its reservation and still logs in", async () => {
   await withEnv({ LOGIN_RATE_LIMIT_MAX: "5", LOGIN_BLOCK_THRESHOLD: "10", LOGIN_DELAY_BASE: "0", TOTP_POLICY: "optional" }, async () => {
     const name = `c203c${++counter}`;
-    const harness = createHarness([{ username: name, password: bcrypt.hashSync("right-password", 4), role: "user", permissions: {}, sessionVersion: 0 }]);
+    const harness = createHarness([{ username: name, password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4), role: "user", permissions: {}, sessionVersion: 0 }]);
     const ip = `10.206.0.${counter}`;
     for (let i = 0; i < 12; i += 1) {
-      const res = await harness.call("/auth/login", { username: name, password: "right-password" }, ip);
+      const res = await harness.call("/auth/login", { username: name, password: RANDOM_TEST_PASSWORD_1 }, ip);
       assert.equal(res.code, 200, `attempt ${i}`);
       assert.ok(res.body.token);
     }
@@ -135,12 +139,12 @@ test("two concurrent 2FA logins with the same recovery code cannot both succeed"
     const secret = generateSecret();
     const recovery = generateRecoveryCodes();
     users.push({
-      username: name, password: bcrypt.hashSync("right-password", 4), role: "user", permissions: {}, sessionVersion: 0,
+      username: name, password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4), role: "user", permissions: {}, sessionVersion: 0,
       totpEnabled: true, totpSecret: encryptSecret(secret, harness.key, `Root.ark/TOTP/${name}`), totpRecoveryHashes: recovery.hashes, totpLastUsedStep: null,
     });
     const ip = `10.207.0.${counter}`;
-    const c1 = await harness.call("/auth/login", { username: name, password: "right-password" }, ip);
-    const c2 = await harness.call("/auth/login", { username: name, password: "right-password" }, ip);
+    const c1 = await harness.call("/auth/login", { username: name, password: RANDOM_TEST_PASSWORD_1 }, ip);
+    const c2 = await harness.call("/auth/login", { username: name, password: RANDOM_TEST_PASSWORD_1 }, ip);
     assert.ok(c1.body.challengeId && c2.body.challengeId);
     const code = recovery.codes[3];
     const [r1, r2] = await Promise.all([
@@ -233,9 +237,9 @@ test("login: account disabled or password changed while bcrypt.compare is in fli
   await withEnv({ LOGIN_DELAY_BASE: "0", TOTP_POLICY: "optional" }, async () => {
     for (const mutate of [(u) => { u.disabled = true; }, (u) => { u.password = bcrypt.hashSync("another-password", 4); }]) {
       const name = `c203e${++counter}`;
-      const users = [{ username: name, password: bcrypt.hashSync("right-password", 4), role: "user", permissions: {}, sessionVersion: 0 }];
+      const users = [{ username: name, password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4), role: "user", permissions: {}, sessionVersion: 0 }];
       const harness = createHarness(users, { onCompare: () => mutate(users[0]) });
-      const res = await harness.call("/auth/login", { username: name, password: "right-password" }, `10.208.0.${counter}`);
+      const res = await harness.call("/auth/login", { username: name, password: RANDOM_TEST_PASSWORD_1 }, `10.208.0.${counter}`);
       assert.equal(res.code, 401);
       assert.equal(res.body?.token, undefined);
     }
@@ -244,13 +248,13 @@ test("login: account disabled or password changed while bcrypt.compare is in fli
 
 function adminHarness(users, onCompare) {
   const harness = createHarness(users, { onCompare });
-  const reset = (actorName, targetName) => harness.call("/users/:username/2fa/reset", { password: "password" }, `10.209.0.${++counter}`, {
+  const reset = (actorName, targetName) => harness.call("/users/:username/2fa/reset", { password: RANDOM_TEST_PASSWORD_2 }, `10.209.0.${++counter}`, {
     user: { username: actorName, role: users.find((u) => u.username === actorName).role, sessionVersion: 0 },
     params: { username: targetName },
   });
   return { harness, reset };
 }
-const mkUser = (username, role, permissions = {}) => ({ username, password: bcrypt.hashSync("password", 4), role, permissions, sessionVersion: 0 });
+const mkUser = (username, role, permissions = {}) => ({ username, password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_2, 4), role, permissions, sessionVersion: 0 });
 
 test("2FA reset: actor losing manageUsers during reauthentication gets 403 and target is untouched", async () => {
   await withEnv({ TOTP_POLICY: "optional" }, async () => {
@@ -289,7 +293,7 @@ test("WebDAV: user disabled or password changed while bcrypt.compare is in fligh
     const trigger = path.join(dir, "mutate.json");
     for (const mutated of [{ disabled: true }, { password: bcrypt.hashSync("changed-password", 4) }]) {
       writeUsers({}, "password", localUsers);
-      fs.writeFileSync(trigger, JSON.stringify([{ username: "agent", role: "admin", permissions: { upload: true }, sessionVersion: 0, password: bcrypt.hashSync("password", 4), ...mutated }]));
+      fs.writeFileSync(trigger, JSON.stringify([{ username: "agent", role: "admin", permissions: { upload: true }, sessionVersion: 0, password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_2, 4), ...mutated }]));
       assert.equal(await dav(port, basic("agent", "password")), 401);
       assert.equal(fs.existsSync(trigger), false, "mutation hook must have fired");
       // Not cached: with the original account restored the next request still needs (and passes) a fresh compare.

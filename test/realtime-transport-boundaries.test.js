@@ -1,3 +1,7 @@
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(8);
+const RANDOM_TEST_PASSWORD_2 = randomTestPassword(16);
+
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
@@ -96,13 +100,13 @@ test("realtime transport declares bounded payload, compression, binary, and burs
 test("WebSocket HTTP upgrade enforces cookie, Origin, message, and binary boundaries", { timeout: 20_000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-realtime-"));
   fs.mkdirSync(path.join(dir, "data"));
-  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync("password", 10), role: "admin", permissions: {}, sessionVersion: 0 }]));
+  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: {}, sessionVersion: 0 }]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
   const portNumber = await port();
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, PORT: String(portNumber), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: "ignore", windowsHide: true });
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
   await ready(portNumber);
-  const body = JSON.stringify({ username: "agent", password: "password" });
+  const body = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_1 });
   const login = await request(portNumber, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, body });
   const cookie = login.headers["set-cookie"].map((item) => item.split(";", 1)[0]).join("; ");
   const origin = `http://127.0.0.1:${portNumber}`;
@@ -119,7 +123,7 @@ test("WebSocket HTTP upgrade enforces cookie, Origin, message, and binary bounda
 test("WebSocket rejects unauthorized upgrades before 101 and caps concurrent peer connections", { timeout: 20_000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-realtime-upgrade-guard-"));
   fs.mkdirSync(path.join(dir, "data"));
-  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync("password", 10), role: "admin", permissions: {}, sessionVersion: 0 }]));
+  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: {}, sessionVersion: 0 }]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
   const portNumber = await port();
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: {
@@ -134,7 +138,7 @@ test("WebSocket rejects unauthorized upgrades before 101 and caps concurrent pee
   const sockets = [];
   t.after(async () => { for (const socket of sockets) socket.terminate(); await stopChild(child); fs.rmSync(dir, { recursive: true, force: true }); });
   await ready(portNumber);
-  const loginBody = JSON.stringify({ username: "agent", password: "password" });
+  const loginBody = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_1 });
   const login = await request(portNumber, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(loginBody) }, body: loginBody });
   const cookie = login.headers["set-cookie"].map((value) => value.split(";", 1)[0]).join("; ");
   const origin = `http://127.0.0.1:${portNumber}`;
@@ -151,7 +155,7 @@ test("WebSocket rejects unauthorized upgrades before 101 and caps concurrent pee
 test("WebSocket upgrade throttling uses the first untrusted client address across multiple configured proxy hops", { timeout: 20_000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-realtime-upgrade-proxy-peer-"));
   fs.mkdirSync(path.join(dir, "data"));
-  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync("password", 10), role: "admin", permissions: {}, sessionVersion: 0 }]));
+  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: {}, sessionVersion: 0 }]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
   const portNumber = await port();
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: {
@@ -176,7 +180,7 @@ test("WebSocket upgrade throttling uses the first untrusted client address acros
 test("WebSocket upgrade throttling ignores spoofed forwarded IPs on direct origin requests", { timeout: 20_000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-realtime-upgrade-direct-peer-"));
   fs.mkdirSync(path.join(dir, "data"));
-  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync("password", 10), role: "admin", permissions: {}, sessionVersion: 0 }]));
+  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: {}, sessionVersion: 0 }]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
   const portNumber = await port();
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: {
@@ -200,7 +204,7 @@ test("WebSocket upgrade throttling ignores spoofed forwarded IPs on direct origi
 test("WebDAV HTTP boundary rejects unauthenticated, hostile, traversing, and infinite-depth requests", { timeout: 20_000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-webdav-"));
   fs.mkdirSync(path.join(dir, "data"));
-  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync("password", 10), role: "admin", permissions: { upload: true }, sessionVersion: 0 }]));
+  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: { upload: true }, sessionVersion: 0 }]));
   fs.mkdirSync(path.join(dir, "uploads"));
   fs.writeFileSync(path.join(dir, "uploads", "source.txt"), "source");
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
@@ -235,7 +239,7 @@ test("WebDAV rejects disabled accounts for Basic-auth mutations", { timeout: 20_
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-webdav-disabled-user-"));
   fs.mkdirSync(path.join(dir, "data"));
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([
-    { username: "disabled", password: bcrypt.hashSync("password", 10), role: "admin", disabled: true, sessionVersion: 0 },
+    { username: "disabled", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", disabled: true, sessionVersion: 0 },
   ]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
   const portNumber = await port();
@@ -253,7 +257,7 @@ test("WebDAV Basic failures share normal login IP and username throttles", { tim
   fs.mkdirSync(path.join(dir, "data"));
   fs.mkdirSync(path.join(dir, "uploads"));
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([
-    { username: "agent", password: bcrypt.hashSync("correct-password", 10), role: "admin", permissions: { listFiles: true }, sessionVersion: 0 },
+    { username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_2, 10), role: "admin", permissions: { listFiles: true }, sessionVersion: 0 },
   ]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
   const portNumber = await port();
@@ -275,7 +279,7 @@ test("WebDAV Basic failures share normal login IP and username throttles", { tim
   const wrong = `Basic ${Buffer.from("agent:wrong-password").toString("base64")}`;
   assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: wrong, "x-forwarded-for": "198.51.100.10" } })).status, 401);
   assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: wrong, "x-forwarded-for": "198.51.100.10" } })).status, 429);
-  const loginBody = JSON.stringify({ username: "agent", password: "correct-password" });
+  const loginBody = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_2 });
   const login = await request(portNumber, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(loginBody), "x-forwarded-for": "198.51.100.11" }, body: loginBody });
   assert.equal(login.status, 429, "a different trusted client IP cannot bypass the shared per-username progressive delay");
   assert.ok(Number(login.headers["retry-after"]) >= 1);
@@ -286,7 +290,7 @@ test("successful login and WebDAV requests preserve the shared IP failure limit"
   fs.mkdirSync(path.join(dir, "data"));
   fs.mkdirSync(path.join(dir, "uploads"));
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([
-    { username: "agent", password: bcrypt.hashSync("correct-password", 10), role: "admin", permissions: { listFiles: true }, sessionVersion: 0 },
+    { username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_2, 10), role: "admin", permissions: { listFiles: true }, sessionVersion: 0 },
   ]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
   const portNumber = await port();
@@ -314,7 +318,7 @@ test("successful login and WebDAV requests preserve the shared IP failure limit"
   const validBasic = `Basic ${Buffer.from("agent:correct-password").toString("base64")}`;
   const webDavSuccess = () => request(portNumber, "/dav", { method: "PROPFIND", headers: { authorization: validBasic } });
   const validLogin = () => {
-    const body = JSON.stringify({ username: "agent", password: "correct-password" });
+    const body = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_2 });
     return request(portNumber, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, body });
   };
 
@@ -374,7 +378,7 @@ test("WebDAV stops dispatch when the TOTP policy becomes invalid after startup",
   fs.mkdirSync(path.join(dir, "uploads"));
   fs.writeFileSync(path.join(dir, "uploads", "source.txt"), "source");
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([
-    { username: "agent", password: bcrypt.hashSync("password", 10), role: "admin", permissions: { listFiles: true }, sessionVersion: 0 },
+    { username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: { listFiles: true }, sessionVersion: 0 },
   ]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
   const portNumber = await port();
@@ -415,7 +419,7 @@ test("WebDAV stops dispatch when the TOTP policy becomes invalid after startup",
 test("WebDAV enabled MOVE preserves same-folder files and fails closed for hostile destinations", { timeout: 20_000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-webdav-move-"));
   fs.mkdirSync(path.join(dir, "data"));
-  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync("password", 10), role: "admin", permissions: { upload: true }, sessionVersion: 0 }]));
+  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: { upload: true }, sessionVersion: 0 }]));
   fs.mkdirSync(path.join(dir, "uploads"));
   fs.writeFileSync(path.join(dir, "uploads", "source.txt"), "source");
   fs.writeFileSync(path.join(dir, "uploads", "replace.txt"), "replacement");

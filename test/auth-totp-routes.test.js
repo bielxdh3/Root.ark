@@ -1,3 +1,6 @@
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(8);
+
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
@@ -78,7 +81,7 @@ function createHarness(users, options = {}) {
 }
 
 function user(username, role = "user") {
-  return { username, password: bcrypt.hashSync("password", 4), role, permissions: role === "admin" ? { manageUsers: true } : {}, sessionVersion: 0 };
+  return { username, password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4), role, permissions: role === "admin" ? { manageUsers: true } : {}, sessionVersion: 0 };
 }
 
 test("issue 203 2FA confirmation hashes recovery codes without synchronous scrypt", async () => {
@@ -185,7 +188,7 @@ test("TOTP enrollment, challenge, recovery single-use, disable, and admin reset 
     assert.equal(JSON.stringify(harness.users).includes(confirmed.body.recoveryCodes[0]), false);
     assert.equal(JSON.stringify(harness.users).includes(pendingSecret), false);
 
-    const challenged = await harness.call("POST", "/auth/login", { username: "alice", password: "password" }, "alice");
+    const challenged = await harness.call("POST", "/auth/login", { username: "alice", password: RANDOM_TEST_PASSWORD_1 }, "alice");
     assertNoStore(challenged);
     assert.equal(challenged.body.challengeRequired, true);
     const bad = await harness.call("POST", "/auth/login/2fa", { challengeId: challenged.body.challengeId, code: "000000" }, "alice");
@@ -195,11 +198,11 @@ test("TOTP enrollment, challenge, recovery single-use, disable, and admin reset 
     assert.equal(recovered.code, 200);
     assertNoStore(recovered);
     assert.ok(recovered.body.token);
-    const replayChallenge = await harness.call("POST", "/auth/login", { username: "alice", password: "password" }, "alice");
+    const replayChallenge = await harness.call("POST", "/auth/login", { username: "alice", password: RANDOM_TEST_PASSWORD_1 }, "alice");
     const replay = await harness.call("POST", "/auth/login/2fa", { challengeId: replayChallenge.body.challengeId, code: confirmed.body.recoveryCodes[0] }, "alice");
     assert.equal(replay.code, 401);
 
-    const disable = await harness.call("POST", "/auth/2fa/disable", { password: "password", code: confirmed.body.recoveryCodes[1] }, "alice");
+    const disable = await harness.call("POST", "/auth/2fa/disable", { password: RANDOM_TEST_PASSWORD_1, code: confirmed.body.recoveryCodes[1] }, "alice");
     assert.equal(disable.code, 200);
     assertNoStore(disable);
     currentAlice = harness.users.find((entry) => entry.username === "alice");
@@ -208,7 +211,7 @@ test("TOTP enrollment, challenge, recovery single-use, disable, and admin reset 
     assert.equal(currentAlice.totpRecoveryHashes.length, 0);
 
     await harness.call("POST", "/auth/2fa/enroll", {}, "alice");
-    const unenrolledReset = await harness.call("POST", "/users/:username/2fa/reset", { password: "password" }, "admin");
+    const unenrolledReset = await harness.call("POST", "/users/:username/2fa/reset", { password: RANDOM_TEST_PASSWORD_1 }, "admin");
     assert.equal(unenrolledReset.code, 200);
     currentAlice = harness.users.find((entry) => entry.username === "alice");
     assert.equal(currentAlice.totpPendingSecret, null);
@@ -223,7 +226,7 @@ test("TOTP enrollment, challenge, recovery single-use, disable, and admin reset 
     admin.totpLastUsedStep = Math.floor(Date.now() / 1000 / 30) - 1;
     const badReset = await harness.call("POST", "/users/:username/2fa/reset", { password: "wrong", code: adminRecovery.codes[0] }, "admin");
     assert.equal(badReset.code, 401);
-    const reset = await harness.call("POST", "/users/:username/2fa/reset", { password: "password", code: adminRecovery.codes[0] }, "admin");
+    const reset = await harness.call("POST", "/users/:username/2fa/reset", { password: RANDOM_TEST_PASSWORD_1, code: adminRecovery.codes[0] }, "admin");
     assert.equal(reset.code, 200);
     currentAlice = harness.users.find((entry) => entry.username === "alice");
     assert.equal(currentAlice.totpSecret, null);
@@ -242,7 +245,7 @@ test("global required policy returns a bounded enrollment session without activa
   const bob = user("bob");
   const harness = createHarness([bob]);
   try {
-    const result = await harness.call("POST", "/auth/login", { username: "bob", password: "password" }, "bob");
+    const result = await harness.call("POST", "/auth/login", { username: "bob", password: RANDOM_TEST_PASSWORD_1 }, "bob");
     assert.equal(result.code, 403);
     assertNoStore(result);
     assert.equal(result.body.enrollmentRequired, true);
@@ -260,14 +263,14 @@ test("invalid runtime TOTP policy blocks login with a sanitized configuration er
   try {
     const harness = createHarness([user("invalid-policy")]);
     process.env.TOTP_POLICY = "not-a-policy";
-    let result = await harness.call("POST", "/auth/login", { username: "invalid-policy", password: "password" }, "invalid-policy");
+    let result = await harness.call("POST", "/auth/login", { username: "invalid-policy", password: RANDOM_TEST_PASSWORD_1 }, "invalid-policy");
     assert.equal(result.code, 503);
     assert.deepEqual(result.body, { error: "Configuracao TOTP invalida." });
     assert.equal(JSON.stringify(result.body).includes("not-a-policy"), false);
 
     process.env.TOTP_POLICY = "role-required";
     process.env.TOTP_REQUIRED_ROLES = " \t ";
-    result = await harness.call("POST", "/auth/login", { username: "invalid-policy", password: "password" }, "invalid-policy");
+    result = await harness.call("POST", "/auth/login", { username: "invalid-policy", password: RANDOM_TEST_PASSWORD_1 }, "invalid-policy");
     assert.equal(result.code, 503);
     assert.deepEqual(result.body, { error: "Configuracao TOTP invalida." });
   } finally {
@@ -310,7 +313,7 @@ test("expired pending enrollment and expired login challenges fail generically",
     harness.users[0].totpLastUsedStep = Math.floor(Date.now() / 1000 / 30) - 1;
 
     const now = originalNow;
-    const challenge = await harness.call("POST", "/auth/login", { username: "expiry", password: "password" }, "expiry");
+    const challenge = await harness.call("POST", "/auth/login", { username: "expiry", password: RANDOM_TEST_PASSWORD_1 }, "expiry");
     Date.now = () => now() + 61 * 1000;
     const expired = await harness.call("POST", "/auth/login/2fa", { challengeId: challenge.body.challengeId, code: "000000" }, "expiry");
     assert.equal(expired.code, 401);
@@ -338,8 +341,8 @@ test("confirmation, disable, and admin-reset verification paths share bounded th
     disableUser.totpSecret = encryptSecret(generateSecret(), disableHarness.key, "Root.ark/TOTP/disable-throttle");
     disableUser.totpRecoveryHashes = [];
     disableUser.totpLastUsedStep = Math.floor(Date.now() / 1000 / 30) - 1;
-    for (let index = 0; index < 5; index += 1) assert.equal((await disableHarness.call("POST", "/auth/2fa/disable", { password: "password", code: "000000" }, "disable-throttle")).code, 401);
-    assert.equal((await disableHarness.call("POST", "/auth/2fa/disable", { password: "password", code: "000000" }, "disable-throttle")).code, 429);
+    for (let index = 0; index < 5; index += 1) assert.equal((await disableHarness.call("POST", "/auth/2fa/disable", { password: RANDOM_TEST_PASSWORD_1, code: "000000" }, "disable-throttle")).code, 401);
+    assert.equal((await disableHarness.call("POST", "/auth/2fa/disable", { password: RANDOM_TEST_PASSWORD_1, code: "000000" }, "disable-throttle")).code, 429);
 
     const resetHarness = createHarness([user("alice"), user("admin-throttle", "admin")]);
     const resetAdmin = resetHarness.users.find((entry) => entry.username === "admin-throttle");
@@ -347,8 +350,8 @@ test("confirmation, disable, and admin-reset verification paths share bounded th
     resetAdmin.totpSecret = encryptSecret(generateSecret(), resetHarness.key, "Root.ark/TOTP/admin-throttle");
     resetAdmin.totpRecoveryHashes = [];
     resetAdmin.totpLastUsedStep = Math.floor(Date.now() / 1000 / 30) - 1;
-    for (let index = 0; index < 5; index += 1) assert.equal((await resetHarness.call("POST", "/users/:username/2fa/reset", { password: "password", code: "000000" }, "admin-throttle")).code, 401);
-    assert.equal((await resetHarness.call("POST", "/users/:username/2fa/reset", { password: "password", code: "000000" }, "admin-throttle")).code, 429);
+    for (let index = 0; index < 5; index += 1) assert.equal((await resetHarness.call("POST", "/users/:username/2fa/reset", { password: RANDOM_TEST_PASSWORD_1, code: "000000" }, "admin-throttle")).code, 401);
+    assert.equal((await resetHarness.call("POST", "/users/:username/2fa/reset", { password: RANDOM_TEST_PASSWORD_1, code: "000000" }, "admin-throttle")).code, 429);
   } finally {
     if (originalMax === undefined) delete process.env.TOTP_CHALLENGE_MAX_ATTEMPTS;
     else process.env.TOTP_CHALLENGE_MAX_ATTEMPTS = originalMax;
@@ -363,11 +366,11 @@ test("fresh challenges share bounded IP and account throttles", async () => {
   account.totpLastUsedStep = Math.floor(Date.now() / 1000 / 30) - 1;
   let last;
   for (let index = 0; index < 10; index += 1) {
-    const challenge = await harness.call("POST", "/auth/login", { username: "throttled", password: "password" }, "throttled");
+    const challenge = await harness.call("POST", "/auth/login", { username: "throttled", password: RANDOM_TEST_PASSWORD_1 }, "throttled");
     last = await harness.call("POST", "/auth/login/2fa", { challengeId: challenge.body.challengeId, code: "000000" }, "throttled");
     assert.equal(last.code, 401);
   }
-  const fresh = await harness.call("POST", "/auth/login", { username: "throttled", password: "password" }, "throttled");
+  const fresh = await harness.call("POST", "/auth/login", { username: "throttled", password: RANDOM_TEST_PASSWORD_1 }, "throttled");
   last = await harness.call("POST", "/auth/login/2fa", { challengeId: fresh.body.challengeId, code: "000000" }, "throttled");
   assert.equal(last.code, 429);
   assert.match(last.body.error, /dois fatores/);
@@ -399,7 +402,7 @@ test("invalid login 2FA audit identifies an anonymous actor and omits credential
   account.totpRecoveryHashes = [];
   account.totpLastUsedStep = Math.floor(Date.now() / 1000 / 30) - 1;
 
-  const primary = await harness.call("POST", "/auth/login", { username: account.username, password: "password" }, account.username);
+  const primary = await harness.call("POST", "/auth/login", { username: account.username, password: RANDOM_TEST_PASSWORD_1 }, account.username);
   const result = await harness.call("POST", "/auth/login/2fa", { challengeId: primary.body.challengeId, code: secretCode }, account.username);
 
   assert.equal(result.code, 401);
@@ -448,7 +451,7 @@ test("a challenge for a stale account is audited without exposing its bearer ID"
   account.totpSecret = encryptSecret(generateSecret(), harness.key, `Root.ark/TOTP/${account.username}`);
   account.totpRecoveryHashes = [];
   account.totpLastUsedStep = Math.floor(Date.now() / 1000 / 30) - 1;
-  const primary = await harness.call("POST", "/auth/login", { username: account.username, password: "password" }, account.username);
+  const primary = await harness.call("POST", "/auth/login", { username: account.username, password: RANDOM_TEST_PASSWORD_1 }, account.username);
   account.disabled = true;
 
   const result = await harness.call("POST", "/auth/login/2fa", { challengeId: primary.body.challengeId, code: "synthetic-secret-code" }, account.username);
@@ -470,7 +473,7 @@ test("an exhausted challenge is audited on reuse without logging its bearer ID",
   account.totpSecret = encryptSecret(generateSecret(), harness.key, `Root.ark/TOTP/${account.username}`);
   account.totpRecoveryHashes = [];
   account.totpLastUsedStep = Math.floor(Date.now() / 1000 / 30) - 1;
-  const primary = await harness.call("POST", "/auth/login", { username: account.username, password: "password" }, account.username);
+  const primary = await harness.call("POST", "/auth/login", { username: account.username, password: RANDOM_TEST_PASSWORD_1 }, account.username);
   const invalidProofs = [];
   for (let attempt = 0; attempt < 5; attempt += 1) {
     invalidProofs.push(await harness.call("POST", "/auth/login/2fa", { challengeId: primary.body.challengeId, code: "synthetic-secret-code" }, account.username));

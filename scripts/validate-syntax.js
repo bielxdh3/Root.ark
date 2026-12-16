@@ -9,7 +9,7 @@ function listFiles(args) {
     return args.map((file) => path.resolve(file)).sort();
   }
 
-  const result = spawnSync("git", ["ls-files", "-co", "--exclude-standard", "--", "*.js"], {
+  const result = spawnSync("git", ["ls-files", "-co", "--exclude-standard", "--", "*.js", "*.cjs"], {
     cwd: root,
     encoding: "utf8",
   });
