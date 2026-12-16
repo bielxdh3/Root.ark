@@ -1,11 +1,13 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
 
 const { assertTrustedBuildDirectories } = require("../scripts/build-root-session-addon");
 
@@ -31,8 +33,21 @@ function addEveryoneModify(directory) {
 test("issue 392 F152: Windows addon build rejects an ancestor writable by Everyone", {
   skip: process.platform !== "win32",
 }, (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-addon-acl-"));
+  const profileRoot = os.homedir();
+  try {
+    assertTrustedBuildDirectories([profileRoot]);
+  } catch (error) {
+    if (error.code === "addon_build_path_untrusted") {
+      t.skip("host profile ancestors are writable by an untrusted principal");
+      return;
+    }
+    throw error;
+  }
+
+  const directory = path.join(profileRoot, `rootark-addon-acl-${crypto.randomUUID()}`);
   t.after(() => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  ensureWindowsChunkUploadRoot(directory);
+  assert.doesNotThrow(() => assertTrustedBuildDirectories([directory]), "the hardened disposable parent should be accepted");
   assert.equal(addEveryoneModify(directory).status, 0, "disposable ACL fixture must be created");
 
   let outcome = "missing-check";

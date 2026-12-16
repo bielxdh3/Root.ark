@@ -77,7 +77,7 @@ function findWindowsNodeCache() {
 function buildWindows() {
   const vswhere = "C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe";
   const cacheRoot = path.join(process.env.LOCALAPPDATA || "", "node-gyp", "Cache");
-  assertTrustedBuildDirectories([ROOT, path.dirname(SOURCE), OUT_DIR, cacheRoot, os.tmpdir(), path.dirname(vswhere)]);
+  assertTrustedBuildDirectories([ROOT, __filename, SOURCE, OUT_DIR, cacheRoot, os.tmpdir(), path.dirname(vswhere)]);
   if (!fs.existsSync(vswhere)) throw new Error("vswhere.exe not found");
   const where = spawnSync(vswhere, ["-all", "-products", "*", "-prerelease", "-find", "VC\\Auxiliary\\Build\\vcvars64.bat"],
     { encoding: "utf8", windowsHide: true });
