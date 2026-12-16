@@ -119,7 +119,7 @@ async function fixture(overrides = {}, { coveredCompartments = [id(9)] } = {}) {
     plaintext: Buffer.from("synthetic-sync-v2-data") });
   source.authorization = await createAuthorizationProof(source, {
     privateKey: keys.device.privateKey, publicKey: b64(keys.device),
-    username: identity.username, expiresAt: Date.now() + 600_000 });
+    username: identity.username, expiresAt: Date.now() + 240_000 });
   const proof = buildSparseObjectInventoryProof([{
     immutable_account_id: immutableId, owner_generation: 1, object_id: zkObjectId,
     revision: target.revision, ciphertext_sha256: targetHash,
@@ -1127,7 +1127,7 @@ test("P2 review: owner map for provisioned compartment A cannot certify device-s
   });
   foreign.authorization = await createAuthorizationProof(foreign, {
     privateKey: keys.device.privateKey, publicKey: b64(keys.device),
-    username: identity.username, expiresAt: Date.now() + 600_000,
+    username: identity.username, expiresAt: Date.now() + 240_000,
   });
   const { verifyHistoricalAuthorizationProof } =
     require("../sync-client/rootark-sync-authorization");
