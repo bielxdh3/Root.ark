@@ -141,7 +141,7 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
   const cookie = login.headers["set-cookie"].map((value) => value.split(";", 1)[0]).join("; ");
 
   const matching = await request(port, "/files/search?folderId=root&q=ordinary", { headers: { cookie } });
-  assert.equal(matching.status, 200, matching.body);
+  assert.equal(matching.status, 200, `${matching.body}\n${serverOutput.text()}`);
   assert.deepEqual(JSON.parse(matching.body).map((file) => file.name), [fileName]);
 
   const unmatched = await request(port, "/files/search?folderId=root&q=absentphrase", { headers: { cookie } });

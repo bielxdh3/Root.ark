@@ -344,6 +344,8 @@ for (const origin of ["pending", "main", "current", "stored-pending", "stored-ma
         if(replay) await restore.restoreBackup(selected.id,{confirmation:"RESTORE"});
         else await assert.rejects(restore.restoreBackup(selected.id,{confirmation:"RESTORE"}),error=>{
           if(mode==="current") assert.equal(error.message,"Current strict audit collision has divergent evidence");
+          else if(mode.startsWith("stored-")) assert.equal(error.code,"AUDIT_INTEGRITY_FAILED",
+            "a live audit chain with deleted acknowledged evidence must fail closed before archive collision handling");
           else {
             assert.equal(error.code,"BACKUP_ARCHIVE_INVALID");
             assert.equal(error.message,"Strict audit restore archive is invalid");
@@ -351,7 +353,10 @@ for (const origin of ["pending", "main", "current", "stored-pending", "stored-ma
           return true;
         });
         if(!replay) assert.equal(restore.assertNoPendingWholeRestore().recovered,false);
-        if(mode==="current"&&!replay){
+        if(mode.startsWith("stored-")&&!replay){
+          assert.throws(()=>audit.loadAuditLogs(),error=>error?.code==="SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
+            "a deleted live chain event must remain unavailable rather than being hidden by restore");
+        } else if(mode==="current"&&!replay){
           assert.throws(()=>audit.loadAuditLogs(),e=>e?.code==="SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
             "divergent live records must remain visible as fail-closed, never silently pruned");
           const pending=new Database(strict.journalPath(process.env.DATABASE_URL),{readonly:true});
@@ -399,27 +404,24 @@ test("live strict audit path fails closed for conflicting IDs without deleting a
       || error?.code==="SYNC_ATOMIC_ACCOUNT_UNAVAILABLE";
     try{
       runMigrations({backup:false});createSyncSqliteAccountWriteFence();
-      insertMain("main","auth.old");audit.deferAuditLog(log("main","auth.new"));
-      assert.throws(()=>audit.loadAuditLogs(),denied);
-      assert.throws(()=>audit.saveAuditLogs({logs:[log("main","auth.old")]}),denied);
       insertMain("main-archive","auth.old");
       assert.throws(()=>audit.archiveAuditLogs([log("main-archive","auth.new")]),denied);
       audit.deferAuditLog(log("pending","auth.new"));
       assert.throws(()=>audit.archiveAuditLogs([log("pending","auth.old")]),denied);
-      audit.archiveAuditLogs([log("pending","auth.new")]);
       audit.archiveAuditLogs([log("archived","auth.old")]);
       audit.deferAuditLog(log("archived","auth.new"));
       assert.throws(()=>audit.archiveAuditLogs([log("archived","auth.new")]),denied);
-      insertMain("replay","auth.old");audit.deferAuditLog(log("replay","auth.old"));
-      assert.doesNotThrow(()=>audit.saveAuditLogs({logs:[log("replay","auth.old")]}));
+      insertMain("main","auth.old");audit.deferAuditLog(log("main","auth.new"));
+      assert.throws(()=>audit.loadAuditLogs(),denied);
+      assert.throws(()=>audit.saveAuditLogs({logs:[log("main","auth.old")]}),denied);
       const sidecar=new Database(strict.journalPath(process.env.DATABASE_URL),{readonly:true});
       try{
         const get=sidecar.prepare("SELECT event FROM pending_audit WHERE id=?");
         assert.equal(JSON.parse(get.get("main").event).eventType,"auth.new");
         assert.equal(JSON.parse(get.get("archived").event).eventType,"auth.new");
-        assert.equal(get.get("pending"),undefined);
+        assert.equal(JSON.parse(get.get("pending").event).eventType,"auth.new");
         assert.equal(get.get("replay"),undefined);
-        assert.equal(JSON.parse(sidecar.prepare("SELECT event FROM archived_audit WHERE id='pending'").get().event).eventType,"auth.new");
+        assert.equal(sidecar.prepare("SELECT event FROM archived_audit WHERE id='pending'").get(),undefined);
         assert.equal(sidecar.prepare("SELECT event FROM archived_audit WHERE id='main-archive'").get(),undefined,
           "failed preflight must not publish a conflicting archive entry");
       } finally {sidecar.close()}

@@ -54,42 +54,39 @@ function rows(id) {
 try {
   runMigrations({ backup: false });
   createSyncSqliteAccountWriteFence();
-  {
+  const scenario = process.env.ROOTARK_AUDIT_COLLISION_SCENARIO;
+  if (scenario === "exact-replay") {
+    const id = "exact-replay";
+    insertMain(id, "auth.original");
+    audit.deferAuditLog(entry(id, "auth.original"));
+    assert.doesNotThrow(() => audit.saveAuditLogs({ logs: [entry(id, "auth.original")] }));
+    assert.deepEqual(rows(id), { pending: null, archived: null, main: "auth.original" });
+    // Replaying the exact event through the archive must also be idempotent.
+    assert.doesNotThrow(() => audit.archiveAuditLogs([entry(id, "auth.original")]));
+    assert.doesNotThrow(() => audit.archiveAuditLogs([entry(id, "auth.original")]));
+    assert.deepEqual(rows(id), { pending: null, archived: "auth.original", main: null });
+    assert.equal(audit.loadArchivedAuditLogs().logs.filter((value) => value.id === id).length, 1);
+  } else if (scenario === "pending-main") {
     const id = "pending-main";
     insertMain(id, "auth.original");
     audit.deferAuditLog(entry(id, "auth.different"));
     denied(() => audit.loadAuditLogs());
     denied(() => audit.saveAuditLogs({ logs: [entry(id, "auth.original")] }));
     assert.deepEqual(rows(id), { pending: "auth.different", archived: null, main: "auth.original" });
-  }
-  {
+  } else if (scenario === "pending-archive") {
     const id = "pending-archive";
     audit.deferAuditLog(entry(id, "auth.original"));
     denied(() => audit.archiveAuditLogs([entry(id, "auth.different")]));
     assert.deepEqual(rows(id), { pending: "auth.original", archived: null, main: null });
-  }
-  {
+  } else if (scenario === "archive-pending") {
     const id = "archive-pending";
     audit.archiveAuditLogs([entry(id, "auth.original")]);
     audit.deferAuditLog(entry(id, "auth.different"));
     denied(() => audit.loadAuditLogs());
     denied(() => audit.archiveAuditLogs([entry(id, "auth.different")]));
     assert.deepEqual(rows(id), { pending: "auth.different", archived: "auth.original", main: null });
-  }
-  {
-    const id = "exact-replay";
-    insertMain(id, "auth.original");
-    audit.deferAuditLog(entry(id, "auth.original"));
-    // The previously injected divergent IDs above remain present; query
-    // exact replay using its own ID instead of hiding the divergent records.
-    assert.doesNotThrow(() => audit.saveAuditLogs({ logs: [entry(id, "auth.original")] }));
-    assert.deepEqual(rows(id), { pending: null, archived: null, main: "auth.original" });
-    // Replaying the exact event through the archive must also be idempotent;
-    // it is not grounds for a fail-closed collision.
-    assert.doesNotThrow(() => audit.archiveAuditLogs([entry(id, "auth.original")]));
-    assert.doesNotThrow(() => audit.archiveAuditLogs([entry(id, "auth.original")]));
-    assert.deepEqual(rows(id), { pending: null, archived: "auth.original", main: null });
-    assert.equal(audit.loadArchivedAuditLogs().logs.filter((value) => value.id === id).length, 1);
+  } else {
+    throw new Error("unknown strict audit collision fixture");
   }
   closeDb();
   process.stdout.write("STRICT_LIVE_COLLISION_OK\n");
@@ -99,8 +96,8 @@ try {
 }
 `;
 
-test("normal strict audit rejects divergent main/pending/archive IDs and accepts exact replay",
-    { timeout: 65_000 }, (t) => {
+for (const scenario of ["exact-replay", "pending-main", "pending-archive", "archive-pending"]) {
+  test(`normal strict audit collision handling: ${scenario}`, { timeout: 65_000 }, (t) => {
       const root = process.platform === "win32"
         ? path.join(process.env.LOCALAPPDATA || os.homedir(),
           `rootark-audit-live-collision-${crypto.randomBytes(10).toString("hex")}`)
@@ -114,6 +111,7 @@ test("normal strict audit rejects divergent main/pending/archive IDs and accepts
         cwd: root, encoding: "utf8", timeout: 55_000, windowsHide: true,
         env: { ...process.env, NODE_PATH: CHILD_NODE_PATH,
           ROOTARK_LIVE_AUDIT_TEST_PROJECT: process.env.ROOTARK_LIVE_AUDIT_IMPL || PROJECT,
+          ROOTARK_AUDIT_COLLISION_SCENARIO: scenario,
           DATABASE_URL: path.join(root, "data", "rootark.sqlite"),
           DB_ENABLED: "true", DB_WRITE_LEGACY_JSON: "false",
           BACKUP_ENABLED: "false" },
@@ -122,3 +120,4 @@ test("normal strict audit rejects divergent main/pending/archive IDs and accepts
         `live audit collision tests failed: ${result.error?.message || ""}\n${result.stderr}\n${result.stdout}`);
       assert.match(result.stdout, /STRICT_LIVE_COLLISION_OK/);
     });
+}

@@ -67,6 +67,23 @@ function startServer({ cwd, port, jwtSecret, envOverrides = {}, preloadPath }) {
   return { child, output: () => output };
 }
 
+async function startServerOnAvailablePort(options, secrets) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const port = await getUnusedPort();
+    const launched = startServer({ ...options, port });
+    try {
+      await waitForServer(port, secrets, TIMEOUT_MS, launched.child);
+      return { ...launched, port };
+    } catch (error) {
+      const addressInUse = launched.child.exitCode !== null && /EADDRINUSE/i.test(launched.output());
+      await stop(launched.child, secrets);
+      if (addressInUse) continue;
+      throw error;
+    }
+  }
+  throw new Error("server repeatedly lost its free localhost port before startup");
+}
+
 async function request(port) {
   return new Promise((resolve, reject) => {
     const req = http.get({ host: "127.0.0.1", port, path: "/login.html" }, (res) => {
@@ -102,18 +119,23 @@ async function requestJson(port, method, pathname, body, headers = {}) {
   });
 }
 
-async function waitForServer(port, secrets, timeoutMs = TIMEOUT_MS) {
+async function waitForServer(port, secrets, timeoutMs = TIMEOUT_MS, child = null) {
   const deadline = Date.now() + timeoutMs;
   let lastError;
+  let lastStatus;
   while (Date.now() < deadline) {
+    if (child?.exitCode !== null && child?.exitCode !== undefined) {
+      throw new Error(sanitize(`server exited before returning login page: ${lastError?.message || `exit ${child.exitCode}`}`, secrets));
+    }
     try {
-      return await request(port);
+      lastStatus = await request(port);
+      if (lastStatus === 200) return lastStatus;
     } catch (error) {
       lastError = error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error(sanitize(`server did not become reachable: ${lastError?.message || "unknown error"}`, secrets));
+  throw new Error(sanitize(`server did not return login page with HTTP 200: ${lastError?.message || `last status ${lastStatus ?? "unknown"}`}`, secrets));
 }
 
 async function stop(child, secrets) {
@@ -473,13 +495,18 @@ test("development bootstrap requires explicit strong non-sample passwords", { ti
   const rejectedCwd = createSandbox();
   const acceptedCwd = createSandbox();
   const rejectedPort = await getUnusedPort();
-  const acceptedPort = await getUnusedPort();
   const rejected = startServer({ cwd: rejectedCwd, port: rejectedPort, jwtSecret: secret, envOverrides: { NODE_ENV: "development", ROOTARK_DEV_BOOTSTRAP_DEFAULTS: "true" } });
   const adminPassword = crypto.randomBytes(24).toString("base64url");
   const userPassword = crypto.randomBytes(24).toString("base64url");
-  const accepted = startServer({
+  let accepted;
+  t.after(async () => {
+    await stop(rejected.child, [secret, adminPassword, userPassword]);
+    await stop(accepted?.child, [secret, adminPassword, userPassword]);
+    fs.rmSync(rejectedCwd, { recursive: true, force: true });
+    fs.rmSync(acceptedCwd, { recursive: true, force: true });
+  });
+  accepted = await startServerOnAvailablePort({
     cwd: acceptedCwd,
-    port: acceptedPort,
     jwtSecret: secret,
     envOverrides: {
       NODE_ENV: "development",
@@ -487,19 +514,13 @@ test("development bootstrap requires explicit strong non-sample passwords", { ti
       ROOTARK_DEV_BOOTSTRAP_ADMIN_PASSWORD: adminPassword,
       ROOTARK_DEV_BOOTSTRAP_USER_PASSWORD: userPassword,
     },
-  });
-  t.after(async () => {
-    await stop(rejected.child, [secret, adminPassword, userPassword]);
-    await stop(accepted.child, [secret, adminPassword, userPassword]);
-    fs.rmSync(rejectedCwd, { recursive: true, force: true });
-    fs.rmSync(acceptedCwd, { recursive: true, force: true });
-  });
+  }, [secret, adminPassword, userPassword]);
 
   const rejectedResult = await waitForExit(rejected.child, TIMEOUT_MS, [secret]);
   assert.notEqual(rejectedResult.code, 0);
   assert.match(rejected.output(), /requires distinct passwords of at least 16 characters/i);
   assert.equal(fs.existsSync(path.join(rejectedCwd, "data", "users.local.json")), false);
-  assert.equal(await waitForServer(acceptedPort, [secret, adminPassword, userPassword]), 200);
+  assert.equal(await waitForServer(accepted.port, [secret, adminPassword, userPassword], TIMEOUT_MS, accepted.child), 200);
   const users = JSON.parse(fs.readFileSync(path.join(acceptedCwd, "data", "users.local.json"), "utf8"));
   assert.deepEqual(users.map((user) => user.username), ["admin", "user"]);
   assert.equal(bcrypt.compareSync(adminPassword, users[0].password), true);

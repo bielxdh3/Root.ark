@@ -51,12 +51,19 @@ const main = getDb();
 const old = { id: "aged", timestamp: "2020-01-01T00:00:00.000Z", eventType: "auth.aged",
   severity: "warning", actor: { username: "anonymous" }, action: "login", result: "failure", details: {} };
 repo.saveAuditLogs({ logs: [old] });
+const proof = { ...old, id: "legacy-main-proof" };
+repo.saveAuditLogs({ logs: [proof] });
+repo.archiveAuditLogs([proof]);
+assert.equal(main.prepare("SELECT id FROM audit_logs WHERE id='legacy-main-proof'").get()?.id, proof.id,
+  "non-strict archival must keep the legacy main-table proof row");
 const initialId = auditLoginFailure();
 const sidecarPath = snapshots.journalPath(dbPath);
 assert.ok(fs.existsSync(sidecarPath), "ordinary SQLite retention created the unmarked sidecar");
 assert.equal(snapshots.inspectPrimary(dbPath), false, "strict Sync was never enrolled");
 const archived = new Database(sidecarPath, { readonly: true, fileMustExist: true });
 assert.equal(JSON.parse(archived.prepare("SELECT event FROM archived_audit WHERE id='aged'").get().event).eventType, "auth.aged");
+assert.equal(JSON.parse(archived.prepare("SELECT event FROM archived_audit WHERE id='legacy-main-proof'").get().event).eventType,
+  "auth.aged");
 archived.close();
 
 const run = async () => {

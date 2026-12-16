@@ -2686,7 +2686,7 @@ function restoreStrictAuditSidecar(archive, currentEvidence, transactionId) {
       // SQLite reopens by pathname. Before its first SQL statement, verify
       // that the path still names the exact exclusive-created private inode.
       assertPrivateAuditStage(staged, stageDescriptor);
-      primary = new Database(archive.primary, { readonly: true, fileMustExist: true });
+      primary = new Database(archive.primary, { fileMustExist: true });
       if (!archive.source) {
         db.pragma("journal_mode = WAL");
         db.pragma("synchronous = FULL");
@@ -2746,12 +2746,22 @@ function restoreStrictAuditSidecar(archive, currentEvidence, transactionId) {
           put.run(entry.id, serialized);
         }
       })();
-      const chainEnrollment = db.prepare(`SELECT name FROM sqlite_master
-        WHERE type='table' AND name='audit_chain_enrollment'`).get();
-      if (chainEnrollment) {
-        const enrollment = db.prepare("SELECT initialized FROM audit_chain_enrollment WHERE id=1").get();
-        const chainState = db.prepare("SELECT id FROM audit_chain_state WHERE id=1").get();
-        if (enrollment?.initialized === 1 && chainState) {
+      const chainTables = primary.prepare(`SELECT name,type FROM sqlite_master
+        WHERE name IN ('audit_chain_state','audit_chain_enrollment')`).all();
+      if (chainTables.length > 0 && (chainTables.length !== 2
+        || chainTables.some(({ type }) => type !== "table"))) {
+        throw new Error("Restored primary has an incomplete audit integrity chain schema");
+      }
+      if (chainTables.length === 2) {
+        const enrollment = primary.prepare(`SELECT initialized, enrollment_hmac
+          FROM audit_chain_enrollment WHERE id=1`).get();
+        const chainState = primary.prepare("SELECT id FROM audit_chain_state WHERE id=1").get();
+        if (!enrollment || ![0, 1].includes(enrollment.initialized)
+          || (enrollment.initialized === 1) !== Boolean(chainState)
+          || (enrollment.initialized === 0 && enrollment.enrollment_hmac !== null)) {
+          throw new Error("Restored primary has an invalid audit integrity enrollment state");
+        }
+        if (enrollment.initialized === 1) {
           const archivedLogs = db.prepare("SELECT id,event FROM archived_audit ORDER BY rowid").all()
             .map(({ id, event }) => {
               const log = JSON.parse(event);
@@ -2765,7 +2775,10 @@ function restoreStrictAuditSidecar(archive, currentEvidence, transactionId) {
               yield log;
             }
           };
-          auditRepository.reconcileAuditHmacChainState(db, archivedLogs, pendingLogs());
+          // The chain state lives in the selected primary SQLite file. The
+          // staged sidecar carries signed events that must be included in the
+          // restored primary's verified head before either file is installed.
+          auditRepository.reconcileAuditHmacChainState(primary, archivedLogs, pendingLogs());
         }
       }
     } finally {

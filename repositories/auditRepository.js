@@ -337,6 +337,10 @@ function archiveAuditLogs(logs) {
 }
 
 function pruneArchivedAuditRows(logs) {
+  // Historical non-strict proof databases do not have an enrolled append-only
+  // audit authority. Keep their main-table rows intact; sidecar pruning is
+  // only valid after strict Sync has durably enrolled this behavior.
+  if (!isStrictSyncModeObserved()) return;
   // Archived payload first becomes durable in the FULL sidecar. Physical
   // deletion from the active main database is a non-destructive optimization,
   // retried by later audit writes; a busy main writer does not roll back an
@@ -866,6 +870,16 @@ function readAuditChainEnrollment(db) {
   };
 }
 
+function auditHmacChainTables(db) {
+  const objects = db.prepare(`SELECT name,type FROM sqlite_master
+    WHERE name IN ('audit_chain_state','audit_chain_enrollment')`).all();
+  if (objects.length === 0) return false;
+  if (objects.length !== 2 || objects.some(({ type }) => type !== "table")) {
+    throw new Error("Audit integrity chain schema is incomplete");
+  }
+  return true;
+}
+
 function writeAuditChainState(db, state, key) {
   const signed = signAuditChainState(state, key);
   db.prepare(`INSERT INTO audit_chain_state (id, seq, head_hash, head_id, state_hmac)
@@ -1024,7 +1038,18 @@ function reconcileAuditHmacChainState(db, archivedLogs, pendingLogs) {
 }
 
 function signAuditRestoreEvidence(records) {
+  if (!Array.isArray(records)) throw new TypeError("Audit restore evidence must be an array");
+  if (records.length === 0) return records;
   const db = getDb();
+  // Older auditless restore fixtures and pre-migration backups may have no
+  // chain schema yet. Preserve their evidence until startup migrations can
+  // enroll and sign it. A partial schema remains corruption and fails closed.
+  if (!auditHmacChainTables(db)) {
+    const strictMarker = db.prepare(`SELECT type FROM sqlite_master
+      WHERE name='rootark_strict_sync_audit_mode'`).get();
+    if (strictMarker) throw new Error("Strict SQLite restore is missing its audit chain schema");
+    return records;
+  }
   ensureAuditHmacChain(db);
   const key = getAuditHmacKey();
   const known = new Map(collectAuditChainEntries(db).map(({ log }) => [log.id, log]));
@@ -1181,7 +1206,6 @@ function saveAuditLogsImpl(entries = {}) {
   assertNoStrictAuditRestore();
   assertNoLocalStrictSyncWriter();
   const db = getDb();
-  ensureAuditHmacChain(db);
   const logs = Array.isArray(entries?.logs) ? entries.logs : [];
   const protectedAudit = isStrictSyncModeObserved();
   if (protectedAudit && !fs.existsSync(auditJournalPath())) {
@@ -1189,6 +1213,8 @@ function saveAuditLogsImpl(entries = {}) {
       code: "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
     });
   }
+  if (logs.length === 0 && canDeferEmptyAuditChainInitialization(db)) return;
+  ensureAuditHmacChain(db);
   // Probe only IDs relevant to the current main table/snapshot. Avoid
   // scanning 100k archive tombstones and issuing 100k DELETEs per request.
   const candidates = [...db.prepare("SELECT id FROM audit_logs").all().map(({ id }) => id),
@@ -1382,6 +1408,23 @@ function saveAuditLogsImpl(entries = {}) {
       }
     }
   }
+}
+
+function canDeferEmptyAuditChainInitialization(db) {
+  let hasChainSchema;
+  try { hasChainSchema = auditHmacChainTables(db); }
+  catch (_) { return false; }
+  if (!hasChainSchema || readAuditChainState(db)) return false;
+  const enrollment = readAuditChainEnrollment(db);
+  if (!enrollment || enrollment.initialized !== 0 || enrollment.enrollmentHmac !== null) return false;
+  const auditTable = db.prepare("SELECT type FROM sqlite_master WHERE name='audit_logs'").get();
+  if (auditTable?.type !== "table") return false;
+  if (db.prepare("SELECT 1 FROM audit_logs LIMIT 1").get()) return false;
+  if (hasMigratedJsonArchive(db)
+    && db.prepare(`SELECT 1 FROM ${MIGRATED_JSON_ARCHIVE} LIMIT 1`).get()) return false;
+  // This is an empty snapshot and no migrated duplicate can be retired. Let
+  // a later read or non-empty save perform bounded chain initialization.
+  return true;
 }
 
 function saveAuditLogs(entries = {}) {

@@ -52,6 +52,8 @@ test("JSON migration preserves trash and backup history in SQLite across restart
       path.join(fixtureRoot, "src", "services", "syncSqliteAccountWriteFence.js"));
     fs.copyFileSync(path.join(ROOT, "src", "services", "zk1PrivateSqlitePath.js"),
       path.join(fixtureRoot, "src", "services", "zk1PrivateSqlitePath.js"));
+    fs.copyFileSync(path.join(ROOT, "src", "services", "auditHmacChain.js"),
+      path.join(fixtureRoot, "src", "services", "auditHmacChain.js"));
     fs.mkdirSync(path.join(fixtureRoot, "data"), { recursive: true });
 
     const trashItem = {
