@@ -75,6 +75,7 @@ test("approval, rejection, and trash actions reject legacy GET without mutation 
   fs.writeFileSync(pendingFile, JSON.stringify({
     "root/approve.txt": { folderId: "root", fileName: "approve.txt", uploadedBy: "submitter" },
     "root/reject.txt": { folderId: "root", fileName: "reject.txt", uploadedBy: "submitter" },
+    "root/legacy-pending.txt": { folderId: "root", fileName: "legacy-pending.txt", uploadedBy: "admin" },
   }));
   const pendingTrashId = "45454545-4545-4545-8545-454545454545";
   const trashItemsFile = path.join(dataDir, "trash-items.json");

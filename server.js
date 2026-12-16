@@ -31,6 +31,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 const { pbkdf2Async } = require("./services/pbkdf2Async");
 const { gunzipUpload } = require("./src/upload-gzip");
+const { isReservedWindowsDeviceName } = require("./src/utils/windowsDeviceName");
 const net = require("net");
 const { pipeline } = require("stream/promises");
 const { previewText } = require("./services/documentPreviewService");
@@ -4997,12 +4998,6 @@ async function cleanupExpiredTemporaryItems() {
 function sanitizeFolderName(name) {
   const normalized = String(name || "").trim().slice(0, 60);
   return isReservedWindowsDeviceName(normalized) ? "" : normalized;
-}
-
-function isReservedWindowsDeviceName(fileName) {
-  const name = String(fileName || "").trim().replace(/[. ]+$/g, "");
-  const device = name.split(".", 1)[0].replace(/[. ]+$/g, "").toUpperCase();
-  return /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$/.test(device);
 }
 
 function normalizeAllowedUsers(value) {

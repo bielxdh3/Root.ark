@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const jwt = require("jsonwebtoken");
 const test = require("node:test");
 const registerAuthRoutes = require("../src/routes/auth");
+const { getExpectedOrigin } = require("../src/middlewares/auth");
 const { decryptSecret, encryptSecret, generateRecoveryCodes, generateSecret, hotp, verifyRecoveryCodeAsync, verifyTotp } = require("../src/services/totp");
 
 function response() {
@@ -52,6 +53,7 @@ function createHarness(users, options = {}) {
       role: req?.user?.role || null,
       ip: req?.ip || "unknown",
     }),
+    getExpectedOrigin,
     getTotpKey: options.getTotpKey || (() => key),
     jwt,
     jwtSecret: "s".repeat(48),

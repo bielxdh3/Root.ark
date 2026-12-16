@@ -14,7 +14,7 @@ const { rateLimit } = require("express-rate-limit");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const registerAuthRoutes = require("../src/routes/auth");
-const { createAuthenticate } = require("../src/middlewares/auth");
+const { createAuthenticate, getExpectedOrigin } = require("../src/middlewares/auth");
 const { registerSyncRoutes } = require("../src/routes/sync");
 const { createOperation } = require("../sync-client/rootark-sync-protocol");
 const test = require("node:test");
@@ -527,6 +527,7 @@ test("ZK10 DEV-OFF real Express login/JWT → signed never_enrolled mTLS → dur
     registerAuthRoutes(app, {
       authenticate, auditLog: () => {}, bcrypt, checkAnomalies: () => {},
       getAuditActor: (_req, username) => ({ username, role: "user", ip: "127.0.0.1" }),
+      getExpectedOrigin,
       jwt, jwtSecret, loadUsers: () => users, saveUsers: () => {},
       getTotpKey: () => Buffer.alloc(32, 1), logAnalyticsEvent: () => {},
       normalizeUserPermissions: (item) => item.permissions,

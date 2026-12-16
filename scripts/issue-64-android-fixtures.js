@@ -19,6 +19,7 @@ const protocol = require("../sync-client/rootark-sync-protocol");
 const { createAuthorizationProof } = require("../sync-client/rootark-sync-authorization");
 const { registerSyncRoutes } = require("../src/routes/sync");
 const registerAuthRoutes = require("../src/routes/auth");
+const { getExpectedOrigin } = require("../src/middlewares/auth");
 const totp = require("../src/services/totp");
 const { runMigrations } = require("../db/migrations");
 const { closeDb } = require("../db");
@@ -221,6 +222,7 @@ async function captureAuth(responses) {
     checkAnomalies() {},
     logAnalyticsEvent() {},
     getAuditActor: (_req, username) => ({ username, ip: "127.0.0.1" }),
+    getExpectedOrigin,
     bcrypt,
     jwt,
     jwtSecret,

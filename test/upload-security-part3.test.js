@@ -1054,6 +1054,9 @@ test("pending gzip repair never opens the live chunk quota ledger or rewrites an
   assert.equal(JSON.parse(first.body).complete, false);
   const ordinaryPath = path.join(harness.dir, "temp", "ordinary-repair.txt");
   fs.writeFileSync(ordinaryPath, gzipSync(ordinaryBytes));
+  fs.writeFileSync(path.join(harness.dir, "data", "pending-uploads.json"), JSON.stringify({
+    "root/ordinary-repair.txt": { folderId: "root", fileName: "ordinary-repair.txt", uploadedBy: "uploader" },
+  }));
   const repaired = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
   assert.equal(repaired.status, 200, repaired.body);
   assert.deepEqual(fs.readFileSync(ordinaryPath), ordinaryBytes, "ordinary pending gzip repair remains enabled");
@@ -2308,4 +2311,3 @@ test("restart reconciles a replacement after restoring the original target", { t
     finally { rows.close(); }
   } finally { if (finalChild.exitCode === null) { finalChild.kill(); await waitForExit(finalChild); } }
 });
-
