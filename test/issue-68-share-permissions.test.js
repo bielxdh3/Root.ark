@@ -66,7 +66,7 @@ async function startFixture(t, mode, extraEnv = {}) {
       fileName: FILE_NAME,
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + 60 * 60 * 1000).toISOString(),
-      createdBy: "tester",
+      createdBy: mode === "sqlite" ? "admin" : "tester",
       views: 0,
       maxViews: 0,
       downloads: 0,
@@ -399,12 +399,14 @@ test("an in-flight download is re-authorized at the final quota reservation (jso
   await sleep(500);
   const linksPath = path.join(dataDir, "public-links.json");
   const beforeRevocation = JSON.parse(fs.readFileSync(linksPath, "utf8"));
-  delete beforeRevocation[revokedToken];
+  const revokedEntryKey = publicShareEntryKey(beforeRevocation, revokedToken);
+  assert.ok(revokedEntryKey);
+  delete beforeRevocation[revokedEntryKey];
   fs.writeFileSync(linksPath, JSON.stringify(beforeRevocation));
   const afterRevocation = await pendingRevocation;
   assert.equal(afterRevocation.status, 404, "revoked share must not finish its in-flight download");
   assert.equal(afterRevocation.body.includes(FILE_CONTENT), false);
-  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(linksPath, "utf8")), revokedToken), false,
+  assert.equal(publicShareEntryKey(JSON.parse(fs.readFileSync(linksPath, "utf8")), revokedToken), null,
     "the in-flight request must not resurrect a revoked link");
 
   const exhausted = await authed("/share", { name: FILE_NAME, folderId: "root", expiresInMinutes: 60, permissions: ["download"] });
@@ -413,8 +415,10 @@ test("an in-flight download is re-authorized at the final quota reservation (jso
   const pendingExhaustion = publicPost(exhaustedToken, "download");
   await sleep(500);
   const beforeExhaustion = JSON.parse(fs.readFileSync(linksPath, "utf8"));
-  beforeExhaustion[exhaustedToken].maxDownloads = 1;
-  beforeExhaustion[exhaustedToken].downloads = 1;
+  const exhaustedEntryKey = publicShareEntryKey(beforeExhaustion, exhaustedToken);
+  assert.ok(exhaustedEntryKey);
+  beforeExhaustion[exhaustedEntryKey].maxDownloads = 1;
+  beforeExhaustion[exhaustedEntryKey].downloads = 1;
   fs.writeFileSync(linksPath, JSON.stringify(beforeExhaustion));
   const afterExhaustion = await pendingExhaustion;
   assert.equal(afterExhaustion.status, 410, "exhausted share must fail at final reservation");

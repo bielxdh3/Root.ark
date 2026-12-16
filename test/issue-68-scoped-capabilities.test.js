@@ -1092,7 +1092,7 @@ for (const mode of ["json", "sqlite"]) {
     { timeout: 60_000 }, async (t) => {
       const { authed, port, origin, publicPost, exchangeCapability, dataDir, password } = await startFixture(t, mode);
       const input = { name: FILE_NAME, folderId: "root", expiresInMinutes: 60,
-        permissions: ["download"], maxDownloads: 1 };
+        permissions: ["download"], maxViews: 0, maxDownloads: 1 };
 
       const unauthenticated = await request(port, "/share/capabilities", {
         method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify(input),
@@ -1272,7 +1272,8 @@ for (const mode of ["json", "sqlite"]) {
     { timeout: 60_000 }, async (t) => {
       const { authed, publicPost, exchangeCapability, port, origin, dataDir, legacyToken } = await startFixture(t, mode);
       const created = await authed("/share/capabilities", {
-        name: FILE_NAME, folderId: "root", expiresInMinutes: 60, permissions: ["download"], maxDownloads: 2,
+        name: FILE_NAME, folderId: "root", expiresInMinutes: 60,
+        permissions: ["download"], maxViews: 0, maxDownloads: 2,
       });
       assert.equal(created.status, 201, created.body);
       const { token } = JSON.parse(created.body);

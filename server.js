@@ -52,6 +52,7 @@ const {
   quotaAccountKeyMayBelongToUsername,
 } = require("./services/chunkUploadQuota");
 const dbConfig = require("./db");
+const { publicLinkStorageKey } = require("./db/capabilityTokenStorage");
 const { runMigrations } = require("./db/migrations");
 const usersRepository = require("./repositories/usersRepository");
 const foldersRepository = require("./repositories/foldersRepository");
@@ -1221,14 +1222,17 @@ function publicShareTokenDigest(token) {
 }
 
 function publicShareManagementId(tokenOrDigest) {
+  if (/^C[a-f0-9]{47}$/.test(tokenOrDigest || "")) return null;
   if (/^[a-f0-9]{48}$/i.test(tokenOrDigest || "")) return publicShareTokenDigest(tokenOrDigest);
   return /^[a-f0-9]{64}$/.test(tokenOrDigest || "") ? tokenOrDigest : null;
 }
 
 function publicLinkJsonKey(tokenOrDigest) {
   const value = String(tokenOrDigest || "");
-  if (/^[a-f0-9]{48}$/i.test(value)) return publicShareTokenDigest(value);
+  // Uppercase C is reserved for capabilities; check it before the
+  // case-insensitive legacy hexadecimal token pattern.
   if (/^C[a-f0-9]{47}$/.test(value)) return publicLinkStorageKey(value);
+  if (/^[a-f0-9]{48}$/i.test(value)) return publicShareTokenDigest(value);
   if (/^[a-f0-9]{64}$/.test(value) || /^C[a-f0-9]{64}$/.test(value)) return value;
   return null;
 }
@@ -6574,7 +6578,7 @@ const shareRateLimit = rateLimit({
     req.ip || req.socket?.remoteAddress || "unknown")}`,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: "Muitas solicitacoes. Tente novamente mais tarde." },
+  message: { error: "Muitas solicitações. Tente novamente mais tarde." },
 });
 const pendingRepairRateLimit = createRouteRateLimit();
 const approveRateLimit = createRouteRateLimit();
