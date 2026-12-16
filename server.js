@@ -4056,9 +4056,9 @@ async function encryptFileInPlace(filePath, options) {
   }
 
   const owner = options.req.user.username;
+  const fileEncryptionContextId = crypto.randomBytes(16).toString("base64url");
   const aad = buildFileEncryptionAad({
-    folderId: options.folderId,
-    fileName: options.fileName,
+    fileEncryptionContextId,
     uploadedBy: owner,
     accessControl: { owner },
   });
@@ -4102,6 +4102,7 @@ async function encryptFileInPlace(filePath, options) {
       encryptedSize: buffer.length,
       encryptionLevel: level,
       encryptionVersion: 2,
+      fileEncryptionContextId,
       algorithm: "aes-256-gcm",
       keyDerivation: level === "password" || level === "dual" ? "pbkdf2" : null,
       iterations: level === "password" || level === "dual" ? ENCRYPTION_ITERATIONS : null,
@@ -4128,13 +4129,13 @@ async function encryptFileInPlace(filePath, options) {
 async function decryptEncryptedFileBuffer(encryptedBuffer, metadata, req, password) {
   let buffer = encryptedBuffer;
   const layers = Array.isArray(metadata.layers) ? metadata.layers.slice().reverse() : [];
-  const aad = metadata.encryptionVersion === 2 ? buildFileEncryptionAad(metadata) : undefined;
-  if (metadata.encryptionVersion !== undefined
-    && metadata.encryptionVersion !== 1 && metadata.encryptionVersion !== 2) {
-    throw new Error("Versao de criptografia invalida");
-  }
 
   try {
+    const aad = metadata.encryptionVersion === 2 ? buildFileEncryptionAad(metadata) : undefined;
+    if (metadata.encryptionVersion !== undefined
+      && metadata.encryptionVersion !== 1 && metadata.encryptionVersion !== 2) {
+      throw new Error("Versao de criptografia invalida");
+    }
     for (const layer of layers) {
       let key;
       if (layer.type === "server") key = getServerMasterKey();
@@ -4145,7 +4146,9 @@ async function decryptEncryptedFileBuffer(encryptedBuffer, metadata, req, passwo
       }
       if (!key) throw new Error("Camada de criptografia invalida");
       try {
-        buffer = decryptBuffer(buffer, key, layer.iv, layer.authTag, aad);
+        const encrypted = buffer;
+        buffer = decryptBuffer(encrypted, key, layer.iv, layer.authTag, aad);
+        encrypted.fill(0);
       } finally {
         if (key instanceof Uint8Array) key.fill(0);
       }

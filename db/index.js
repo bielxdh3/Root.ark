@@ -113,6 +113,13 @@ function getDb({ allowWhenDisabled = false } = {}) {
     database.pragma("synchronous = FULL");
     refreshStrictSyncMode(database);
     database.pragma("foreign_keys = ON");
+    const integrity = database.pragma("integrity_check", { simple: true });
+    const foreignKeyViolations = database.pragma("foreign_key_check");
+    if (integrity !== "ok" || !Array.isArray(foreignKeyViolations) || foreignKeyViolations.length > 0) {
+      throw Object.assign(new Error("SQLite database integrity validation failed"), {
+        code: "DATABASE_INTEGRITY_FAILURE",
+      });
+    }
     database.pragma("trusted_schema = OFF");
     if (String(database.pragma("journal_mode", { simple: true })).toLowerCase() !== "wal"
       || database.pragma("synchronous", { simple: true }) !== 2

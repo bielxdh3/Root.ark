@@ -876,7 +876,6 @@ function saveAuditLogsImpl(entries = {}) {
   const archived = protectedAudit ? archivedAuditIds(candidates) : new Set();
   runWrite(db, () => {
     assertNoStrictAuditRestore();
-    if (!protectedAudit) db.prepare("DELETE FROM audit_logs").run();
     // Physical retention: every archive ID is already durably held on the
     // separate FULL journal, so the primary table need not grow forever.
     const archivedEvents = archived.size

@@ -47,7 +47,7 @@ test("encrypted upload and download request paths await asynchronous encryption 
   assert.match(decryption, /await getUserEncryptionKey\(/);
   assert.match(decryption, /await deriveKeyFromPassword\(/);
   assert.match(decryption, /metadata\.encryptionVersion === 2/);
-  assert.match(decryption, /decryptBuffer\(buffer, key, layer\.iv, layer\.authTag, aad\)/);
+  assert.match(decryption, /decryptBuffer\(encrypted, key, layer\.iv, layer\.authTag, aad\)/);
 
   assert.equal((serverSource.match(/encryptionMetadata = await encryptFileInPlace\(/g) || []).length, 2);
   assert.match(serverSource, /const decrypted = await decryptEncryptedFileBuffer\(/);

@@ -79,3 +79,33 @@ test("explicit schema migration can initialize SQLite while app storage is disab
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("main SQLite connection fails closed when foreign-key integrity is broken", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-db-integrity-"));
+  const databasePath = path.join(directory, "main.sqlite");
+  const script = `
+    const Database = require("better-sqlite3");
+    const fixture = new Database(process.env.DATABASE_URL);
+    fixture.pragma("foreign_keys = OFF");
+    fixture.exec("CREATE TABLE parents (id TEXT PRIMARY KEY); CREATE TABLE children (parent_id TEXT REFERENCES parents(id)); INSERT INTO children(parent_id) VALUES ('orphan');");
+    fixture.close();
+    const db = require(${JSON.stringify(path.join(ROOT, "db"))});
+    try {
+      db.getDb();
+      process.exitCode = 1;
+    } catch (error) {
+      if (error.code !== "DATABASE_INTEGRITY_FAILURE") process.exitCode = 1;
+    } finally { db.closeDb(); }
+  `;
+  try {
+    const result = spawnSync(process.execPath, ["-e", script], {
+      cwd: ROOT,
+      env: { ...process.env, DB_ENABLED: "true", DATABASE_URL: databasePath },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

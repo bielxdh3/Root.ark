@@ -4,16 +4,15 @@ const crypto = require("node:crypto");
 
 function buildFileEncryptionAad(metadata) {
   const owner = metadata?.accessControl?.owner || metadata?.uploadedBy;
-  if (typeof metadata?.folderId !== "string" || !metadata.folderId
-    || typeof metadata?.fileName !== "string" || !metadata.fileName
+  if (typeof metadata?.fileEncryptionContextId !== "string"
+    || !/^[A-Za-z0-9_-]{22}$/.test(metadata.fileEncryptionContextId)
     || typeof owner !== "string" || !owner) {
     throw new Error("Invalid encrypted file context");
   }
   return Buffer.from(JSON.stringify([
     "Root.ark/file-encryption",
     2,
-    metadata.folderId,
-    metadata.fileName,
+    metadata.fileEncryptionContextId,
     owner,
   ]), "utf8");
 }
