@@ -91,16 +91,32 @@ async function startFixture(t, envOverrides = {}) {
   const login = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, body });
   assert.equal(login.status, 200, login.body);
   const cookies = login.headers["set-cookie"].map((value) => value.split(";", 1)[0]);
-  return { port, loginPage, shares, cookie: cookies.join("; "), csrf: cookies.find((value) => value.startsWith("rootark_csrf=")).split("=", 2)[1] };
+  return { port, loginPage, shares, cookie: cookies.join("; "), csrf: cookies.find((value) => value.startsWith("rootark_csrf=")).split("=", 2)[1], password };
 }
 
 test("active uploaded content cannot execute as an application-origin document", { timeout: 45_000 }, async (t) => {
-  const { port, loginPage, shares, cookie, csrf } = await startFixture(t);
+  const { port, loginPage, shares, cookie, csrf, password } = await startFixture(t);
   const origin = `http://127.0.0.1:${port}`;
   const post = (url, value) => {
     const body = JSON.stringify(value);
     return request(port, url, { method: "POST", headers: { cookie, origin, "x-csrf-token": csrf, "content-type": "application/json", "content-length": Buffer.byteLength(body) }, body });
   };
+
+  await t.test("login rejects cross-origin session creation", async () => {
+    const body = JSON.stringify({ username: "tester", password });
+    for (const headers of [
+      { origin: "https://attacker.invalid", "sec-fetch-site": "same-origin" },
+      { "sec-fetch-site": "cross-site" },
+    ]) {
+      const response = await request(port, "/auth/login", {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+        body,
+      });
+      assert.equal(response.status, 403);
+      assert.equal(response.headers["set-cookie"], undefined);
+    }
+  });
 
   await t.test("global CSP, framing, referrer and HTTPS-only HSTS preserve static scripts", () => {
     assert.match(loginPage.headers["content-security-policy"], /script-src 'self'/);
@@ -118,18 +134,46 @@ test("active uploaded content cannot execute as an application-origin document",
       const token = await post("/file-open-token", { name, folderId: "root" });
       assert.equal(token.status, 200, `${name}: ${token.body}`);
       const url = JSON.parse(token.body).url;
-      for (const headers of [{}, { range: "bytes=0-12" }]) {
-        const response = await request(port, url, { headers });
-        assert.equal(response.status, headers.range ? 206 : 200, name);
-        assert.match(response.headers["content-disposition"], /^attachment;/, name);
-        assert.equal(response.headers["x-content-type-options"], "nosniff");
-        assert.match(response.headers["content-security-policy"], /sandbox/);
-      }
+      const opened = await request(port, url);
+      assert.equal(opened.status, 200, name);
+      const openCookie = opened.headers["set-cookie"]?.map((value) => value.split(";", 1)[0])
+        .find((value) => value.startsWith("rootark_open_file="));
+      assert.ok(openCookie, "the first redemption binds further range requests to this browser");
+      assert.match(opened.headers["content-disposition"], /^attachment;/, name);
+      assert.equal(opened.headers["x-content-type-options"], "nosniff");
+      assert.match(opened.headers["content-security-policy"], /sandbox/);
+
+      const ranged = await request(port, url, { headers: { cookie: openCookie, range: "bytes=0-12" } });
+      assert.equal(ranged.status, 206, name);
+      assert.match(ranged.headers["content-disposition"], /^attachment;/, name);
+      assert.equal(ranged.headers["x-content-type-options"], "nosniff");
+      assert.match(ranged.headers["content-security-policy"], /sandbox/);
+
+      const replay = await request(port, url, { headers: { range: "bytes=0-12" } });
+      assert.equal(replay.status, 404, "the URL alone cannot redeem the file a second time");
     }
     const safe = await post("/file-open-token", { name: "safe.txt", folderId: "root" });
     assert.equal(safe.status, 200);
     const safeResponse = await request(port, JSON.parse(safe.body).url);
     assert.match(safeResponse.headers["content-disposition"], /^inline;/, "safe text keeps inline behavior");
+  });
+
+  await t.test("open-file URL is one-time while its browser-bound session supports ranges", async () => {
+    const token = await post("/file-open-token", { name: "safe.txt", folderId: "root" });
+    assert.equal(token.status, 200, token.body);
+    const url = JSON.parse(token.body).url;
+    const first = await request(port, url);
+    assert.equal(first.status, 200);
+    const openCookie = first.headers["set-cookie"]?.map((value) => value.split(";", 1)[0])
+      .find((value) => value.startsWith("rootark_open_file="));
+    assert.ok(openCookie);
+
+    const replay = await request(port, url);
+    assert.equal(replay.status, 404);
+
+    const range = await request(port, url, { headers: { cookie: openCookie, range: "bytes=0-3" } });
+    assert.equal(range.status, 206);
+    assert.equal(range.body, "synt");
   });
 
   await t.test("authenticated SVG image preview is refused", async () => {
