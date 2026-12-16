@@ -1177,7 +1177,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     revokeFileAccessDuringHydration(name);
     gate.release();
     const response = await read;
-    assert.equal(response.status, 403, `${route} rechecks the current ACL after cache hydration`);
+    assert.equal(response.status, 404, `${route} rechecks the current ACL after cache hydration`);
     assert.equal(response.body.includes("revocation fixture"), false, `${route} does not return content after access is revoked`);
   }
   {

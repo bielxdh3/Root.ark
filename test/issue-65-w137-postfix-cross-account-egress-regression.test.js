@@ -184,6 +184,6 @@ test("cross-account JWT/WS invalidations hide private DELETE and WebDAV mutation
     assert.ok(!JSON.stringify(message).includes(privateWebDavFile));
     assert.ok(!JSON.stringify(message).includes("alice-activity.txt"));
   }
-  assert.equal((await bobRead()).status, 403,
-    "Bob stays unauthorized to Alice unrelated private file after deletion");
+  assert.equal((await bobRead()).status, 404,
+    "Bob continues to receive a generic not-found response for Alice's private file after deletion");
 });
