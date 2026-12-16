@@ -70,13 +70,23 @@ function hasDependabotCoverage(source, ecosystem, directory) {
 }
 
 function stepBlock(lines, start) {
-  const indent = /^\s*/.exec(lines[start])[0].length;
-  let end = start + 1;
+  let stepStart = start;
+  const actionIndent = /^\s*/.exec(lines[start])[0].length;
+  while (stepStart > 0) {
+    const candidate = lines[stepStart - 1];
+    if (candidate.trim() && /^\s*/.exec(candidate)[0].length < actionIndent) {
+      if (/^\s*-\s+/.test(candidate)) stepStart -= 1;
+      break;
+    }
+    stepStart -= 1;
+  }
+  const indent = /^\s*/.exec(lines[stepStart])[0].length;
+  let end = stepStart + 1;
   while (end < lines.length) {
     if (lines[end].trim() && /^\s*/.exec(lines[end])[0].length <= indent) break;
     end += 1;
   }
-  return lines.slice(start, end);
+  return lines.slice(stepStart, end);
 }
 
 function staticCredentialPairs(source) {
