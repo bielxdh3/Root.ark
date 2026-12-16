@@ -37,7 +37,6 @@ function getLoginState(store, key, now, config) {
   }
   if (state.blockedUntil && state.blockedUntil <= now) {
     state.blockedUntil = 0;
-    state.failures = 0;
     state.nextAllowedAt = 0;
   }
   return state;
