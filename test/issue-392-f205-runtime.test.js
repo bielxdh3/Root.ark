@@ -5,6 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { brotliCompressSync } = require("node:zlib");
 const express = require("express");
+const { createHttpErrorHandler } = require("../src/services/httpErrorResponse");
 const { createJsonBodyParser } = require("../src/services/jsonBodyParser");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -55,6 +56,7 @@ test("issue 392 F205 pins package and CI Node runtimes to patched releases", () 
 test("issue 392 F205 rejects compressed JSON while accepting plain JSON", async (t) => {
   const app = express();
   app.post("/json", createJsonBodyParser({ limit: "1kb" }), (req, res) => res.json(req.body));
+  app.use(createHttpErrorHandler({ logger: () => {} }));
   const server = http.createServer(app);
   const port = await listen(server);
   t.after(() => close(server));
@@ -66,6 +68,7 @@ test("issue 392 F205 rejects compressed JSON while accepting plain JSON", async 
     "content-length": compressedBody.length,
   }, compressedBody);
   assert.equal(compressed.status, 415);
+  assert.deepEqual(JSON.parse(compressed.body), { error: "Solicitacao invalida." });
 
   const plainBody = Buffer.from(JSON.stringify({ value: "test" }));
   const plain = await send(port, {
