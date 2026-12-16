@@ -141,7 +141,7 @@ test("cross-account JWT/WS invalidations hide private DELETE and WebDAV mutation
   });
   const activity = waitForInvalidation("trash");
   assert.equal((await request(port, "/files/alice-activity.txt?folderId=root",
-    { headers: { cookie: bob.cookie, origin: `http://127.0.0.1:${port}` } })).status, 403);
+    { headers: { cookie: bob.cookie, origin: `http://127.0.0.1:${port}` } })).status, 404);
   const deleteResult = await request(port, "/delete/alice-activity.txt?folderId=root", {
     method: "POST", headers: { cookie: alice.cookie, origin: `http://127.0.0.1:${port}`,
       "x-csrf-token": alice.csrf, "content-type": "application/json", "content-length": "2" }, body: "{}",

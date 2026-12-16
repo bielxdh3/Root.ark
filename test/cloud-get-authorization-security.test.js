@@ -970,7 +970,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.equal(distinctHistoryFile.status, 200, "a .vN primary history is independent from the unsuffixed file");
   assert.equal(distinctHistoryFile.body, "ordinary suffix with primary history");
   const deniedSuffixFile = await request(port, "/files/denied.v2", { headers: sameOriginFileHeaders(cookie) });
-  assert.equal(deniedSuffixFile.status, 403, "ordinary .vN names retain file authorization");
+  assert.equal(deniedSuffixFile.status, 404, "ordinary .vN names hide inaccessible files");
   assert.equal(cloud.getObjects.includes("rootark/uploads/root/denied.v2"), false, JSON.stringify(cloud.getObjects));
   const ordinaryOpenToken = await mutate("/file-open-token", "POST", { name: "budget.v2" });
   assert.equal(ordinaryOpenToken.status, 200, ordinaryOpenToken.body);
