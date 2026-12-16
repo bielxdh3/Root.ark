@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
@@ -13,7 +14,8 @@ const { createPrivateAuthorityFixture } =
 const cli = path.resolve(__dirname, "../sync-client/rootark-sync.js");
 
 function runInit(folder, serverUrl, configPath, { preload = false, preseedTarget = "",
-  omitConfig = false, envOverrides = {}, progressServer = null } = {}) {
+  omitConfig = false, envOverrides = {}, progressServer = null, passwordArg = null,
+  stdinPassword = crypto.randomBytes(24).toString("base64url") } = {}) {
   const args = [];
   if (preload) {
     args.push("-e", String.raw`
@@ -29,18 +31,20 @@ function runInit(folder, serverUrl, configPath, { preload = false, preseedTarget
     `);
   } else args.push(cli);
   const commands = ["init", "--server", serverUrl, "--username", "fixture-user",
-    "--password", "fixture-password", "--folder", path.join(folder, "files"),
+    "--folder", path.join(folder, "files"),
     "--folder-id", "root"];
+  if (passwordArg !== null) commands.push("--password", passwordArg);
   if (!omitConfig) commands.push("--config", configPath);
   if (!preload) args.push(...commands);
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, {
-      cwd: folder, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+      cwd: folder, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, ...envOverrides, ROOTARK_TEST_SYNC_CLI: cli,
         ROOTARK_TEST_SYNC_ARGS: JSON.stringify(commands),
         ROOTARK_TEST_PRESEEDED_PATH: configPath,
         ROOTARK_TEST_PRESEEDED_TARGET: preseedTarget },
     });
+    child.stdin.end(`${stdinPassword}\n`);
     // Two distinct synchronous Windows ACL phases can each legitimately take
     // most of the 10s idle budget under a busy hosted Node test runner:
     // private-path preflight, then private config publication after login.
@@ -86,6 +90,38 @@ function runInit(folder, serverUrl, configPath, { preload = false, preseedTarget
     });
   });
 }
+
+test("legacy init refuses password credentials from argv or environment", async (t) => {
+  const directory = createPrivateAuthorityFixture("rootark-sync-secret-input-");
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  let loginRequests = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/legacy-sync/capabilities") {
+      return res.writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ strictFilename: true }));
+    }
+    if (req.url === "/auth/login") loginRequests += 1;
+    req.resume();
+    res.writeHead(200, { "Content-Type": "application/json" })
+      .end(JSON.stringify({ token: "synthetic-token" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}`;
+
+  const argvResult = await runInit(directory, url, path.join(directory, "argv.json"), {
+    passwordArg: crypto.randomBytes(24).toString("base64url"), stdinPassword: "",
+  });
+  assert.notEqual(argvResult.code, 0);
+  assert.equal(loginRequests, 0, "argv credentials must be rejected before HTTP login");
+
+  const envResult = await runInit(directory, url, path.join(directory, "env.json"), {
+    envOverrides: { ROOTARK_SYNC_PASSWORD: crypto.randomBytes(24).toString("base64url") },
+    stdinPassword: "",
+  });
+  assert.notEqual(envResult.code, 0);
+  assert.equal(loginRequests, 0, "environment credentials must be ignored before HTTP login");
+});
 
 function runLegacyStart(folder, configPath, { omitConfig = false, envOverrides = {} } = {}) {
   const args = [cli, "start", "--once", "--legacy-development-opt-in"];

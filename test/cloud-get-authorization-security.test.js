@@ -1075,23 +1075,26 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   await t.test("WebDAV does not accept credentials over forwarded cleartext HTTP", async () => {
     const response = await request(port, "/dav", {
       method: "PROPFIND",
-      headers: { authorization: webDavAuth, depth: "0", "x-forwarded-for": "198.51.100.7" },
+      headers: { authorization: webDavAuth, depth: "0", "x-forwarded-for": "198.51.100.7", "x-forwarded-proto": "https" },
     });
     assert.equal(response.status, 403, response.body);
   });
   await t.test("WebDAV returns a client error for malformed path encoding", async () => {
-    const response = await request(port, "/dav/%ZZ", {
-      method: "PROPFIND", headers: { authorization: webDavAuth, depth: "0" },
-    });
-    assert.equal(response.status, 400, response.body);
-    assert.doesNotMatch(response.body, /URI malformed|decodeURIComponent|stack/i);
+    for (const encodedPath of ["/dav/%ZZ", "/dav/%2"]) {
+      const response = await request(port, encodedPath, {
+        method: "PROPFIND", headers: { authorization: webDavAuth, depth: "0" },
+      });
+      assert.equal(response.status, 400, response.body);
+      assert.doesNotMatch(response.body, /URI malformed|decodeURIComponent|stack/i);
+    }
   });
   await t.test("WebDAV rejects malformed credential encoding", async () => {
-    const malformed = `${webDavAuth}!`;
-    const response = await request(port, "/dav", {
-      method: "PROPFIND", headers: { authorization: malformed, depth: "0" },
-    });
-    assert.equal(response.status, 401, response.body);
+    for (const malformed of [`${webDavAuth}!`, `${webDavAuth} `]) {
+      const response = await request(port, "/dav", {
+        method: "PROPFIND", headers: { authorization: malformed, depth: "0" },
+      });
+      assert.equal(response.status, 401, response.body);
+    }
   });
   const propfind = await request(port, "/dav", { method: "PROPFIND", headers: { cookie, authorization: webDavAuth, depth: "1" } });
   assert.equal(propfind.status, 207, propfind.body);
@@ -1662,7 +1665,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     const response = await request(port, `/dav/${folderName}/outside.txt`, {
       headers: { authorization: ownerAuth },
     });
-    assert.notEqual(response.status, 200, response.body);
+    assert.equal(response.status, 404, response.body);
     assert.doesNotMatch(response.body, /outside folder fixture/);
   });
 });
