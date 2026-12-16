@@ -274,14 +274,14 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
   const csrf = cookies.find((value) => value.startsWith("rootark_csrf="))?.split("=", 2)[1] || "";
   const origin = `http://127.0.0.1:${port}`;
 
-  const authed = (url, value, method = "POST") => {
-    const payload = JSON.stringify(value);
+  const authedRaw = (url, payload, method = "POST") => {
     return request(port, url, {
       method,
       headers: { cookie, origin, "x-csrf-token": csrf, "content-type": "application/json", "content-length": Buffer.byteLength(payload) },
       body: payload,
     });
   };
+  const authed = (url, value, method = "POST") => authedRaw(url, JSON.stringify(value), method);
   const exchangedCapabilities = new Map();
   const exchangeCapability = async (token) => {
     if (exchangedCapabilities.has(token)) return exchangedCapabilities.get(token);
@@ -324,7 +324,7 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
     });
   };
 
-  return { port, origin, authed, publicPost, exchangeCapability, legacyToken, dataDir, snapshotDirectory,
+  return { port, origin, authed, authedRaw, publicPost, exchangeCapability, legacyToken, dataDir, snapshotDirectory,
     getChildOutput: () => childOutput,
     password, pauseMarker, pauseRelease,
     getChildOutput: () => childOutput };
@@ -738,6 +738,23 @@ test("P2 SQLite: distinct non-admin tester and TESTER cannot cross-read or edit 
     "rejected edit cannot change the persisted private ACL");
   assert.equal((await owner.put("/file-access", acl)).status, 200,
     "exact owner may still edit their own file permissions");
+});
+
+test("issue 68: reject quota representations that lose fractional precision", { timeout: 60_000 }, async (t) => {
+  const { authedRaw } = await startFixture(t, "json");
+  const invalid = [
+    ["maxViews", "1.0000000000000001"],
+    ["maxViews", '"1.0000000000000001"'],
+    ["maxDownloads", "1e-400"],
+    ["maxDownloads", '"1e-400"'],
+  ];
+
+  for (const [key, rawValue] of invalid) {
+    const body = `{"name":${JSON.stringify(FILE_NAME)},"folderId":"root",`
+      + `"expiresInMinutes":60,"permissions":["view","download"],"${key}":${rawValue}}`;
+    const response = await authedRaw("/share/capabilities", body);
+    assert.equal(response.status, 400, `${key} must reject ${rawValue}`);
+  }
 });
 
 for (const mode of ["json", "sqlite"]) {
