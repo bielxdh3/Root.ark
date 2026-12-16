@@ -398,16 +398,25 @@
           return { protocolVersion: PROTOCOL_VERSION, deviceId: target, paused: false };
         }
         const allowed = ["protocolVersion", "deviceId", "paused", "reason", "limit", "windowMs",
-          "destructiveEvents", "affectedObjectCount", "affectedObjects", "truncated"];
+          "evidenceAvailable", "destructiveEvents", "affectedObjectCount", "affectedObjects", "truncated"];
         allowedOnly(payload, allowed, "sync pause review response");
+        const evidenceAvailable = payload.evidenceAvailable === undefined
+          ? Boolean(payload.destructiveEvents || payload.affectedObjectCount)
+          : payload.evidenceAvailable;
         if (!new Set(["destructive_burst", "object_burst", "unknown"]).has(payload.reason)
           || !Number.isSafeInteger(payload.limit) || payload.limit < 1
           || !Number.isSafeInteger(payload.windowMs) || payload.windowMs < 1
+          || typeof evidenceAvailable !== "boolean"
           || !Number.isSafeInteger(payload.destructiveEvents) || payload.destructiveEvents < 0
           || !Number.isSafeInteger(payload.affectedObjectCount) || payload.affectedObjectCount < 0
           || !Array.isArray(payload.affectedObjects)
           || payload.affectedObjects.length > 32
-          || typeof payload.truncated !== "boolean") fail("Invalid sync pause review response");
+          || typeof payload.truncated !== "boolean"
+          || (evidenceAvailable
+            ? !payload.destructiveEvents && !payload.affectedObjectCount
+            : payload.destructiveEvents || payload.affectedObjectCount || payload.affectedObjects.length || payload.truncated)) {
+          fail("Invalid sync pause review response");
+        }
         const seenObjects = new Set();
         let reviewedEventCount = 0;
         const affectedObjects = payload.affectedObjects.map((entry) => {
@@ -425,6 +434,7 @@
           || reviewedEventCount > payload.destructiveEvents) fail("Invalid sync pause review response");
         return { protocolVersion: PROTOCOL_VERSION, deviceId: target, paused: true,
           reason: payload.reason, limit: payload.limit, windowMs: payload.windowMs,
+          evidenceAvailable,
           destructiveEvents: payload.destructiveEvents,
           affectedObjectCount: payload.affectedObjectCount,
           affectedObjects, truncated: payload.truncated };

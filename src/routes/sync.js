@@ -127,6 +127,66 @@ const HISTORY_MAX_PAGE_ITEMS = 32;
 const HISTORY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const HISTORY_MAX_CURSOR_CHARS = 1024;
 
+function summarizePauseEvidence(bucket, pausedAt, windowMs) {
+  if (!bucket) return null;
+  const cutoff = pausedAt - windowMs;
+  const recentCount = (values) => {
+    if (!Array.isArray(values) || values.some((value) => !Number.isSafeInteger(value))) {
+      throw new Error("Invalid persisted sync pause review counters");
+    }
+    return values.filter((value) => value > cutoff && value <= pausedAt).length;
+  };
+  const events = recentCount(bucket.events);
+  const objectCounters = bucket.objects;
+  if (!objectCounters || typeof objectCounters !== "object" || Array.isArray(objectCounters)) {
+    throw new Error("Invalid persisted sync pause review counters");
+  }
+  const affected = Object.entries(objectCounters).map(([key, values]) => {
+    const objectId = key.startsWith("o:") ? key.slice(2) : "";
+    if (!/^[A-Za-z0-9._:-]{1,160}$/.test(objectId)) {
+      throw new Error("Invalid persisted sync pause review object");
+    }
+    return { objectId, count: recentCount(values), lastSeen: values.at(-1) || 0 };
+  }).filter((entry) => entry.count > 0)
+    .sort((left, right) => left.lastSeen - right.lastSeen || left.objectId.localeCompare(right.objectId));
+  if (!events && !affected.length) return null;
+  const affectedObjects = affected.slice(0, PAUSE_REVIEW_MAX_OBJECTS)
+    .map(({ objectId, count }) => ({ objectId, count }));
+  return {
+    destructiveEvents: events,
+    affectedObjectCount: affected.length,
+    affectedObjects,
+    truncated: affected.length > affectedObjects.length,
+  };
+}
+
+function validatePauseEvidenceSummary(summary) {
+  if (summary === null) return null;
+  if (!summary || typeof summary !== "object" || Array.isArray(summary)
+    || !Number.isSafeInteger(summary.destructiveEvents) || summary.destructiveEvents < 0
+    || !Number.isSafeInteger(summary.affectedObjectCount) || summary.affectedObjectCount < 0
+    || !Array.isArray(summary.affectedObjects) || summary.affectedObjects.length > PAUSE_REVIEW_MAX_OBJECTS
+    || summary.affectedObjects.length !== Math.min(summary.affectedObjectCount, PAUSE_REVIEW_MAX_OBJECTS)
+    || summary.truncated !== (summary.affectedObjectCount > summary.affectedObjects.length)
+    || (!summary.destructiveEvents && !summary.affectedObjectCount)) {
+    throw new Error("Invalid persisted sync pause review summary");
+  }
+  const affectedObjects = summary.affectedObjects.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)
+      || typeof entry.objectId !== "string" || !/^[A-Za-z0-9._:-]{1,160}$/.test(entry.objectId)
+      || !Number.isSafeInteger(entry.count) || entry.count < 1) {
+      throw new Error("Invalid persisted sync pause review summary");
+    }
+    return { objectId: entry.objectId, count: entry.count };
+  });
+  return {
+    destructiveEvents: summary.destructiveEvents,
+    affectedObjectCount: summary.affectedObjectCount,
+    affectedObjects,
+    truncated: summary.truncated,
+  };
+}
+
 function parseHistoryCursor(value) {
   if (typeof value !== "string" || !value || value.length > HISTORY_MAX_CURSOR_CHARS
     || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
@@ -752,7 +812,13 @@ class SyncObjectStore {
         if (burst.exceeded) {
           const limit = burst.objectExceeded ? burst.objectLimit : burst.limit;
           ensureOwnMap(user, "pausedDevices");
-          user.pausedDevices[pausedKey(input.deviceId)] = { pausedAt: new Date(at).toISOString(), pauseNonce: crypto.randomUUID(), reason: burst.objectExceeded ? "object_burst" : "destructive_burst", limit, windowMs: burst.windowMs };
+          user.pausedDevices[pausedKey(input.deviceId)] = {
+            pausedAt: new Date(at).toISOString(), pauseNonce: crypto.randomUUID(),
+            reason: burst.objectExceeded ? "object_burst" : "destructive_burst",
+            limit, windowMs: burst.windowMs,
+            reviewSummary: summarizePauseEvidence(
+              ownRecord(user.burstCounters, pausedKey(input.deviceId)), at, burst.windowMs),
+          };
           return { kind: "paused", newlyPaused: true, deviceId: input.deviceId, limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
         }
       }
@@ -885,6 +951,8 @@ class SyncObjectStore {
               pauseNonce: crypto.randomUUID(),
               reason: burst.objectExceeded ? "object_burst" : "destructive_burst",
               limit, windowMs: burst.windowMs,
+              reviewSummary: summarizePauseEvidence(
+                ownRecord(user.burstCounters, pausedKey(input.deviceId)), at, burst.windowMs),
             });
           return { kind: "paused", newlyPaused: true, deviceId: input.deviceId,
             limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
@@ -1049,34 +1117,18 @@ class SyncObjectStore {
       throw new Error("Invalid persisted sync pause review state");
     }
     const bucket = ownRecord(ownRecord(user, "burstCounters"), pausedKey(deviceId));
-    const cutoff = pausedAt - pause.windowMs;
-    const recentCount = (values) => {
-      if (!Array.isArray(values) || values.some((value) => !Number.isSafeInteger(value))) {
-        throw new Error("Invalid persisted sync pause review counters");
-      }
-      return values.filter((value) => value > cutoff && value <= pausedAt).length;
-    };
-    const events = bucket ? recentCount(bucket.events) : 0;
-    const objectCounters = bucket?.objects;
-    if (bucket && (!objectCounters || typeof objectCounters !== "object" || Array.isArray(objectCounters))) {
-      throw new Error("Invalid persisted sync pause review counters");
-    }
-    const affected = Object.entries(objectCounters || {}).map(([key, values]) => {
-      const objectId = key.startsWith("o:") ? key.slice(2) : "";
-      if (!/^[A-Za-z0-9._:-]{1,160}$/.test(objectId)) {
-        throw new Error("Invalid persisted sync pause review object");
-      }
-      return { objectId, count: recentCount(values), lastSeen: values.at(-1) || 0 };
-    }).filter((entry) => entry.count > 0)
-      .sort((left, right) => left.lastSeen - right.lastSeen || left.objectId.localeCompare(right.objectId));
-    const affectedObjects = affected.slice(0, PAUSE_REVIEW_MAX_OBJECTS)
-      .map(({ objectId, count }) => ({ objectId, count }));
+    const summary = validatePauseEvidenceSummary(Object.hasOwn(pause, "reviewSummary")
+      ? pause.reviewSummary
+      : summarizePauseEvidence(bucket, pausedAt, pause.windowMs));
     return {
       protocolVersion: PROTOCOL_VERSION, deviceId, paused: true,
       reason: typeof pause.reason === "string" ? pause.reason.slice(0, 64) : "unknown",
       limit: pause.limit, windowMs: pause.windowMs,
-      destructiveEvents: events, affectedObjectCount: affected.length,
-      affectedObjects, truncated: affected.length > affectedObjects.length,
+      evidenceAvailable: summary !== null,
+      destructiveEvents: summary?.destructiveEvents || 0,
+      affectedObjectCount: summary?.affectedObjectCount || 0,
+      affectedObjects: summary?.affectedObjects || [],
+      truncated: summary?.truncated || false,
     };
   }
 
@@ -1674,6 +1726,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     catch { return errorResponse(res, 503, "Sync pause review unavailable"); }
     lease?.assertActive();
     audit("sync.burst.reviewed", req, deviceId, "review", "success", {
+      evidenceAvailable: review.evidenceAvailable === true,
       affectedObjectCount: review.affectedObjectCount || 0,
       destructiveEvents: review.destructiveEvents || 0,
     });

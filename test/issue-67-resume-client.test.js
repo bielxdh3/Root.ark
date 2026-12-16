@@ -132,6 +132,7 @@ test("#67: real burst pause can be reviewed and resumed by other device through 
   assert.deepEqual(pauseReview, {
     protocolVersion: 2, deviceId: "device-a", paused: true,
     reason: "destructive_burst", limit: 1, windowMs: 600000,
+    evidenceAvailable: true,
     destructiveEvents: 2, affectedObjectCount: 2,
     affectedObjects: [
       { objectId: "object-1", count: 1 },
@@ -242,12 +243,35 @@ test("#67: pause-review adapter rejects a server response that includes filename
     fetchImpl: async () => new Response(JSON.stringify({
       protocolVersion: 2, deviceId: "device-a", paused: true,
       reason: "destructive_burst", limit: 10, windowMs: 60000,
+      evidenceAvailable: true,
       destructiveEvents: 2, affectedObjectCount: 1,
       affectedObjects: [{ objectId: "object-a", count: 2 }],
       truncated: false, path: "private-name.txt",
     }), { status: 200, headers: { "content-type": "application/json" } }),
   });
   await assert.rejects(adapter.pauseReview("device-a"), /Unknown sync pause review response field/i);
+});
+
+test("#67: pause-review adapter reports when legacy pause evidence is unavailable", async () => {
+  const payload = {
+    protocolVersion: 2, deviceId: "device-a", paused: true,
+    reason: "destructive_burst", limit: 10, windowMs: 60000,
+    evidenceAvailable: false, destructiveEvents: 0, affectedObjectCount: 0,
+    affectedObjects: [], truncated: false,
+  };
+  const responses = [payload, { ...payload, evidenceAvailable: undefined }];
+  const adapter = createOpaqueSyncAdapter({ baseUrl: "https://example.invalid",
+    fetchImpl: async () => new Response(JSON.stringify(responses.shift()),
+      { status: 200, headers: { "content-type": "application/json" } }),
+  });
+  const expected = {
+    protocolVersion: 2, deviceId: "device-a", paused: true,
+    reason: "destructive_burst", limit: 10, windowMs: 60000,
+    evidenceAvailable: false, destructiveEvents: 0, affectedObjectCount: 0,
+    affectedObjects: [], truncated: false,
+  };
+  assert.deepEqual(await adapter.pauseReview("device-a"), expected);
+  assert.deepEqual(await adapter.pauseReview("device-a"), expected);
 });
 
 test("#67: private credential stdin rejects oversize, unexpected keys and malformed JSON", async () => {

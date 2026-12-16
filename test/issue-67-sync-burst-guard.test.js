@@ -270,8 +270,91 @@ test("issue 67 pause review: object-burst reason reports the per-object threshol
   const review = await response.json();
   assert.equal(review.reason, "object_burst");
   assert.equal(review.limit, 1, "review shows the per-object limit that actually tripped");
+  assert.equal(review.evidenceAvailable, true);
   assert.equal(review.destructiveEvents, 2);
   assert.deepEqual(review.affectedObjects, [{ objectId: "object-1", count: 2 }]);
+});
+
+test("issue 67 pause review keeps evidence after capacity pruning expires the live bucket", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-pause-evidence-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  let clock = 1000;
+  const burstGuard = createSyncBurstGuard({ maxDestructive: 1, maxPerObject: 10, windowMs: 100, maxKeys: 1, env: {} });
+  const store = await new SyncObjectStore(path.join(dir, "objects.json"), { burstGuard, now: () => clock }).open();
+  const key = crypto.randomBytes(32);
+  const created = createFor(1, key);
+  assert.equal((await store.put("alice", created)).kind, "stored");
+
+  let previous = created;
+  for (const counter of [2, 3]) {
+    clock = 999 + counter;
+    const update = protocol.createOperation({
+      operation: "update", objectId: "object-1", fileId: "file-1",
+      versionId: `pause-evidence-${counter}`, operationId: `pause-evidence-op-${counter}`,
+      deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision: previous.revision,
+      metadata: { path: "f1.txt", name: "f1.txt", size: 4 },
+      plaintext: Buffer.from("private update"), fileKey: key,
+    });
+    assert.equal((await store.put("alice", update)).kind, counter === 2 ? "stored" : "paused");
+    previous = update;
+  }
+
+  const beforePruning = store.pauseReview("alice", "device-a");
+  assert.equal(beforePruning.destructiveEvents, 2);
+  assert.deepEqual(beforePruning.affectedObjects, [{ objectId: "object-1", count: 2 }]);
+
+  // A different device needs a new durable bucket, so capacity pressure prunes
+  // device-a's expired live counters while its sticky pause remains active.
+  const reopened = await new SyncObjectStore(path.join(dir, "objects.json"), { burstGuard, now: () => clock }).open();
+  clock = 1103;
+  assert.equal(reopened.state.users.alice.pausedDevices["d:device-a"].reviewSummary.destructiveEvents, 2);
+  await reopened.transact((next) => reopened.recordDurableBurst(reopened.user(next, "alice"), "device-b", "object-2", clock));
+  assert.equal(reopened.state.users.alice.burstCounters["d:device-a"], undefined);
+
+  const afterPruning = reopened.pauseReview("alice", "device-a");
+  assert.equal(afterPruning.paused, true);
+  assert.equal(afterPruning.evidenceAvailable, true);
+  assert.equal(afterPruning.destructiveEvents, 2);
+  assert.equal(afterPruning.affectedObjectCount, 1);
+  assert.deepEqual(afterPruning.affectedObjects, [{ objectId: "object-1", count: 2 }]);
+
+  await reopened.resumeDevice("alice", "device-a");
+  assert.equal(reopened.pauseReview("alice", "device-a").paused, false);
+  assert.equal(reopened.state.users.alice.pausedDevices["d:device-a"], undefined);
+});
+
+test("issue 67 pause review stores only the bounded affected-object summary", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-bounded-pause-evidence-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  let clock = 1000;
+  const burstGuard = createSyncBurstGuard({ maxDestructive: 1, maxPerObject: 10, windowMs: 100, maxKeys: 64, env: {} });
+  const store = await new SyncObjectStore(path.join(dir, "objects.json"), { burstGuard, now: () => clock }).open();
+  const key = crypto.randomBytes(32);
+  const created = createFor(1, key);
+  assert.equal((await store.put("alice", created)).kind, "stored");
+
+  await store.transact((next) => {
+    const user = store.user(next, "alice");
+    for (let index = 1; index <= 40; index += 1) {
+      store.recordDurableBurst(user, "device-a", `object-${index}`, 1001);
+    }
+  });
+  clock = 1002;
+  const update = protocol.createOperation({
+    operation: "update", objectId: "object-1", fileId: "file-1",
+    versionId: "bounded-pause-evidence", operationId: "bounded-pause-evidence-op",
+    deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 2, deviceId: "device-a" }, baseRevision: created.revision,
+    metadata: { path: "f1.txt", name: "f1.txt", size: 4 },
+    plaintext: Buffer.from("private update"), fileKey: key,
+  });
+  assert.equal((await store.put("alice", update)).kind, "paused");
+
+  const summary = store.state.users.alice.pausedDevices["d:device-a"].reviewSummary;
+  assert.equal(summary.affectedObjectCount, 40);
+  assert.equal(summary.affectedObjects.length, 32);
+  assert.equal(summary.truncated, true);
 });
 
 test("issue 67 route: recoverable ciphertext history is readable by its owner only", async (t) => {
