@@ -739,7 +739,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.equal(cloud.getObjects.includes("rootark/uploads/root/cloud-only-version-init.txt"), true);
 
   const restoreOrphanFile = await request(port, "/files/restore-orphan.txt", { headers: sameOriginFileHeaders(cookie) });
-  assert.equal(restoreOrphanFile.status, 403, "restore-orphan provider objects are denied despite legacy default-public ACLs");
+  assert.equal(restoreOrphanFile.status, 404, "restore-orphan provider objects are hidden despite legacy default-public ACLs");
   assert.equal(cloud.getObjects.includes("rootark/uploads/root/restore-orphan.txt"), false, "denied restore-orphan downloads never hydrate provider bytes");
   const restoreOrphanToken = await mutate("/file-open-token", "POST", { name: "restore-orphan.txt" });
   assert.equal(restoreOrphanToken.status, 403, "restore-orphan files cannot issue open tokens");

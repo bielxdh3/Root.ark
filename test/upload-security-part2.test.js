@@ -493,6 +493,7 @@ test("upload chunk route limit rejects requests before Multer writes staging fil
 test("chunk upload quota is per account across upload IDs and proxy-reported client IPs", { timeout: 45_000 }, async (t) => {
   const harness = await createHarness(t, {
     secondUploaderHasFolderAccess: true,
+    secondUploaderCanEditFolder: true,
     envOverrides: {
       API_RATE_LIMIT_MAX: "1000",
       TRUSTED_PROXIES: "127.0.0.1",

@@ -106,7 +106,7 @@ test("cross-account JWT/WS invalidations hide private DELETE and WebDAV mutation
   const bob = await login("bob", bobPassword);
   const bobRead = () => request(port, "/files/only-alice.txt?folderId=root",
     { headers: { cookie: bob.cookie, origin: `http://127.0.0.1:${port}` } });
-  assert.equal((await bobRead()).status, 403, "ordinary ACL initially isolates Alice's file");
+  assert.equal((await bobRead()).status, 404, "ordinary ACL initially hides Alice's file");
 
   socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
     headers: { cookie: bob.cookie }, origin: `http://127.0.0.1:${port}` });
