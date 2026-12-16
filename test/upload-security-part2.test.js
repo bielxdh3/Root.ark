@@ -8,6 +8,7 @@ const {
   legacyChunkMetadata, legacyV4QuotaPreload, auditLogs, auditLogFileSignature, waitForAuditLogs,
   filesUnder, directoryEntries, assertRejectedClean, pending, quarantine,
 } = require("./support/upload-security-harness");
+const { buildFileEncryptionAad } = require("../src/services/fileEncryption");
 
 test("authorized harmless multipart upload enters the selected folder pending area", { timeout: 30_000 }, async (t) => {
   const harness = await createHarness(t);
@@ -1233,6 +1234,7 @@ test("chunk uploads scrub legacy secrets and require the final password before s
   const layer = encryptedMetadata.layers.find((item) => item.type === "password");
   const key = crypto.pbkdf2Sync(password, Buffer.from(layer.salt, "hex"), encryptedMetadata.iterations, 32, "sha256");
   const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(layer.iv, "hex"));
+  decipher.setAAD(buildFileEncryptionAad(encryptedMetadata));
   decipher.setAuthTag(Buffer.from(layer.authTag, "hex"));
   const decrypted = Buffer.concat([decipher.update(encryptedFile), decipher.final()]);
   assert.deepEqual(decrypted, Buffer.concat([firstPart, finalPart]));
@@ -1771,4 +1773,3 @@ test("a timed-out duplicate chunk request cannot mutate an active upload session
     await heldOperation;
   }
 });
-

@@ -55,13 +55,36 @@ test("disabled SQLite storage does not create a database file", () => {
   }
 });
 
+test("disabled SQLite storage blocks implicit schema migration", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-db-disabled-implicit-migrate-"));
+  const databasePath = path.join(directory, "main.sqlite");
+  const script = `
+    const fs = require("node:fs");
+    const { runMigrations } = require(${JSON.stringify(path.join(ROOT, "db", "migrations.js"))});
+    let code;
+    try { runMigrations({ backup: false }); } catch (error) { code = error.code; }
+    if (code !== "DATABASE_DISABLED" || fs.existsSync(process.env.DATABASE_URL)) process.exitCode = 1;
+  `;
+  try {
+    const result = spawnSync(process.execPath, ["-e", script], {
+      cwd: ROOT,
+      env: { ...process.env, DB_ENABLED: "false", DATABASE_URL: databasePath },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("explicit schema migration can initialize SQLite while app storage is disabled", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-db-disabled-migrate-"));
   const databasePath = path.join(directory, "main.sqlite");
   const script = `
     const db = require(${JSON.stringify(path.join(ROOT, "db"))});
     const { runMigrations } = require(${JSON.stringify(path.join(ROOT, "db", "migrations.js"))});
-    runMigrations({ backup: false });
+    runMigrations({ backup: false, allowWhenDisabled: true });
     let denied = false;
     try { db.getDb(); } catch (error) { denied = error.code === "DATABASE_DISABLED"; }
     db.closeDb();

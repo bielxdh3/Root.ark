@@ -63,7 +63,7 @@ test("an existing malformed partial key fails closed", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-master-key-partial-"));
   const filePath = path.join(directory, "server-master.key");
   try {
-    fs.writeFileSync(filePath, "ab12");
+    fs.writeFileSync(filePath, "ab12", { mode: 0o600 });
     assert.throws(() => getServerMasterKey({ filePath, env: {} }), /invalida/);
     assert.equal(fs.readFileSync(filePath, "utf8"), "ab12");
   } finally {

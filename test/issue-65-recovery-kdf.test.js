@@ -55,6 +55,12 @@ test("realWorkerReturns32ByteKeyUnderFixedProfile", async () => {
   key.fill(0);
 });
 
+test("opens legacy recovery packages with short passwords under the same bounded Argon2 profile", async () => {
+  const key = await deriveRecoveryKeyBounded({ password: "legacy-pass", salt }, { allowLegacyShortPassword: true });
+  assert.equal(key.length, 32);
+  key.fill(0);
+});
+
 test("returnsKdfBusyWithoutQueueingSecondDerivation", async (t) => {
   let worker;
   let starts = 0;
