@@ -241,6 +241,39 @@ test("issue 67 route: destructive burst pauses the device with 423 while reads a
   assert.equal((await jsonRequest(port, "/sync/v1/objects/object-4", "DELETE", deleteFor(4, created[3], key, "device-b"))).status, 200);
 });
 
+test("issue 67 pause review: object-burst reason reports the per-object threshold", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-object-review-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const { port } = await startServer(t, {
+    storagePath: path.join(dir, "objects.json"),
+    burstGuard: createSyncBurstGuard({ maxDestructive: 100, maxPerObject: 1, windowMs: 600000, env: {} }),
+  });
+  const key = crypto.randomBytes(32);
+  const original = createFor(1, key);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", original)).status, 201);
+  let previous = original;
+  for (const counter of [2, 3]) {
+    const update = protocol.createOperation({
+      operation: "update", objectId: "object-1", fileId: "file-1",
+      versionId: `object-review-${counter}`, operationId: `object-review-op-${counter}`,
+      deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision: previous.revision,
+      metadata: { path: "f1.txt", name: "f1.txt", size: 4 },
+      plaintext: Buffer.from("private update"), fileKey: key,
+    });
+    const result = await jsonRequest(port, "/sync/v1/objects", "POST", update);
+    assert.equal(result.status, counter === 2 ? 201 : 423);
+    previous = update;
+  }
+  const response = await fetch(`http://127.0.0.1:${port}/sync/v1/devices/device-a/pause-review`);
+  assert.equal(response.status, 200);
+  const review = await response.json();
+  assert.equal(review.reason, "object_burst");
+  assert.equal(review.limit, 1, "review shows the per-object limit that actually tripped");
+  assert.equal(review.destructiveEvents, 2);
+  assert.deepEqual(review.affectedObjects, [{ objectId: "object-1", count: 2 }]);
+});
+
 test("issue 67 route: recoverable ciphertext history is readable by its owner only", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-history-http-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
@@ -284,6 +317,34 @@ test("issue 67 route: recoverable ciphertext history is readable by its owner on
   assert.equal((await fetch(`http://127.0.0.1:${otherPort}/sync/v1/objects/object-1/history`)).status, 404);
   const { port: forbiddenPort } = await startServer(t, { storagePath, allowListFiles: false });
   assert.equal((await fetch(`http://127.0.0.1:${forbiddenPort}/sync/v1/objects/object-1/history`)).status, 403);
+});
+
+test("issue 67 route: historical restore-shaped updates emit a content-free audit event", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-restore-audit-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const auditEvents = [];
+  const { port } = await startServer(t, { storagePath: path.join(dir, "objects.json"), auditEvents });
+  const key = crypto.randomBytes(32);
+  const original = createFor(1, key);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", original)).status, 201);
+  const restored = protocol.createOperation({
+    operation: "update", objectId: "object-1", fileId: "file-1",
+    versionId: "restore-version-2", operationId: `histrestore-${crypto.randomUUID()}`,
+    deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 2, deviceId: "device-a" }, baseRevision: original.revision,
+    metadata: { path: "f1.txt", name: "f1.txt", size: 17 },
+    plaintext: Buffer.from("recovered private bytes"), fileKey: key,
+  });
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", restored)).status, 201);
+  const event = auditEvents.find((entry) => entry.eventType === "sync.recovery.restore_operation");
+  assert.ok(event, "a committed historical restore operation must be auditable");
+  assert.equal(event.target.id, "device-a");
+  assert.equal(event.action, "restore_operation");
+  assert.equal(event.result, "success");
+  assert.equal(event.details.objectId, "object-1");
+  assert.equal(event.details.versionId, "restore-version-2");
+  assert.equal(event.details.operationId, restored.operationId);
+  assert.doesNotMatch(JSON.stringify(event), /recovered private bytes|f1\.txt|ciphertext|nonce|tag|fileKey/);
 });
 
 test("issue 67 route: oversized history rejects unpaginated reads with 413 and paginates safely with cursor", async (t) => {
@@ -357,13 +418,14 @@ test("issue 67 route: oversized history rejects unpaginated reads with 413 and p
 
   assert.deepEqual(page1.versionRetention, [{
     nominalExpiresAt: null,
+    retentionExpired: false,
     retainedByPausedDevice: false,
   }]);
   assert.equal(page2.versionRetention.length, page2.versions.length);
   assert.equal(page3.versionRetention.length, page3.versions.length);
 });
 
-test("issue 67 history route: reports nominal expiry without implying a hard expiry", async (t) => {
+test("issue 67 history route: reports when the protected window ends without implying deletion", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-expiry-metadata-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
   const { port, route } = await startServer(t, { storagePath: path.join(dir, "objects.json") });
@@ -373,6 +435,11 @@ test("issue 67 history route: reports nominal expiry without implying a hard exp
   const key = crypto.randomBytes(32);
   const created = createFor(8, key);
   assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", created)).status, 201);
+  const shortened = await jsonRequest(port, "/sync/v1/objects", "POST",
+    { ...created, retentionMs: 1, nominalExpiresAt: 1 });
+  assert.equal(shortened.status, 400, "client-supplied retention values are outside the signed operation schema");
+  assert.deepEqual(route.store.history("alice", "object-8").map((entry) => entry.versionId), [created.versionId],
+    "a rejected client retention claim cannot change protected history");
 
   now = 12000;
   const response = await fetch(`http://127.0.0.1:${port}/sync/v1/objects/object-8/history`);
@@ -383,12 +450,60 @@ test("issue 67 history route: reports nominal expiry without implying a hard exp
   assert.equal(history.versions[0].ciphertext, created.ciphertext, "the existing response boundary remains intact");
   assert.deepEqual(history.versionRetention, [{
     nominalExpiresAt: 11000,
+    retentionExpired: true,
     retainedByPausedDevice: false,
   }]);
   assert.equal(history.versions[0].retention, undefined, "metadata stays outside attested version records");
-  assert.deepEqual(Object.keys(history.versionRetention[0]).sort(), ["nominalExpiresAt", "retainedByPausedDevice"]);
+  assert.deepEqual(Object.keys(history.versionRetention[0]).sort(), ["nominalExpiresAt", "retainedByPausedDevice", "retentionExpired"]);
   assert.equal(typeof history.versionRetention[0].nominalExpiresAt, "number");
   assert.equal(typeof history.versionRetention[0].retainedByPausedDevice, "boolean");
+});
+
+test("issue 67 route: service pruning of expired history emits a content-free audit event", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-expiry-audit-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const auditEvents = [];
+  const { port, route } = await startServer(t, {
+    storagePath: path.join(dir, "objects.json"), auditEvents,
+    burstGuard: createSyncBurstGuard({ maxDestructive: 100, maxPerObject: 100, windowMs: 600000, env: {} }),
+  });
+  let now = 10000;
+  route.store.now = () => now;
+  route.store.retentionMs = 1000;
+  const key = crypto.randomBytes(32);
+  let previous = createFor(9, key);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", previous)).status, 201);
+  for (let counter = 2; counter <= 32; counter += 1) {
+    const update = protocol.createOperation({
+      operation: "update", objectId: "object-9", fileId: "file-9",
+      versionId: `version-9-${counter}`, operationId: `expiry-audit-${counter}`,
+      deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision: previous.revision,
+      metadata: { path: "f9.txt", name: "f9.txt", size: 4 },
+      plaintext: Buffer.from("private expired bytes"), fileKey: key,
+    });
+    assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", update)).status, 201);
+    previous = update;
+  }
+  now = 12000;
+  const next = protocol.createOperation({
+    operation: "update", objectId: "object-9", fileId: "file-9",
+    versionId: "version-9-33", operationId: "expiry-audit-33",
+    deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 33, deviceId: "device-a" }, baseRevision: previous.revision,
+    metadata: { path: "f9.txt", name: "f9.txt", size: 4 },
+    plaintext: Buffer.from("current private bytes"), fileKey: key,
+  });
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", next)).status, 201);
+  const event = auditEvents.find((entry) => entry.eventType === "sync.recovery.expired");
+  assert.ok(event, "service pruning must be visible in the audit log");
+  assert.equal(event.details.objectId, "object-9");
+  assert.equal(event.details.versionCount, 1);
+  assert.doesNotMatch(JSON.stringify(event), /f9\.txt|private expired bytes|current private bytes|ciphertext|nonce|tag|fileKey/);
+  const history = route.store.history("alice", "object-9");
+  assert.equal(history.length, 32);
+  assert.equal(history[0].versionId, "version-9-2", "the newest pre-window checkpoint remains available");
+  assert.equal(history.at(-1).versionId, "version-9-33");
 });
 
 test("issue 67 history route: preserves paused-device retention and rejects over-cap writes", async (t) => {
@@ -439,11 +554,13 @@ test("issue 67 history route: preserves paused-device retention and rejects over
   assert.equal(history.versions[0].versionId, first.versionId);
   assert.deepEqual(history.versionRetention[0], {
     nominalExpiresAt: 11000,
+    retentionExpired: true,
     retainedByPausedDevice: true,
   });
-  assert.deepEqual(Object.keys(history.versionRetention[0]).sort(), ["nominalExpiresAt", "retainedByPausedDevice"]);
+  assert.deepEqual(Object.keys(history.versionRetention[0]).sort(), ["nominalExpiresAt", "retainedByPausedDevice", "retentionExpired"]);
   assert.deepEqual(history.versionRetention.at(-1), {
     nominalExpiresAt: 11000,
+    retentionExpired: true,
     retainedByPausedDevice: true,
   });
 });

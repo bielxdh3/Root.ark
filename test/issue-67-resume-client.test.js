@@ -17,7 +17,7 @@ const { createSyncBurstGuard } = require("../src/services/syncBurstGuard");
 const { createOpaqueSyncAdapter } = require("../public/client/rootark-sync-adapter");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 const { writePrivateSyncConfig } = require("../sync-client/rootark-sync-private-config");
-const { readResumeCredentials, resume } = require("../sync-client/rootark-sync-v2");
+const { readResumeCredentials, resume, reviewPause } = require("../sync-client/rootark-sync-v2");
 
 const CLI = path.resolve(__dirname, "../sync-client/rootark-sync-v2.js");
 const PASSWORD = "secret-resume-password";
@@ -46,6 +46,25 @@ function runResume(config, target, credentials, extraArgs = []) {
   });
 }
 
+function runPauseReview(config, target, extraArgs = []) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, "review-pause", "--config", config,
+      "--device-id", target, ...extraArgs], {
+      windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    const timeout = setTimeout(() => child.kill(), 12000);
+    child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
+    child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+    child.once("error", (error) => { clearTimeout(timeout); reject(error); });
+    child.once("close", (status) => {
+      clearTimeout(timeout);
+      resolve({ status, stdout, stderr });
+    });
+  });
+}
+
 function operation(index, kind, parent, key) {
   return protocol.createOperation({
     operation: kind, objectId: `object-${index}`, fileId: `file-${index}`,
@@ -61,6 +80,7 @@ test("#67: real burst pause can be reviewed and resumed by other device through 
   const root = createPrivateAuthorityFixture("rootark-67-resume-client-");
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const storagePath = path.join(root, "objects.json");
+  const auditEvents = [];
   const app = express();
   app.use("/sync/v1", express.json());
   let resumeHttpRequests = 0;
@@ -80,6 +100,7 @@ test("#67: real burst pause can be reviewed and resumed by other device through 
   const routes = registerSyncRoutes({ app, storagePath, authenticate,
     requirePermission: () => (_req, _res, next) => next(), bcrypt,
     loadUsers: () => [{ ...user }], saveUsers: () => {},
+    auditLog: (eventType, actor, target, action, result, details) => auditEvents.push({ eventType, actor, target, action, result, details }),
     burstGuard: createSyncBurstGuard({ maxDestructive: 1, windowMs: 600000, env: {} }),
   });
   await routes.ready;
@@ -103,6 +124,28 @@ test("#67: real burst pause can be reviewed and resumed by other device through 
   const config = path.join(root, "sync-config.json");
   await writePrivateSyncConfig(config, JSON.stringify({ serverUrl: baseUrl,
     username: "alice", token: "test-resume-token", deviceId: "device-b" }));
+  const objectBeforeReview = routes.store.list("alice", "object-2")[0];
+  const historyBeforeReview = routes.store.history("alice", "object-2");
+  const review = await runPauseReview(config, "device-a");
+  assert.equal(review.status, 0, review.stderr);
+  const pauseReview = JSON.parse(review.stdout);
+  assert.deepEqual(pauseReview, {
+    protocolVersion: 2, deviceId: "device-a", paused: true,
+    reason: "destructive_burst", limit: 1, windowMs: 600000,
+    destructiveEvents: 2, affectedObjectCount: 2,
+    affectedObjects: [
+      { objectId: "object-1", count: 1 },
+      { objectId: "object-2", count: 1 },
+    ], truncated: false,
+  });
+  assert.doesNotMatch(review.stdout + review.stderr,
+    /f1\.txt|f2\.txt|owner data|secret-resume-password|test-resume-token/);
+  assert.deepEqual(routes.store.list("alice", "object-2")[0], objectBeforeReview,
+    "review is read-only and leaves the current encrypted object unchanged");
+  assert.deepEqual(routes.store.history("alice", "object-2"), historyBeforeReview,
+    "review does not remove or rewrite protected history");
+  assert.ok(auditEvents.some((event) => event.eventType === "sync.burst.reviewed"
+    && event.target.id === "device-a"));
   const credentials = JSON.stringify({ password: PASSWORD });
   const denied = await runResume(config, "device-a", JSON.stringify({ password: "wrong-password" }));
   assert.notEqual(denied.status, 0);
@@ -155,6 +198,8 @@ test("#67: real burst pause can be reviewed and resumed by other device through 
   });
   assert.equal(embedded.wasPaused, false,
     "the existing programmatic credentials stream must remain supported");
+  await assert.rejects(reviewPause({ config, "device-id": "device-b", unexpected: true }),
+    /Unsupported pause review option/i);
 });
 
 test("#67: resume adapter refuses self-resume, unsafe ids, missing password and forged success", async () => {
@@ -190,6 +235,19 @@ test("#67: resume adapter refuses self-resume, unsafe ids, missing password and 
   await assert.rejects(forged.resumeDevice("other-device", {
     deviceId: "me", password: PASSWORD,
   }), /resume response/i);
+});
+
+test("#67: pause-review adapter rejects a server response that includes filenames", async () => {
+  const adapter = createOpaqueSyncAdapter({ baseUrl: "https://example.invalid",
+    fetchImpl: async () => new Response(JSON.stringify({
+      protocolVersion: 2, deviceId: "device-a", paused: true,
+      reason: "destructive_burst", limit: 10, windowMs: 60000,
+      destructiveEvents: 2, affectedObjectCount: 1,
+      affectedObjects: [{ objectId: "object-a", count: 2 }],
+      truncated: false, path: "private-name.txt",
+    }), { status: 200, headers: { "content-type": "application/json" } }),
+  });
+  await assert.rejects(adapter.pauseReview("device-a"), /Unknown sync pause review response field/i);
 });
 
 test("#67: private credential stdin rejects oversize, unexpected keys and malformed JSON", async () => {
