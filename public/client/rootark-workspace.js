@@ -768,7 +768,7 @@
             share.maxViews ? `${share.views || 0}/${share.maxViews} visualizações` : "Visualizações ilimitadas",
             share.maxDownloads ? `${share.downloads || 0}/${share.maxDownloads} downloads` : "Downloads ilimitados",
           ].join(" · ");
-          return '<label class="field-row" for="managed-share-' + index + '"><input id="managed-share-' + index + '" type="radio" name="shareId" value="' + esc(share.id) + '"><span><strong>' + esc(share.fileName || "Arquivo") + '</strong><small>' + esc(expiry + " · " + counts + (share.passwordProtected ? " · Protegido por senha" : "")) + '</small></span></label>';
+          return '<label class="field-row" for="managed-share-' + index + '"><input id="managed-share-' + index + '" type="radio" name="shareId" value="' + esc(share.id) + '"' + (index === 0 ? " required" : "") + '><span><strong>' + esc(share.fileName || "Arquivo") + '</strong><small>' + esc(expiry + " · " + counts + (share.passwordProtected ? " · Protegido por senha" : "")) + '</small></label>';
         }).join("");
         const selection = await dialogConfirm({
           title: "Links públicos",

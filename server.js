@@ -4766,11 +4766,13 @@ function hasCurrentShareCreatorAccess(link) {
   try {
     const creator = loadCurrentAuthenticatedUser(creatorUsername);
     const folder = getFolderById(link.folderId || ROOT_FOLDER_ID);
-    if (!creator || creator.username !== creatorUsername || !folder) return false;
+    if (!creator || creator.disabled || creator.username !== creatorUsername || !folder) return false;
+    const permissions = normalizeUserPermissions(creator);
+    if (permissions.listFiles !== true) return false;
     const creatorUser = {
       username: creator.username,
       role: creator.role,
-      permissions: normalizeUserPermissions(creator),
+      permissions,
     };
     return hasPublicShareAccess({ user: creatorUser }, folder, link.fileName);
   } catch {
@@ -6583,17 +6585,17 @@ const fileOpenTokenRateLimit = createRouteRateLimit();
 const openFileRedemptionRateLimit = createRouteRateLimit();
 const versionOpenTokenRateLimit = createRouteRateLimit();
 function shareRateLimitOperation(req) {
-  const requestPath = String(req.path || "");
-  if (requestPath === "/share/c") return "capability-page";
-  if (requestPath === "/share/c/exchange") return "capability-exchange";
-  if (requestPath === "/share/c/qr") return "capability-qr";
-  if (requestPath === "/share/manage") return "owner-list";
-  if (/^\/share\/manage\/[a-f0-9]{64}$/.test(requestPath)) return "owner-revoke";
-  if (requestPath === "/share/capabilities/revoke") return "capability-revoke";
-  if (requestPath === "/share/capabilities") return "capability-create";
-  if (requestPath === "/share") return "legacy-create";
-  if (/^\/share\/capabilities\/[^/]+$/.test(requestPath)) return "capability-revoke";
-  const legacyRoute = /^\/share\/[^/]+(?:\/(password|status|view|download|preview|file|qr))?$/.exec(requestPath);
+  const routePath = String(req.route?.path || "");
+  if (routePath === "/share/c") return "capability-page";
+  if (routePath === "/share/c/exchange") return "capability-exchange";
+  if (routePath === "/share/c/qr") return "capability-qr";
+  if (routePath === "/share/manage") return "owner-list";
+  if (routePath === "/share/manage/:id") return "owner-revoke";
+  if (routePath === "/share/capabilities/revoke") return "capability-revoke";
+  if (routePath === "/share/capabilities") return "capability-create";
+  if (routePath === "/share") return "legacy-create";
+  if (routePath === "/share/capabilities/:token") return "capability-revoke";
+  const legacyRoute = /^\/share\/:token(?:\/(password|status|view|download|preview|file|qr))?$/.exec(routePath);
   if (legacyRoute) {
     const namespace = req.capabilityAlias ? "capability" : "legacy";
     return `${namespace}-${legacyRoute[1] || "open"}`;
