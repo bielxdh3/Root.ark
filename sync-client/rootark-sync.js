@@ -222,8 +222,8 @@ async function login(serverUrl, username, password) {
 
 async function ensureToken(config, configPath, passwordProvider = null) {
   if (config.token) return config.token;
-  const password = passwordProvider ? await passwordProvider() : process.env.ROOTARK_SYNC_PASSWORD;
-  if (!password) throw new Error("Token ausente. Rode sync:init ou informe ROOTARK_SYNC_PASSWORD para reautenticar.");
+  const password = passwordProvider ? await passwordProvider() : null;
+  if (!password) throw new Error("Token ausente. Rode sync:init ou reautentique no prompt interativo.");
   const payload = await login(config.serverUrl, config.username, password);
   config.token = payload.token;
   config.permissions = payload.permissions || config.permissions || {};
@@ -944,7 +944,7 @@ async function initCommand(args) {
   try {
     const serverUrl = normalizeServerUrl(args.server || await question("Root.ark URL", existing.serverUrl || "http://localhost:3000"));
     const username = args.username || await question("Usuario", existing.username || "");
-    const password = args.password || process.env.ROOTARK_SYNC_PASSWORD || await question("Senha (nao sera salva)");
+    const password = await question("Senha (nao sera salva)");
     const localFolder = path.resolve(args.folder || await question("Pasta local", existing.localFolder || path.resolve("rootark-sync-folder")));
     const targetFolderId = args["folder-id"] || await question("Root.ark folderId", existing.targetFolderId || "root");
     const autoApprove = args["auto-approve"] === true || String(args["auto-approve"] || existing.autoApprove || "false") === "true";
@@ -984,8 +984,6 @@ async function startCommand(args) {
   const config = await loadConfig(configPath);
   if (args["auto-approve"] !== undefined) config.autoApprove = args["auto-approve"] === true || args["auto-approve"] === "true";
   const passwordProvider = async () => {
-    if (args.password) return args.password;
-    if (process.env.ROOTARK_SYNC_PASSWORD) return process.env.ROOTARK_SYNC_PASSWORD;
     const { rl, question } = createPrompt();
     try {
       return await question("Senha para renovar login");
@@ -1013,6 +1011,9 @@ async function startCommand(args) {
 async function main() {
   const [command = "help", ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
+  if (Object.prototype.hasOwnProperty.call(args, "password")) {
+    throw new Error("Password options are unsupported; enter the password at the prompt");
+  }
   if (command === "init") return initCommand(args);
   if (command === "start") return startCommand(args);
 
@@ -1031,9 +1032,6 @@ Opcoes uteis:
   --folder-id root
   --auto-approve true
   --once
-
-Variavel opcional para reautenticacao sem salvar senha:
-  ROOTARK_SYNC_PASSWORD=senha
 
 Configuracao legacy padrao: ${DEFAULT_CONFIG_PATH}
 Uma .rootark-sync.json antiga no CWD so e reutilizada se ja for privada.

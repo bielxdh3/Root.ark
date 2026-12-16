@@ -443,7 +443,7 @@ async function durableWrite(filePath, value) {
   // Prepare bytes before awaiting the filesystem: a transport or witness
   // callback may poison the global Buffer.from used by writeFile(string).
   const serialized = nativeBufferFrom(`${safeJsonStringify(value)}\n`, "utf8");
-  await fsp.mkdir(directory, { recursive: true });
+  await fsp.mkdir(directory, { recursive: true, mode: 0o700 });
   // The journal directory can contain crash leftovers. A predictable
   // temporary name combined with "w" would truncate a preexisting entry
   // before its ownership/identity was checked. Never overwrite a collision:

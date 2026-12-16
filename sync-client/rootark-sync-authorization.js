@@ -180,6 +180,7 @@ const PROOF_FIELDS = nativeObjectFreeze([
   "compartmentId", "metadata", "aadDigest", "ciphertextDigest", "nonceDigest", "tagDigest",
   "expiresAt", "replayId", "idempotencyKey", "publicKey", "signature",
 ]);
+const MAX_AUTHORIZATION_LIFETIME_MS = 5 * 60 * 1000;
 
 function fail(message, code = "invalid_device_authorization") {
   throw nativeObjectAssign(new Error(message), { code });
@@ -265,9 +266,15 @@ function proofCore(operation, options, requireFresh = true) {
   }
   freezeJson(capturedOperation);
   const expiresAtOption = ownDataValue(options, "expiresAt");
-  const expiresAt = expiresAtOption === undefined ? nativeDateNow() + 5 * 60 * 1000 : expiresAtOption;
-  if (!nativeNumberIsSafeInteger(expiresAt) || expiresAt <= 0
-    || (requireFresh && expiresAt <= nativeDateNow())) fail("Authorization expired", "authorization_expired");
+  const expiresAt = expiresAtOption === undefined ? nativeDateNow() + MAX_AUTHORIZATION_LIFETIME_MS : expiresAtOption;
+  if (!nativeNumberIsSafeInteger(expiresAt) || expiresAt <= 0) fail("Invalid authorization expiry");
+  if (requireFresh) {
+    const now = nativeDateNow();
+    if (expiresAt <= now) fail("Authorization expired", "authorization_expired");
+    if (expiresAt - now > MAX_AUTHORIZATION_LIFETIME_MS) {
+      fail("Authorization expiry exceeds allowed lifetime", "authorization_expiry_too_long");
+    }
+  }
   const replayIdOption = ownDataValue(options, "replayId");
   const replayId = replayIdOption || bufferToString(nativeRandomBytes(16), "base64url");
   const idempotencyKeyOption = ownDataValue(options, "idempotencyKey");
@@ -352,7 +359,13 @@ async function verifyAuthorizationProofInternal(proof, operation, expected, requ
   if (!isValidIdempotencyKey(normalized.idempotencyKey)) fail("Invalid device authorization");
   if (normalized.schemaVersion !== 1 || normalized.type !== "rootark-sync-device-authorization-v1" || normalized.suite !== nativeZkSuiteId) fail("Unsupported authorization proof");
   if (!nativeNumberIsSafeInteger(normalized.expiresAt) || normalized.expiresAt <= 0) fail("Invalid authorization expiry");
-  if (requireFresh && normalized.expiresAt <= nativeDateNow()) fail("Authorization expired", "authorization_expired");
+  if (requireFresh) {
+    const now = nativeDateNow();
+    if (normalized.expiresAt <= now) fail("Authorization expired", "authorization_expired");
+    if (normalized.expiresAt - now > MAX_AUTHORIZATION_LIFETIME_MS) {
+      fail("Authorization expiry exceeds allowed lifetime", "authorization_expiry_too_long");
+    }
+  }
   if (!expected || typeof expected !== "object" || nativeArrayIsArray(expected)) fail("Invalid authorization scope", "authorization_scope");
   const username = ownDataValue(expected, "username");
   const pins = ownDataValue(expected, "trustedDevicePublicKeys");
