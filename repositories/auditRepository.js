@@ -968,9 +968,13 @@ function initializeAuditHmacChain(db, key) {
 
   let state = { seq: 0, headHash: GENESIS_HASH, headId: null };
   const signedById = new Map();
-  for (const { log } of history) {
-    const signed = signAuditEvent(normalizeMainAuditLog(withoutAuditChainMetadata(log)),
-      state.seq + 1, state.headHash, key);
+  for (const { log, source } of history) {
+    // Main rows and deferred events use the main table's canonical shape.
+    // Retained JSON and sidecar archives keep their original sparse payload.
+    const event = source === "main" || source === "pending"
+      ? normalizeMainAuditLog(withoutAuditChainMetadata(log))
+      : withoutAuditChainMetadata(log);
+    const signed = signAuditEvent(event, state.seq + 1, state.headHash, key);
     signedById.set(signed.id, signed);
     state = { seq: signed.seq, headHash: signed.hmac, headId: signed.id };
   }
