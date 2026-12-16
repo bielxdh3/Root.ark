@@ -11,6 +11,11 @@ const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
 const FIXTURE_BASE = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
 
+function javascriptStringLiteral(value) {
+  return JSON.stringify(value).replace(/[<>/\u2028\u2029]/g, (character) =>
+    `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 function assertOnlyHeaderSharePrefix(source) {
   const shareMountDeclarations = [...source.matchAll(/app\.use\(\s*["']\/share["']\s*,/g)];
   assert.equal(shareMountDeclarations.length, 1,
@@ -136,7 +141,7 @@ http.Server.prototype.listen = function (...args) {
   }
   return originalListen.apply(this, args);
 };
-require(${JSON.stringify(SERVER)});
+require(${javascriptStringLiteral(SERVER)});
 `;
 }
 
@@ -496,8 +501,8 @@ test("issue 392: rate-limited requests stop before restore coordination", { time
   const preloadSource = [
     `const fs = require("node:fs");`,
     `const path = require("node:path");`,
-    `const restoreService = require(${JSON.stringify(path.join(ROOT, "services", "restoreService.js"))});`,
-    `restoreService.isWholeRestoreBlocked = () => fs.existsSync(path.join(process.cwd(), ${JSON.stringify(path.basename(blockPath))}));`,
+    `const restoreService = require(${javascriptStringLiteral(path.join(ROOT, "services", "restoreService.js"))});`,
+    `restoreService.isWholeRestoreBlocked = () => fs.existsSync(path.join(process.cwd(), ${javascriptStringLiteral(path.basename(blockPath))}));`,
   ].join("\n");
   const { sandbox, port } = await startApiBoundaryServer(t, {
     env: { API_RATE_LIMIT_MAX: "1" },
@@ -505,7 +510,7 @@ test("issue 392: rate-limited requests stop before restore coordination", { time
   });
   const first = await request(port, "/not-a-route");
   assert.equal(first.status, 404);
-  fs.writeFileSync(path.join(sandbox, path.basename(blockPath)), "fixture");
+  fs.writeFileSync(path.join(sandbox, "restore.fixture.blocked"), "fixture");
   const second = await request(port, "/not-a-route");
   assert.equal(second.status, 429, second.body);
 });
