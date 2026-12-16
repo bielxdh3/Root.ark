@@ -14,7 +14,7 @@ function getLoginSecurityConfig() {
   return {
     windowMs: (configuredWindowSeconds > 0 ? configuredWindowSeconds : 60) * 1000,
     maxAttempts: getEnvNumber("LOGIN_RATE_LIMIT_MAX", 5),
-    blockThreshold: getEnvNumber("LOGIN_BLOCK_THRESHOLD", 10),
+    blockThreshold: getEnvNumber("LOGIN_BLOCK_THRESHOLD", 5),
     blockDurationMs: getEnvNumber("LOGIN_BLOCK_DURATION", 900) * 1000,
     delayBaseMs: getEnvNumber("LOGIN_DELAY_BASE", 1) * 1000,
   };
