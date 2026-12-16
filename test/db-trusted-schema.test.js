@@ -88,7 +88,12 @@ test("explicit schema migration can initialize SQLite while app storage is disab
     let denied = false;
     try { db.getDb(); } catch (error) { denied = error.code === "DATABASE_DISABLED"; }
     db.closeDb();
-    if (!denied || !require("node:fs").existsSync(process.env.DATABASE_URL)) process.exitCode = 1;
+    const Database = require("better-sqlite3");
+    const verificationDb = new Database(process.env.DATABASE_URL, { readonly: true });
+    const hasSchema = verificationDb.prepare("SELECT 1 FROM schema_migrations LIMIT 1").get()
+      && verificationDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'").get();
+    verificationDb.close();
+    if (!denied || !hasSchema) process.exitCode = 1;
   `;
   try {
     const result = spawnSync(process.execPath, ["-e", script], {

@@ -331,7 +331,7 @@ function runMigrations(options = {}) {
     backupDatabase({ databasePath });
   }
 
-  const db = getDb();
+  const db = getDb({ allowWhenDisabled: options.allowWhenDisabled === true });
   ensureMigrationTable(db);
   const applied = new Set(db.prepare("SELECT version FROM schema_migrations").all().map((row) => row.version));
   const pending = MIGRATIONS.filter((migration) => !applied.has(migration.version));
