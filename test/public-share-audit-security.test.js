@@ -478,7 +478,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   const unboundPreviewToken = crypto.randomBytes(24).toString("hex");
   const rangedPreviewToken = crypto.randomBytes(24).toString("hex");
   const protectedPreviewToken = crypto.randomBytes(24).toString("hex");
-  const crossTokenPasswordToken = crypto.randomBytes(24).toString("hex");
+  const crossShareToken = crypto.randomBytes(24).toString("hex");
   const protectedPreviewPasswordHash = bcrypt.hashSync("preview-fixture-password", 4);
   const protectedPreviewExpiresAt = new Date(Date.now() + 60_000).toISOString();
   const prototypeViewerToken = crypto.randomBytes(24).toString("hex");
@@ -496,7 +496,7 @@ test("public-share audit logs correlate by token digest without storing the bear
     [unboundPreviewToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", expiresAt: new Date(Date.now() + 60_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 2, activeViewers: {} },
     [rangedPreviewToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", expiresAt: new Date(Date.now() + 60_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, activeViewers: {} },
     [protectedPreviewToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", passwordHash: protectedPreviewPasswordHash, expiresAt: protectedPreviewExpiresAt, views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, activeViewers: {} },
-    [crossTokenPasswordToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", passwordHash: protectedPreviewPasswordHash, expiresAt: protectedPreviewExpiresAt, views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, activeViewers: {} },
+    [crossShareToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", passwordHash: protectedPreviewPasswordHash, expiresAt: protectedPreviewExpiresAt, views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, activeViewers: {} },
     [prototypeViewerToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", expiresAt: new Date(Date.now() + 60_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, activeViewers: {} },
     [prototypeUnmeteredViewerToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", expiresAt: new Date(Date.now() + 60_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 0, activeViewers: {} },
     [rangedFileToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", expiresAt: new Date(Date.now() + 60_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, activeViewers: {} },
@@ -932,13 +932,13 @@ test("public-share audit logs correlate by token digest without storing the bear
   const passwordCookieExpiresAt = Date.parse(String(protectedPasswordSetCookie).match(/Expires=([^;]+)/i)?.[1] || "");
   assert.ok(Number.isFinite(passwordCookieExpiresAt) && passwordCookieExpiresAt <= Date.parse(protectedPreviewExpiresAt), "password-session cookie cannot outlive its share link");
   const protectedPasswordCookieValue = protectedPasswordCookie.slice(protectedPasswordCookie.indexOf("=") + 1);
-  const crossTokenPasswordAttempt = await request(port, "/share/" + crossTokenPasswordToken + "/password", "POST", {
+  const crossTokenPasswordAttempt = await request(port, "/share/" + crossShareToken + "/password", "POST", {
     origin: "http://127.0.0.1:" + port,
-    cookie: "rootark_share_pwd_" + opaqueShareCookieId(crossTokenPasswordToken) + "=" + protectedPasswordCookieValue,
+    cookie: "rootark_share_pwd_" + opaqueShareCookieId(crossShareToken) + "=" + protectedPasswordCookieValue,
     "content-type": "application/json",
   }, JSON.stringify({ password: "" }));
   assert.equal(crossTokenPasswordAttempt.status, 401, "a valid password session for one share cannot authorize a different share with the same password hash");
-  const crossTokenLinkAfterAttempt = readPublicShare(publicLinksPath, crossTokenPasswordToken);
+  const crossTokenLinkAfterAttempt = readPublicShare(publicLinksPath, crossShareToken);
   assert.equal(crossTokenLinkAfterAttempt.views, 0);
   assert.deepEqual(crossTokenLinkAfterAttempt.activeViewers, {});
   assert.equal(forgedPasswordFileAccess.status, 401, "a client-forged password cookie cannot obtain protected share content");

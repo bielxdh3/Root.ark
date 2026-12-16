@@ -10,17 +10,21 @@ function publicShareTokenDigest(token) {
 
 function publicShareJsonKey(tokenOrKey) {
   const value = String(tokenOrKey || "");
-  if (/^[a-f0-9]{48}$/i.test(value)) return publicShareTokenDigest(value);
-  if (/^C[a-f0-9]{47}$/.test(value)) return publicLinkStorageKey(value);
-  if (/^[a-f0-9]{64}$/.test(value) || /^C[a-f0-9]{64}$/.test(value)) return value;
+  const unmarked = value.startsWith("$") ? value.slice(1) : value;
+  if (/^C[a-f0-9]{47}$/.test(unmarked)) return publicLinkStorageKey(unmarked);
+  if (/^[a-f0-9]{48}$/i.test(unmarked)) return publicShareTokenDigest(unmarked);
+  if (/^[a-f0-9]{64}$/.test(unmarked) || /^C[a-f0-9]{64}$/.test(unmarked)) return unmarked;
   return null;
 }
 
 function publicShareEntryKey(entries, token) {
   if (!entries || typeof entries !== "object") return null;
+  const jsonKey = publicShareJsonKey(token);
+  if (!jsonKey) return null;
+  const markedKey = `$${token}`;
+  if (Object.hasOwn(entries, markedKey)) return markedKey;
   if (Object.hasOwn(entries, token)) return token;
-  const key = publicShareJsonKey(token);
-  return key && Object.hasOwn(entries, key) ? key : null;
+  return Object.hasOwn(entries, jsonKey) ? jsonKey : null;
 }
 
 function readPublicShareLink(filePath, token) {

@@ -106,6 +106,18 @@ const app = express();
 const server = http.createServer(app);
 server.requestTimeout = 5 * 60 * 1000;
 const syncJsonParser = express.json({ limit: "9mb" });
+// Preserve raw numeric text before JSON.parse rounds fractional quota tokens.
+const capabilityQuotaLexemes = Symbol("capabilityQuotaLexemes");
+function captureCapabilityQuotaLexemes(key, value, context) {
+  if ((key === "maxViews" || key === "maxDownloads") && typeof context?.source === "string") {
+    if (!Object.hasOwn(this, capabilityQuotaLexemes)) {
+      Object.defineProperty(this, capabilityQuotaLexemes, { value: {} });
+    }
+    this[capabilityQuotaLexemes][key] = context.source;
+  }
+  return value;
+}
+const capabilityShareJsonParser = express.json({ reviver: captureCapabilityQuotaLexemes });
 function parseBoundedNumber(name, fallback, minimum, maximum) {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && Number.isInteger(value) && value >= minimum && value <= maximum ? value : fallback;
@@ -1229,18 +1241,22 @@ function publicShareManagementId(tokenOrDigest) {
 
 function publicLinkJsonKey(tokenOrDigest) {
   const value = String(tokenOrDigest || "");
+  const unmarked = value.startsWith("$") ? value.slice(1) : value;
   // Uppercase C is reserved for capabilities; check it before the
   // case-insensitive legacy hexadecimal token pattern.
-  if (/^C[a-f0-9]{47}$/.test(value)) return publicLinkStorageKey(value);
-  if (/^[a-f0-9]{48}$/i.test(value)) return publicShareTokenDigest(value);
-  if (/^[a-f0-9]{64}$/.test(value) || /^C[a-f0-9]{64}$/.test(value)) return value;
+  if (/^C[a-f0-9]{47}$/.test(unmarked)) return publicLinkStorageKey(unmarked);
+  if (/^[a-f0-9]{48}$/i.test(unmarked)) return publicShareTokenDigest(unmarked);
+  if (/^[a-f0-9]{64}$/.test(unmarked) || /^C[a-f0-9]{64}$/.test(unmarked)) return unmarked;
   return null;
 }
 
 function publicLinkEntryKey(entries, token) {
   if (!entries || typeof entries !== "object") return null;
-  if (Object.hasOwn(entries, token)) return token;
   const jsonKey = publicLinkJsonKey(token);
+  if (!jsonKey) return null;
+  const markedKey = `$${token}`;
+  if (Object.hasOwn(entries, markedKey)) return markedKey;
+  if (Object.hasOwn(entries, token)) return token;
   return jsonKey && Object.hasOwn(entries, jsonKey) ? jsonKey : null;
 }
 
@@ -1250,10 +1266,9 @@ function publicLinkEntry(entries, token) {
 }
 
 function setPublicLinkEntry(entries, token, link) {
-  const key = publicLinkEntryKey(entries, token)
-    || (/^[a-f0-9]{48}$/i.test(token || "") || /^C[a-f0-9]{47}$/.test(token || "") ? token : null);
-  if (!key) return false;
-  entries[key] = link;
+  if (!entries || typeof entries !== "object" || !publicLinkJsonKey(token)) return false;
+  // The marker keeps attacker-controlled tokens away from object prototype properties.
+  entries[`$${token}`] = link;
   return true;
 }
 
@@ -1344,7 +1359,10 @@ function savePublicLinks(entries = {}, options = {}) {
     );
   }
   if (shouldUseDatabase()) {
-    publicLinksRepository.savePublicLinks(nextEntries, {
+    const repositoryEntries = Object.fromEntries(new Map(Object.entries(nextEntries).map(([token, link]) => [
+      token.startsWith("$") ? token.slice(1) : token, link,
+    ])));
+    publicLinksRepository.savePublicLinks(repositoryEntries, {
       removedEntries: removedFallbackEntries,
       ...(options.capabilityRevocation
         ? { capabilityRevocation: options.capabilityRevocation } : {}),
@@ -1948,8 +1966,14 @@ function getShareMaxDownloads(rawValue) {
 function getCapabilityShareLimit(body, key, maximum) {
   if (!Object.hasOwn(body, key)) return 1;
   const rawValue = body[key];
-  if ((typeof rawValue !== "number" && typeof rawValue !== "string")
-    || (typeof rawValue === "string" && rawValue.trim() === "")) return null;
+  if (typeof rawValue === "string") {
+    if (!/^\d+$/.test(rawValue)) return null;
+  } else if (typeof rawValue === "number") {
+    const lexeme = body[capabilityQuotaLexemes]?.[key];
+    if (typeof lexeme !== "string" || !/^(?:0|[1-9]\d*)$/.test(lexeme)) return null;
+  } else {
+    return null;
+  }
   const value = Number(rawValue);
   if (!Number.isSafeInteger(value) || value < 0 || value > maximum) return null;
   return value;
@@ -6721,6 +6745,9 @@ app.use((req, res, next) => {
   if (shouldDeferZk1JsonParsing(req, {
     contentConfig: process.env.ROOTARK_ZK1_CONTENT_CONFIG, environment: NODE_ENV,
   })) return next();
+  if (req.method === "POST" && /^\/share\/capabilities\/?$/i.test(req.path)) {
+    return capabilityShareJsonParser(req, res, next);
+  }
   if (req.path === "/sync/v1" || req.path.startsWith("/sync/v1/")) return syncJsonParser(req, res, next);
   return express.json()(req, res, next);
 });
