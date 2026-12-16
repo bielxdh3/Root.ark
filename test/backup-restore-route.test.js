@@ -557,6 +557,42 @@ test("backup lookup client failures retain their existing route statuses", async
   }
 });
 
+test("issue 392 F045 uses allowlisted text for backup client errors", async () => {
+  let downloadHandler;
+  const internalPath = "C:\\private-runtime\\data\\backup.zip";
+  const failure = Object.assign(new Error(`Backup nao encontrado while reading ${internalPath}`), {
+    code: "BACKUP_NOT_FOUND",
+  });
+  registerBackupRoutes({
+    get(route, ...routeHandlers) {
+      if (route === "/backups/:id/download") downloadHandler = routeHandlers.at(-1);
+    },
+    post() {},
+    delete() {},
+  }, {
+    auditLog() {},
+    authenticate() {},
+    backupService: { getBackupOrThrow() { throw failure; } },
+    getAuditActor() { return { username: "fixture-manager" }; },
+    requireBackupAccess() {},
+    restoreRequestBudget: testRestoreRequestBudget,
+    restoreService: {},
+    waitForRequestQuiescence: async () => true,
+  });
+
+  const response = {
+    statusCode: null,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+  await downloadHandler({ method: "GET", params: { id: "fixture-id" } }, response);
+
+  assert.equal(response.statusCode, 404);
+  assert.deepEqual(response.body, { error: "Backup nao encontrado" });
+  assert.equal(JSON.stringify(response.body).includes(internalPath), false);
+});
+
 test("restore and manifest validation rejections remain actionable client errors", async () => {
   const handlers = new Map();
   const archiveFailure = Object.assign(new Error("unsafe archive path: C:\\private\\backup.zip"), {
