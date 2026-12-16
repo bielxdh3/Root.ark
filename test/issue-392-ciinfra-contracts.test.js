@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const YAML = require("yaml");
 
 const ROOT = path.resolve(__dirname, "..");
 const WORKFLOWS = path.join(ROOT, ".github", "workflows");
@@ -69,26 +70,6 @@ function hasDependabotCoverage(source, ecosystem, directory) {
     .some((entry) => directoriesFromEntry(entry).some((pattern) => directoryPatternMatches(pattern, directory)));
 }
 
-function stepBlock(lines, start) {
-  let stepStart = start;
-  const actionIndent = /^\s*/.exec(lines[start])[0].length;
-  while (stepStart > 0) {
-    const candidate = lines[stepStart - 1];
-    if (candidate.trim() && /^\s*/.exec(candidate)[0].length < actionIndent) {
-      if (/^\s*-\s+/.test(candidate)) stepStart -= 1;
-      break;
-    }
-    stepStart -= 1;
-  }
-  const indent = /^\s*/.exec(lines[stepStart])[0].length;
-  let end = stepStart + 1;
-  while (end < lines.length) {
-    if (lines[end].trim() && /^\s*/.exec(lines[end])[0].length <= indent) break;
-    end += 1;
-  }
-  return lines.slice(stepStart, end);
-}
-
 function staticCredentialPairs(source) {
   const lineAt = (offset) => source.slice(0, offset).split(/\r?\n/).length;
   const hashed = new Map();
@@ -145,24 +126,21 @@ test("issue 392 F132: GitHub Actions references are pinned to full commit SHAs",
   assert.deepEqual(findings, [], "workflow actions must use immutable 40-character commit references: " + findings.join(", "));
 });
 
-test("issue 392 F133: security regression checkouts discard credentials and installs skip lifecycle scripts", () => {
-  const lines = fs.readFileSync(path.join(WORKFLOWS, "security-regression.yml"), "utf8").split(/\r?\n/);
-  const checkouts = [];
-  const installs = [];
-  for (let index = 0; index < lines.length; index += 1) {
-    if (/^\s*-?\s*uses:\s*actions\/checkout@/.test(lines[index])) {
-      checkouts.push({ line: index + 1, block: stepBlock(lines, index) });
-    }
-    if (/^\s*(?:-\s*)?run:\s*.*\bnpm ci\b/.test(lines[index])) {
-      installs.push({ line: index + 1, command: lines[index] });
-    }
-  }
-  const credentialed = checkouts.filter(({ block }) => !block.some((line) => /^\s+persist-credentials:\s*false\s*(?:#.*)?$/i.test(line)));
-  const scriptsEnabled = installs.filter(({ command }) => !/--ignore-scripts\b/.test(command));
+test("issue 392 F133: security workflow is valid YAML and checkout steps discard credentials", () => {
+  const source = fs.readFileSync(path.join(WORKFLOWS, "security-regression.yml"), "utf8");
+  const document = YAML.parseDocument(source);
+  assert.equal(document.errors.length, 0, "security regression workflow must parse as YAML");
+  const workflow = document.toJS();
+  const checkouts = Object.values(workflow.jobs || {})
+    .flatMap((job) => Array.isArray(job.steps) ? job.steps : [])
+    .filter((step) => typeof step.uses === "string" && step.uses.startsWith("actions/checkout@"));
+  const credentialed = checkouts.filter((step) => step.with?.["persist-credentials"] !== false);
+  const installs = source.split(/\r?\n/).filter((line) => /^\s*(?:-\s*)?run:\s*.*\bnpm ci\b/.test(line));
+  const scriptsEnabled = installs.filter((command) => !/--ignore-scripts\b/.test(command));
   assert.ok(checkouts.length > 0, "security regression workflow must retain checkout steps");
-  assert.deepEqual(credentialed.map(({ line }) => line), [], "checkouts must not persist a repository token");
+  assert.deepEqual(credentialed, [], "checkouts must not persist a repository token");
   assert.ok(installs.length > 0, "security regression workflow must retain dependency installs");
-  assert.deepEqual(scriptsEnabled.map(({ line }) => line), [], "all npm ci jobs must suppress package lifecycle scripts");
+  assert.deepEqual(scriptsEnabled, [], "all npm ci jobs must suppress package lifecycle scripts");
 });
 
 test("issue 392 F134: Dependabot covers every nested npm and Gradle manifest directory", () => {
