@@ -1,6 +1,35 @@
 # Issue #63 protected-search design validation
 
-Date: 2026-12-07
+Historical report started: 2026-12-07
+
+## 2026-12-16 owner-approved v1 reconciliation
+
+The owner approved the bounded first version in the [2026-12-14 decision](https://github.com/bielxdh3/Root.ark/issues/63#issuecomment-7696130961). Its implementation was merged in [PR #425](https://github.com/bielxdh3/Root.ark/pull/425), present at `Root/main` commit `2676775af084f62aac2b3aa17774e2a3c92b289c`. This section supersedes earlier statements below that the filename-only v1 decisions or implementation authorization were still pending; the dated records remain as history.
+
+| Approved criterion | Current implementation and regression evidence |
+| --- | --- |
+| Current, verified, non-trashed filenames in the active compartment; metadata-marked encrypted names are protected by default. | `rootark-zk1-opaque-device-delta-sync.js` selects the latest signed revision and preserves logical-trash tombstones for exclusion. `rootark-zk1-protected-local-search.js` checks the grant, device, compartment, epoch, and signed catalog head. Regressions cover a corrupt row past the display cap, multi-revision rename/trash behavior, wrong scope/device, and revoked/stale grants. |
+| Protected terms, names, result identifiers, and keys remain local. | `readPrivateListing` receives an empty term from the protected-search caller; the query filters only after local verification. Tests cover literal special characters, a local cache reload, encrypted-only storage, no partial results, and the ordinary HTTP route's exclusion of encrypted-marked names from FTS and fallback search. |
+| Literal, case-insensitive NFC matching, maximum 120 UTF-16 code units. | The local search applies NFC normalization and lowercase comparison. Regressions cover decomposed source text, literal punctuation, significant leading whitespace, and the 120/121 UTF-16 boundary. |
+| 128 revisions per batch, windows of eight, serialized filename-index JSON capped at 4 MiB before AES-GCM, one plaintext metadata open at a time. | The signed reader processes 128-revision batches with eight-revision progress/cancellation windows. Tests exercise 129 revisions, progress across both batches, cancellation after the first window, rejection of a corrupt row beyond the result cap, and an encrypted 4096-row cache within the 4 MiB payload cap. |
+| No results from failed, stale, corrupt, revoked, or cancelled operations. | AES-GCM snapshots bind device/scope/grant/head/generation; signed heads and stored generations are rechecked before results and each page. Regressions cover tampering, wrong keys, epoch/CAS changes, concurrent clear, replaced callbacks, cancellation, and no partial publication. |
+| Typo tolerance and content search remain outside v1. | [`docs/architecture/protected-search-advanced-modes-study.md`](../architecture/protected-search-advanced-modes-study.md) compares their security, performance, memory, storage, and engineering costs without implementing either mode. |
+
+The approved p95 filename-query target is below 500 ms on the minimum supported browser/device. That device/browser has not been specified, so p95 performance is **not validated**. No staging, VM, or infrastructure-specific operational acceptance was needed for this evidence checkpoint; the missing device measurement is recorded as a limitation. No live production data, deployment, or issue edit/closure is part of this work.
+
+### Local validation
+
+All commands ran against the unchanged application code at `2676775af084f62aac2b3aa17774e2a3c92b289c`; this follow-up changes documentation only.
+
+- `node --test test/issue-63-protected-local-search.test.js` — **19 passed, 0 failed**.
+- `node --test --test-name-pattern='local filename filter caps display|cached local search requires fresh signed catalog' test/issue-65-opaque-device-delta-sync.test.js` — **2 passed, 0 failed**.
+- `node --test test/issue-63-ordinary-search-http.test.js` — **1 passed, 0 failed**.
+- `node --test test/issue-63-browser-result-select.test.js` — **1 passed, 0 failed** in real Edge with the test's loopback CSP fixture.
+- The HTTP fixture used disposable directories and credentials and cleaned them on completion.
+
+The full project test suite, a full authenticated live-server UI journey, physical-device acceptance, and the p95 measurement were not run in this local checkpoint. Hosted checks for the follow-up PR are reported against that PR's exact head separately; these local results do not substitute for hosted CI.
+
+The earlier dated sections below remain useful only for their named historical baselines and validation gaps.
 
 ## 2026-12-12 fixture hardening (consolidation candidates 2 and 3)
 
