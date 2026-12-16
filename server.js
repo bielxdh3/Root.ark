@@ -22,6 +22,7 @@ if (ROOTARK_RESTORE_INSTANCE_COUNT !== "1") {
 }
 const express = require("express");
 const { shouldDeferZk1JsonParsing } = require("./src/middlewares/zk1DeferredJsonParsing");
+const { refreshRealtimeUser: refreshRealtimeUserSession, registerRealtimePongHandler } = require("./src/services/realtimeSessions");
 const { rateLimit } = require("express-rate-limit");
 const UploadChunkSlidingWindowStore = require("./src/middlewares/uploadChunkSlidingWindowStore");
 const SqliteSlidingWindowStore = require("./src/middlewares/sqliteSlidingWindowStore");
@@ -96,7 +97,7 @@ const { createRealtimeUpgradeGuard } = require("./src/realtime/upgradeGuard");
 const { createRequirePermission } = require("./src/middlewares/permissions");
 const { parseIndependentCatalogConnectOrigins } = require("./src/zk1-catalog-connect-csp");
 const { isTotpRequired, validateTotpPolicy } = require("./src/services/totpPolicy");
-const { getDeploymentReadiness, isSessionCookieSecure, registerReadinessRoutes, sanitizeLogValue } = require("./src/services/deploymentResilience");
+const { getDeploymentReadiness, isSessionCookieSecure, isShareCookieSecure, registerReadinessRoutes, sanitizeLogValue } = require("./src/services/deploymentResilience");
 const { createWebDavCredentialCache } = require("./src/services/webdavCredentialCache");
 const { runZk10LegacyWebDavOperation } = require("./src/services/zk10LegacyWebDavRouteGuard");
 const { reserveLoginAttempt, getLoginRejection, getLoginSecurityState, registerFailedLoginAttempt, resetLoginUsernameState } = require("./src/services/loginProtection");
@@ -590,14 +591,7 @@ function runCloudMoveLifecycleMutation(fromFolderId, toFolderId, fileName, work,
 }
 
 function refreshRealtimeUser(socket) {
-  if (!Number.isFinite(socket.user?.expiresAt) || Date.now() >= socket.user.expiresAt) {
-    socket.close(1008, "Sessao expirada");
-    return false;
-  }
-  const user = loadCurrentUser(socket.user?.username);
-  if (user && !user.disabled && (user.sessionVersion || 0) === socket.user?.sessionVersion) return true;
-  socket.close(1008, "Sessao revogada");
-  return false;
+  return refreshRealtimeUserSession(socket, loadCurrentUser);
 }
 
 function sendRealtime(socket, event, payload = {}) {
@@ -1931,7 +1925,7 @@ function setSharePasswordCookie(req, res, token, link) {
   res.cookie(getSharePasswordCookieName(token, req), `v1.${expiresAtMs}.${mac}`, {
     httpOnly: true,
     sameSite: req.capabilityAlias ? "strict" : "lax",
-    secure: req.secure,
+    secure: isShareCookieSecure(req),
     expires: new Date(expiresAtMs),
   });
 }
@@ -2060,7 +2054,7 @@ function setShareViewerCookie(req, res, token, viewerId, expiresAt) {
   res.cookie(`rootark_share_${shareCookieId(req, token)}`, viewerId, {
     httpOnly: true,
     sameSite: "strict",
-    secure: req.secure,
+    secure: isShareCookieSecure(req),
     maxAge,
   });
 }
@@ -2070,7 +2064,7 @@ function setShareDownloadReceiptCookie(req, res, token) {
   res.cookie(`rootark_share_dl_${alias}`, crypto.randomBytes(16).toString("base64url"), {
     httpOnly: false,
     sameSite: "strict",
-    secure: req.secure,
+    secure: isShareCookieSecure(req),
     maxAge: 5 * 60 * 1000,
     // The fragment landing page stays at /share/c after the exchange. Its
     // JavaScript must be able to observe the receipt; an alias-only cookie
@@ -6952,7 +6946,7 @@ wss.on("connection", (socket, req) => {
   socket.isAlive = true;
   socket.lastActivityAt = Date.now();
   socket.on("error", () => {});
-  socket.on("pong", () => { socket.isAlive = true; socket.lastActivityAt = Date.now(); });
+  registerRealtimePongHandler(socket, refreshRealtimeUser);
   socket.realtimeRate = { startedAt: Date.now(), count: 0 };
   sendRealtime(socket, "connected", { username: user.username });
 
@@ -13127,7 +13121,7 @@ app.post("/share/c/exchange", shareRateLimit, requireSameOriginPublicShareMutati
       }]]));
     }
     res.cookie(`rootark_cap_${alias}`, cookie, {
-      httpOnly: true, sameSite: "strict", secure: req.secure,
+      httpOnly: true, sameSite: "strict", secure: isShareCookieSecure(req),
       path: "/share", expires: new Date(until),
     });
     return res.status(200).json({ handle: alias });

@@ -54,6 +54,12 @@ test("deployment readiness fails when the session cookie would not be Secure", (
   }
 });
 
+test("share cookie policy remains Secure behind a proxy when deployment requires it", () => {
+  assert.equal(resilience.isShareCookieSecure({ secure: false }, { SESSION_COOKIE_SECURE: "true" }), true);
+  assert.equal(resilience.isShareCookieSecure({ secure: true }, { NODE_ENV: "development" }), true);
+  assert.equal(resilience.isShareCookieSecure({ secure: false }, { NODE_ENV: "development" }), false);
+});
+
 test("provider errors are bounded to safe categories without provider secrets", () => {
   const error = resilience.normalizeProviderError(Object.assign(new Error("token=provider-secret"), { name: "TimeoutError" }));
   assert.equal(error.code, "provider_timeout");

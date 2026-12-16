@@ -253,6 +253,10 @@ function isSessionCookieSecure(env = process.env) {
   return env.NODE_ENV === "production";
 }
 
+function isShareCookieSecure(req, env = process.env) {
+  return Boolean(req?.secure || isSessionCookieSecure(env));
+}
+
 function getDeploymentReadiness({ env = process.env, masterKeyFile, cloudStatus = {}, validateTotp } = {}) {
   const checks = {
     jwt: String(env.JWT_SECRET || "").length >= 32 && env.JWT_SECRET !== "rootark_secret_change_in_production",
@@ -290,6 +294,7 @@ module.exports = {
   attestCiphertextOnlySyncState,
   createIdempotencyKey,
   getDeploymentReadiness,
+  isShareCookieSecure,
   isSessionCookieSecure,
   normalizeProviderError,
   registerReadinessRoutes,

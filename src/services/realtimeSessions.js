@@ -1,0 +1,22 @@
+"use strict";
+
+function refreshRealtimeUser(socket, loadCurrentUser, now = Date.now) {
+  if (!Number.isFinite(socket.user?.expiresAt) || now() >= socket.user.expiresAt) {
+    socket.close(1008, "Sessao expirada");
+    return false;
+  }
+  const user = loadCurrentUser(socket.user?.username);
+  if (user && !user.disabled && (user.sessionVersion || 0) === socket.user?.sessionVersion) return true;
+  socket.close(1008, "Sessao revogada");
+  return false;
+}
+
+function registerRealtimePongHandler(socket, refreshUser, now = Date.now) {
+  socket.on("pong", () => {
+    socket.isAlive = true;
+    socket.lastActivityAt = now();
+    refreshUser(socket);
+  });
+}
+
+module.exports = { refreshRealtimeUser, registerRealtimePongHandler };
