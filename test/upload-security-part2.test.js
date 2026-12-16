@@ -39,6 +39,18 @@ test("read-only folder members cannot stage simple uploads", { timeout: 30_000 }
   assertRejectedClean(harness, response, 403);
 });
 
+test("multipart parser failures use a generic response and remove staged bytes", { timeout: 30_000 }, async (t) => {
+  const harness = await createHarness(t);
+  const session = await login(harness.port, "uploader", harness.password);
+  const response = await uploadPayload(harness.port, session, multipartParts([
+    { field: "unexpected-fixture-field", filename: "parser-fixture.txt", bytes: Buffer.from("disposable parser fixture") },
+  ]));
+  assert.equal(response.status, 400, response.body);
+  assert.deepEqual(JSON.parse(response.body), { error: "Upload nao concluido" });
+  assert.doesNotMatch(response.body, /Unexpected field|MulterError|server\.js/);
+  assertRejectedClean(harness, response, 400);
+});
+
 test("strict legacy sync rejects pending suffix aliases before remote overwrite while browser upload still renames", { timeout: 60_000 }, async (t) => {
   const harness = await createHarness(t, { uploaderPermissions: { approve: true } });
   const unauthenticated = await request(harness.port, "/legacy-sync/capabilities");
