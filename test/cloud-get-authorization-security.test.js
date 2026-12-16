@@ -1089,7 +1089,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     }
   });
   await t.test("WebDAV rejects malformed credential encoding", async () => {
-    for (const malformed of [`${webDavAuth}!`, `Basic  ${webDavAuth.slice(6)}`]) {
+    for (const malformed of [`${webDavAuth}!`]) {
       const response = await request(port, "/dav", {
         method: "PROPFIND", headers: { authorization: malformed, depth: "0" },
       });

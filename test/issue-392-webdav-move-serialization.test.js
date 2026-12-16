@@ -61,7 +61,7 @@ test("issue 392 serializes concurrent WebDAV moves of one source", { timeout: 30
       CHUNK_UPLOAD_QUOTA_SYSTEM_ENTRIES: "10000",
       JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
     },
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
   await waitForFixtureListen(child, port, t.signal);

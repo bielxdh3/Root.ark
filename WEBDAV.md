@@ -23,8 +23,8 @@ Com `npm start`, use as mesmas variáveis antes do comando.
 
 ## Endpoint
 
+- URL local em desenvolvimento (somente loopback): `http://localhost:3000/dav`
 - URL local via proxy TLS: `https://localhost:3000/dav`
-- A conexao direta do Node usa HTTP; para Basic Auth, use proxy TLS e configure `TRUSTED_PROXIES`.
 - URL pública: `https://seu-dominio/dav`
 
 ## Autenticação
@@ -50,7 +50,7 @@ Em produção, use HTTPS para proteger usuário e senha durante a conexão.
 - Arquivos criptografados: não são listados nem baixados via WebDAV neste MVP, porque alguns exigem senha/interação.
 - Pastas aninhadas: o Root.ark trabalha com pastas lógicas de primeiro nível; MKCOL aninhado retorna erro.
 
-Basic Auth so e aceito somente sobre HTTPS. Configure o proxy TLS em `TRUSTED_PROXIES` para que o servidor reconheca a conexao segura.
+Em producao, Basic Auth exige HTTPS. Fora de producao, HTTP direto so e aceito em loopback; conexoes via proxy TLS exigem os enderecos exatos em `TRUSTED_PROXIES`.
 
 ## Windows
 

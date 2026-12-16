@@ -1490,7 +1490,7 @@ function sendWebDavUnauthorized(req, res, reason = "invalid_credentials", status
 const webDavCredentialCache = createWebDavCredentialCache();
 
 async function authenticateWebDavRequest(req, res) {
-  if (!req.secure && !isDirectLoopbackTestRequest(req)) {
+  if (!req.secure && !isDirectLoopbackWebDavDevelopmentRequest(req)) {
     auditLog(
       "webdav.login.failed",
       getAuditActor(req, "anonymous"),
@@ -2633,11 +2633,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
 function buildPublicShareUrl(req, token) {
   return `${req.protocol}://${req.get("host")}/share/${token}`;
 }
-function isDirectLoopbackTestRequest(req) {
-  // This exception is only for the in-process test fixture. Production must
-  // prove HTTPS through the configured trusted-proxy chain or a TLS socket;
-  // loopback peer addresses are not proof that no reverse proxy is present.
-  if (NODE_ENV !== "test") return false;
+function isDirectLoopbackRequest(req) {
   const remoteAddress = String(req.socket?.remoteAddress || "");
   if (!["::1", "127.0.0.1", "::ffff:127.0.0.1"].includes(remoteAddress)) return false;
   const hasForwardedHeaders = Object.keys(req.headers || {}).some((name) =>
@@ -2657,6 +2653,14 @@ function isDirectLoopbackTestRequest(req) {
   }
   return ["localhost", "127.0.0.1", "[::1]"]
     .includes(String(req.hostname || "").toLowerCase());
+}
+function isDirectLoopbackTestRequest(req) {
+  return NODE_ENV === "test" && isDirectLoopbackRequest(req);
+}
+function isDirectLoopbackWebDavDevelopmentRequest(req) {
+  // Production must prove HTTPS through the configured trusted-proxy chain or
+  // a TLS socket. Only direct loopback access is allowed in other environments.
+  return NODE_ENV !== "production" && isDirectLoopbackRequest(req);
 }
 function capabilityPublicOrigin(req) {
   const configured = String(process.env.ROOTARK_CAPABILITY_PUBLIC_ORIGIN || "").trim();
@@ -12292,6 +12296,16 @@ function registerWebDavRoutes() {
   if (Number(String(require("express/package.json").version).split(".")[0]) < 5) {
     app.all(`${WEBDAV_PATH}/*`, handler);
   }
+  app.use((error, req, res, next) => {
+    const requestPath = String(req.originalUrl || req.url || "").split("?", 1)[0];
+    if (!(error instanceof URIError) || res.headersSent
+      || (requestPath !== WEBDAV_PATH && !requestPath.startsWith(`${WEBDAV_PATH}/`))) {
+      return next(error);
+    }
+    auditLog("webdav.error", getAuditActor(req, "anonymous"), { type: "webdav", id: WEBDAV_PATH },
+      req.method, "failure", { error: "malformed_path_encoding" });
+    return res.status(400).send("WebDAV request failed");
+  });
 }
 
 function parseSearchBoolean(value) {
