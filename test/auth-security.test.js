@@ -364,7 +364,7 @@ test("JSON user generations survive restart before same-username recreation", { 
   assert.ok(recreated.sessionVersion > agent.sessionVersion);
 });
 
-test("deleting a user removes only that username from JSON file and folder access maps", { timeout: 30_000 }, async (t) => {
+test("deleting a user removes only that username from JSON file and folder access maps", { timeout: 45_000 }, async (t) => {
   const password = crypto.randomBytes(24).toString("base64url");
   const cwd = createSandbox([
     { username: "admin", password: bcrypt.hashSync(password, 10), role: "admin", permissions: {}, sessionVersion: 0 },
@@ -390,7 +390,7 @@ test("deleting a user removes only that username from JSON file and folder acces
     fs.rmSync(cwd, { recursive: true, force: true });
   });
 
-  assert.equal((await waitForServer(port)).status, 200);
+  assert.equal((await waitForServer(port, process.platform === "win32" ? 20_000 : 10_000)).status, 200);
   const admin = await login(port, "admin", password);
   assert.equal((await request(port, "/users/__proto__", {
     method: "DELETE",

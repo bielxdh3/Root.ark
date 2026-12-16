@@ -5656,7 +5656,7 @@ async function ensurePreviewAccess(req, res, scope, rawName, rawFolderId = ROOT_
     res.status(403).json({ error: "Permissao negada: listFiles" });
     return null;
   } else if (!hasFileAccess(req, target.folder, target.name)) {
-    res.status(403).json({ error: "Acesso negado a este arquivo" });
+    res.status(404).json({ error: "Arquivo nao encontrado" });
     return null;
   } else if (isFileInTrash(target.folderId, target.name)) {
     res.status(410).json({ error: "Arquivo esta na lixeira" });
@@ -5689,8 +5689,12 @@ async function ensurePreviewAccess(req, res, scope, rawName, rawFolderId = ROOT_
       return null;
     }
   } else {
-    if (!req.user?.permissions?.listFiles || !hasFileAccess(req, currentFolder, target.name)) {
-      res.status(403).json({ error: "Acesso negado a este arquivo" });
+    if (!req.user?.permissions?.listFiles) {
+      res.status(403).json({ error: "Permissao negada: listFiles" });
+      return null;
+    }
+    if (!hasFileAccess(req, currentFolder, target.name)) {
+      res.status(404).json({ error: "Arquivo nao encontrado" });
       return null;
     }
     if (isFileInTrash(target.folderId, target.name)) {
