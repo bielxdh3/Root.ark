@@ -6,7 +6,7 @@
 
 ## Scope
 
-This study compares only two possible later search modes: typo-tolerant filename matching and searching inside file content. Neither mode is implemented or approved by the v1 decision. The existing exact, case-insensitive NFC filename match remains the behavior to preserve.
+This study compares only two possible later search modes: typo-tolerant filename matching and searching inside file content. Neither mode is implemented or approved by the v1 decision. The existing v1 behavior is a case-insensitive literal substring match, not whole-filename equality: the query and filename are each normalized to NFC and lowercased, then the query is tested with `filename.includes(query)`. Punctuation and whitespace are matched literally.
 
 ## Typo-tolerant filename search
 
@@ -18,7 +18,7 @@ This study compares only two possible later search modes: typo-tolerant filename
 | Encrypted local n-gram candidate index | Keeps derived tokens local if the index remains device-bound and encrypted. Clear tokens, query terms, and result names must never enter server logs, telemetry, or request fields. | Can reduce the number of distance checks, but adds per-device index bytes, rebuild work, and more invalidation state. Very short queries have few useful n-grams and need a separate bounded fallback. | Medium to high. Adds token generation, versioning, lifecycle, quota, and rollback cases. |
 | Server-side fuzzy matching | Rejected for protected names. It would require protected query text or names to cross the existing server-blind boundary. | Server indexing would add a second copy of sensitive derived data. | Not compatible with v1's trust boundary. |
 
-Before a future implementation, the owner must choose an explicit query mode and decide the maximum edit distance, the minimum useful query length, whether accents and punctuation are significant, the Unicode comparison unit, result ordering, and how ties are handled. Keep the v1 120 UTF-16-code-unit query cap unless a separately approved limit replaces it. Do not silently fuzzy-match an exact query.
+Before a future implementation, the owner must choose an explicit query mode and decide the maximum edit distance, the minimum useful query length, whether accents and punctuation are significant, the Unicode comparison unit, result ordering, and how ties are handled. Keep the v1 120 UTF-16-code-unit query cap unless a separately approved limit replaces it. Do not silently apply typo tolerance on top of v1 literal matching.
 
 The matching algorithm must operate only on the approved current filename projection after fresh grant, compartment, epoch, signed-head, and device checks. It must return no partial or stale results after revocation, index corruption, or a failed rebuild. Tests should include composed and decomposed Unicode, punctuation, short queries, edits at the threshold and one over it, deterministic ties, cancellation, and an assertion that no query or protected result leaves the client.
 
@@ -40,6 +40,6 @@ The 4 MiB cap approved for the v1 filename index does not establish a content-in
 
 ## Recommendation
 
-Keep v1 exact and filename-only. Defer typo tolerance and content search until the owner approves the individual behavior and its resource limits in a separately scoped issue. Do not change the v1 server route, corpus, encrypted index format, or query semantics to prepare for either mode.
+Keep v1 literal, case-insensitive substring matching on filenames only. Defer typo tolerance and content search until the owner approves the individual behavior and its resource limits in a separately scoped issue. Do not change the v1 server route, corpus, encrypted index format, or query semantics to prepare for either mode.
 
 This is a design comparison, not implementation evidence. No fuzzy-search benchmark, content parser, minimum-device performance measurement, or physical-device acceptance was run for this study.
