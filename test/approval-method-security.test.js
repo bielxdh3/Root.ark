@@ -191,7 +191,9 @@ test("approval, rejection, and trash actions reject legacy GET without mutation 
   assert.equal(restored.status, 200, restored.body);
   assert.equal(fs.readFileSync(path.join(uploadsDir, "trash.txt"), "utf8"), "trash fixture\n");
   const pending = JSON.parse(fs.readFileSync(pendingFile, "utf8"));
-  assert.deepEqual(Object.keys(pending), []);
+  assert.deepEqual(pending, {
+    "root/legacy-pending.txt": pendingUploadsBeforeGets["root/legacy-pending.txt"],
+  }, "approval and rejection consume only their own pending uploads");
 
   const events = JSON.parse(fs.readFileSync(path.join(dataDir, "audit-logs.json"), "utf8")).logs.map((entry) => entry.eventType);
   assert.ok(events.includes("file.approve"));
