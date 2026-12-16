@@ -339,6 +339,33 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    version: 12,
+    name: "audit_event_hmac_chain",
+    up(db) {
+      const columns = new Set(db.pragma("table_info(audit_logs)").map((column) => column.name));
+      if (!columns.has("seq")) db.exec("ALTER TABLE audit_logs ADD COLUMN seq INTEGER");
+      if (!columns.has("prev_hash")) db.exec("ALTER TABLE audit_logs ADD COLUMN prev_hash TEXT");
+      if (!columns.has("hmac")) db.exec("ALTER TABLE audit_logs ADD COLUMN hmac TEXT");
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_logs_seq ON audit_logs(seq) WHERE seq IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS audit_chain_state (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          seq INTEGER NOT NULL,
+          head_hash TEXT NOT NULL,
+          head_id TEXT,
+          state_hmac TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS audit_chain_enrollment (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          initialized INTEGER NOT NULL CHECK (initialized IN (0, 1)),
+          enrollment_hmac TEXT
+        );
+        INSERT OR IGNORE INTO audit_chain_enrollment (id, initialized, enrollment_hmac)
+        VALUES (1, 0, NULL);
+      `);
+    },
+  },
 ];
 
 function ensureMigrationTable(db) {

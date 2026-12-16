@@ -2451,7 +2451,10 @@ function collectCurrentSqliteAuditEvidence() {
     if (previous && !sameAuditEvidence(previous.log, entry, previous.source === "main" || source === "main")) {
       throw Error("Current strict audit collision has divergent evidence");
     }
-    if (!previous || (previous.source === "main" && source !== "main")) {
+    const hasChain = typeof entry.hmac === "string";
+    const previousHasChain = typeof previous?.log?.hmac === "string";
+    if (!previous || (!previousHasChain && hasChain)
+      || (!previousHasChain && !hasChain && previous.source === "main" && source !== "main")) {
       if (previous) bytes -= Buffer.byteLength(JSON.stringify(previous.log));
       bytes += serializedBytes;
       if (bytes > strictAudit.MAX_ARCHIVED_BYTES) throw Error("Current SQLite audit evidence exceeds byte capacity");
@@ -2459,7 +2462,7 @@ function collectCurrentSqliteAuditEvidence() {
     }
   }
   if (records.size > strictAudit.MAX_AUDIT_RECORDS) throw Error("Current strict audit evidence exceeds retention capacity");
-  return [...records.values()];
+  return auditRepository.signAuditRestoreEvidence([...records.values()]);
 }
 
 function assertRestoredAuditCollisionFree(archive, currentEvidence) {
@@ -2488,7 +2491,8 @@ function assertRestoredAuditCollisionFree(archive, currentEvidence) {
     }
     if (auditRepository.hasMainAuditTableForRestore(primary)) {
       for (const row of primary.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
-        target_type, target_id, action, result, timestamp, details_json FROM audit_logs`).iterate()) {
+        target_type, target_id, action, result, timestamp, details_json, seq, prev_hash, hmac
+        FROM audit_logs`).iterate()) {
         add(auditRepository.rowToLog(row), "main");
       }
     }
@@ -2543,7 +2547,8 @@ function reconcileMigratedJsonAuditForRestore(archive, currentEvidence) {
     const currentlyActive = new Map(currentEvidence.map(({ log, source }) => [log.id, { log, source }]));
     const selectedMain = auditRepository.hasMainAuditTableForRestore(restored)
       ? restored.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
-          target_type, target_id, action, result, timestamp, details_json FROM audit_logs WHERE id=?`)
+          target_type, target_id, action, result, timestamp, details_json, seq, prev_hash, hmac
+          FROM audit_logs WHERE id=?`)
       : null;
     const selectedPending = journal?.prepare("SELECT event FROM pending_audit WHERE id=?");
     const selectedArchived = journal?.prepare("SELECT event FROM archived_audit WHERE id=?");
@@ -2696,7 +2701,8 @@ function restoreStrictAuditSidecar(archive, currentEvidence, transactionId) {
       const pending = db.prepare("SELECT event FROM pending_audit WHERE id=?");
       const main = auditRepository.hasMainAuditTableForRestore(primary)
         ? primary.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
-          target_type, target_id, action, result, timestamp, details_json FROM audit_logs WHERE id=?`)
+          target_type, target_id, action, result, timestamp, details_json, seq, prev_hash, hmac
+          FROM audit_logs WHERE id=?`)
         : null;
       const put = db.prepare("INSERT INTO archived_audit (id,event) VALUES (?,?) ON CONFLICT(id) DO NOTHING");
       db.transaction(() => {
@@ -2728,6 +2734,21 @@ function restoreStrictAuditSidecar(archive, currentEvidence, transactionId) {
           put.run(entry.id, serialized);
         }
       })();
+      const chainEnrollment = db.prepare(`SELECT name FROM sqlite_master
+        WHERE type='table' AND name='audit_chain_enrollment'`).get();
+      if (chainEnrollment) {
+        const enrollment = db.prepare("SELECT initialized FROM audit_chain_enrollment WHERE id=1").get();
+        const chainState = db.prepare("SELECT id FROM audit_chain_state WHERE id=1").get();
+        if (enrollment?.initialized === 1 && chainState) {
+          const archivedLogs = db.prepare("SELECT id,event FROM archived_audit ORDER BY rowid").all()
+            .map(({ id, event }) => {
+              const log = JSON.parse(event);
+              if (log?.id !== id) throw new Error("Restored audit archive identity mismatch");
+              return log;
+            });
+          auditRepository.reconcileAuditHmacChainState(db, archivedLogs);
+        }
+      }
     } finally {
       try { primary?.close(); }
       finally { db.close(); }

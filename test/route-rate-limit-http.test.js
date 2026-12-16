@@ -63,6 +63,7 @@ test("rate limits are passed directly to each protected route handler", () => {
       'app.get("/file-access", fileAccessRateLimit,',
       'app.put("/file-access", fileAccessRateLimit,',
     ]],
+    ["/encrypted-download", ['app.post("/encrypted-download/:filename", encryptedDownloadRateLimit,']],
     ["/file-temporary", ['app.put("/file-temporary", fileTemporaryRateLimit,']],
     ["/list", ['app.get("/list", fileListRateLimit, authenticate, requirePermission("listFiles"),']],
     ["/files/search", ['app.get("/files/search", fileSearchRateLimit, authenticate, requirePermission("listFiles"),']],
@@ -302,6 +303,13 @@ test("route rate limits enforce separate budgets despite direct-origin X-Forward
   const limitedShare = shareResponses.find((response) => response.status === 429);
   assert.equal(limitedShare.headers["ratelimit-limit"], "2");
   assert.match(limitedShare.body, /Muitas solicitações/);
+
+  const encryptedDownloadResponses = await Promise.all([1, 2, 3].map(() => request(
+    port, "/encrypted-download/rate-limit.txt", "POST", { "content-type": "application/json" }, "{}",
+  )));
+  assert.deepEqual(encryptedDownloadResponses.map((response) => response.status).sort((a, b) => a - b), [401, 401, 429]);
+  const limitedEncryptedDownload = encryptedDownloadResponses.find((response) => response.status === 429);
+  assert.equal(limitedEncryptedDownload.headers["ratelimit-limit"], "2");
 });
 
 test("open-file redemption rate limits by the client IP behind configured proxy hops", { timeout: 30_000 }, async (t) => {

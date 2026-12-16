@@ -29,7 +29,9 @@ const EXTRA_SOURCES = Object.freeze([
   { kind: "encrypted-files", table: "encrypted_files", columns: ["id", "folder_id", "file_name", "encryption_level", "metadata_json"], order: "id", json: ["metadata_json"] },
   { kind: "actions-history", table: "actions_history", columns: ["id", "action_type", "folder_id", "file_name", "details_json"], order: "id", json: ["details_json"] },
   { kind: "analytics-events", table: "analytics_events", columns: ["id", "event_type", "folder_id", "file_name", "details_json"], order: "id", json: ["details_json"] },
-  { kind: "audit-logs", table: "audit_logs", columns: ["id", "event_type", "target_type", "target_id", "details_json"], order: "id", json: ["details_json"] },
+  { kind: "audit-logs", table: "audit_logs", columns: ["id", "event_type", "target_type", "target_id", "details_json", "seq", "prev_hash", "hmac"], order: "id", json: ["details_json"] },
+  { kind: "audit-chain-state", table: "audit_chain_state", columns: ["id", "seq", "head_hash", "head_id", "state_hmac"], order: "id", json: [] },
+  { kind: "audit-chain-enrollment", table: "audit_chain_enrollment", columns: ["id", "initialized", "enrollment_hmac"], order: "id", json: [] },
   { kind: "users", table: "users", columns: ["id", "username", "permissions_json", "deleted_at"], order: "id", json: ["permissions_json"] },
   { kind: "schema-migrations", table: "schema_migrations", columns: ["version", "name", "applied_at"], order: "version", json: [] },
   // Authentication replay grants are observed as bounded opaque metadata,
@@ -41,7 +43,7 @@ const FTS_SHADOW = Object.freeze(["data", "idx", "content", "docsize", "config"]
 const KNOWN_TABLES = new Set([...SOURCES, ...EXTRA_SOURCES].map((entry) => entry.table)
   .concat(FTS_SHADOW, ["sqlite_sequence", "sqlite_stat1", "sqlite_stat4"]));
 // Column drift can hide a NEW plaintext/reference field inside a previously
-// recognized table. Allow only fields from migrations 1-9, even if not all are
+// recognized table. Allow only fields registered through migration 12, even if not all are
 // selected into the opaque observation. Missing selected fields fail below.
 const KNOWN_COLUMNS = Object.freeze({
   users: "id username password_hash role permissions_json created_at updated_at deleted_at session_version disabled totp_enabled totp_secret_json totp_pending_secret_json totp_recovery_hashes_json totp_last_used_step totp_enrolled_at storage_revision",
@@ -54,7 +56,9 @@ const KNOWN_COLUMNS = Object.freeze({
   file_versions: "id folder_id file_name versions_json updated_at",
   encrypted_files: "id folder_id file_name encryption_level metadata_json created_at updated_at",
   analytics_events: "id event_type username folder_id folder_name file_name size timestamp details_json",
-  audit_logs: "id event_type severity actor_username actor_ip target_type target_id action result timestamp details_json",
+  audit_logs: "id event_type severity actor_username actor_ip target_type target_id action result timestamp details_json seq prev_hash hmac",
+  audit_chain_state: "id seq head_hash head_id state_hmac",
+  audit_chain_enrollment: "id initialized enrollment_hmac",
   backup_history: "id filename type status created_by created_at finished_at size_bytes checksum error_message metadata_json",
   trash_items: "id item_type original_folder_id original_folder_name original_file_name stored_file_name original_path trash_path deleted_by deleted_at size_bytes metadata_json restore_metadata_json status restored_by restored_at permanently_deleted_by permanently_deleted_at",
   file_search_index: "folder_id file_name",

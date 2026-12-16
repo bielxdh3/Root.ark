@@ -1464,6 +1464,11 @@ function loadAuditLogs(file = AUDIT_LOGS_FILE, strictJson = false) {
       console.error("Falha ao ler auditoria do SQLite:", error.message);
       // An enrolled strict audit authority must never be represented as an
       // empty, successful audit history after an integrity/sidecar failure.
+      if (["AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"].includes(error?.code)) {
+        throw Object.assign(new Error("Audit history integrity unavailable", { cause: error }), {
+          code: error.code,
+        });
+      }
       if (dbConfig.isStrictSyncModeObserved() || error?.code === "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE") {
         throw Object.assign(new Error("Strict audit history unavailable", { cause: error }), {
           code: "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
@@ -6503,6 +6508,7 @@ const backupRestoreRateLimit = createRouteRateLimit();
 const renameRateLimit = createRouteRateLimit();
 const moveRateLimit = createRouteRateLimit();
 const fileAccessRateLimit = createRouteRateLimit();
+const encryptedDownloadRateLimit = createRouteRateLimit();
 const fileTemporaryRateLimit = createRouteRateLimit();
 const fileListRateLimit = createRouteRateLimit();
 const fileSearchRateLimit = createRouteRateLimit();
@@ -8495,7 +8501,7 @@ app.get("/encrypted/:filename/metadata", authenticate, requirePermission("listFi
   res.json(getPublicEncryptionMetadata(metadata));
 });
 
-app.post("/encrypted-download/:filename", authenticate, requirePermission("listFiles"), createJsonBodyParser(), async (req, res) => {
+app.post("/encrypted-download/:filename", encryptedDownloadRateLimit, authenticate, requirePermission("listFiles"), createJsonBodyParser(), async (req, res) => {
   const rawName = typeof req.params.filename === "string" ? req.params.filename.trim() : "";
   const name = path.basename(rawName);
   const folder = getReadableFolderOrRespond(req, res, req.query.folderId);

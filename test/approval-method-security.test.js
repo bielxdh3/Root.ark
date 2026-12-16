@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
+const { publicLinkEntryStorageKey } = require("../db/capabilityTokenStorage");
 const zlib = require("node:zlib");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -271,7 +272,8 @@ test("local-storage GET version history and pending listing do not initialize or
   }));
   const list = await request(port, "/list?folderId=root", { headers: { cookie: session.cookie, origin: "https://attacker.invalid" } });
   assert.equal(list.status, 200, list.body);
-  assert.ok(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[expiredLinkToken], "GET file listing does not prune persisted share state");
+  assert.ok(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[publicLinkEntryStorageKey(expiredLinkToken)],
+    "GET file listing preserves the migrated expired share record");
 
   const repairWithoutCsrf = await request(port, "/pending/repair?folderId=root", { method: "POST", headers: { cookie: session.cookie } });
   assert.equal(repairWithoutCsrf.status, 403);

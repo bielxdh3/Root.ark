@@ -24,6 +24,7 @@ const { performance } = require("node:perf_hooks");
 const Database = require("better-sqlite3");
 const project = process.env.ZK65_AUDIT_TEST_PROJECT;
 const { getDb, closeDb } = require(path.join(project, "db"));
+const { runMigrations } = require(path.join(project, "db", "migrations"));
 const repo = require(path.join(project, "repositories", "auditRepository"));
 const snapshots = require(path.join(project, "services", "strictAuditSnapshot"));
 const dbPath = process.env.DATABASE_URL;
@@ -45,10 +46,8 @@ const context = vm.createContext({
 vm.runInContext(source.slice(start, end), context, { filename: "server.js/audit" });
 const auditLoginFailure = () => context.auditLog("auth.login.failed", { username: "anonymous" },
   { type: "auth", id: "login" }, "attempted", "failure", { reason: "invalid" });
+runMigrations({ backup: false });
 const main = getDb();
-main.exec("CREATE TABLE audit_logs (id TEXT PRIMARY KEY, event_type TEXT, severity TEXT,"
-  + " actor_username TEXT, actor_ip TEXT, target_type TEXT, target_id TEXT, action TEXT,"
-  + " result TEXT, timestamp TEXT, details_json TEXT)");
 const old = { id: "aged", timestamp: "2020-01-01T00:00:00.000Z", eventType: "auth.aged",
   severity: "warning", actor: { username: "anonymous" }, action: "login", result: "failure", details: {} };
 repo.saveAuditLogs({ logs: [old] });

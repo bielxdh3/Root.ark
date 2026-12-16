@@ -6,7 +6,7 @@ const http = require("node:http");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
-const { publicLinkStorageKey } = require("../db/capabilityTokenStorage");
+const { publicLinkEntryStorageKey, publicLinkStorageKey } = require("../db/capabilityTokenStorage");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -435,8 +435,8 @@ test("an in-flight download is re-authorized at the final quota reservation (jso
   const pendingExhaustion = publicPost(exhaustedToken, "download");
   await sleep(500);
   const beforeExhaustion = JSON.parse(fs.readFileSync(linksPath, "utf8"));
-  beforeExhaustion[exhaustedToken].maxDownloads = 1;
-  beforeExhaustion[exhaustedToken].downloads = 1;
+  beforeExhaustion[publicLinkEntryStorageKey(exhaustedToken)].maxDownloads = 1;
+  beforeExhaustion[publicLinkEntryStorageKey(exhaustedToken)].downloads = 1;
   fs.writeFileSync(linksPath, JSON.stringify(beforeExhaustion));
   const afterExhaustion = await pendingExhaustion;
   assert.equal(afterExhaustion.status, 410, "exhausted share must fail at final reservation");
