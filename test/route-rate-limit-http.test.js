@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
+const SqliteSlidingWindowStore = require("../src/middlewares/sqliteSlidingWindowStore");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -37,6 +38,8 @@ test("rate limits are passed directly to each protected route handler", () => {
     ]],
     ["/share", [
       'app.post("/share", shareRateLimit,',
+      'app.get("/share/manage", shareRateLimit, authenticate, requirePermission("listFiles"),',
+      'app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission("listFiles"),',
       'app.get("/share/:token", shareRateLimit,',
       'app.post("/share/:token/password", shareRateLimit,',
       'app.post("/share/:token/view", shareRateLimit,',
@@ -97,6 +100,24 @@ test("rate limits are passed directly to each protected route handler", () => {
     "the server must pass the configured restore budget to the backup routes");
   assert.ok(backupRoutes.includes('app.post("/backups/:id/restore", ...access, restoreRequestBudget,'),
     "the restore-specific budget must stay behind the existing route authorization gates");
+});
+
+test("independent SQLite rate-limit stores share a bucket through one local database", (t) => {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-shared-rate-limit-store-"));
+  const databasePath = path.join(sandbox, "rate-limit.sqlite");
+  const first = new SqliteSlidingWindowStore(databasePath, 60_000, 1);
+  const second = new SqliteSlidingWindowStore(databasePath, 60_000, 1);
+  t.after(() => {
+    first.shutdown();
+    second.shutdown();
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  assert.equal(first.increment("share-open:127.0.0.1").totalHits, 1);
+  assert.equal(second.increment("share-open:127.0.0.1").totalHits, 2,
+    "a second server store sees the first store's request count");
+  assert.equal(second.increment("share-view:127.0.0.1").totalHits, 1,
+    "a different share operation uses an independent counter");
 });
 
 function request(port, requestPath, method = "GET", headers = {}, body) {

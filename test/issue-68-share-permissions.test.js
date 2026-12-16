@@ -7,6 +7,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
+const { publicShareEntryKey, readPublicShareLink } = require("./support/publicShareJson");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -160,7 +161,9 @@ function setLinkPermissions(mode, dataDir, token, permissions) {
   }
   const file = path.join(dataDir, "public-links.json");
   const links = JSON.parse(fs.readFileSync(file, "utf8"));
-  links[token].permissions = permissions;
+  const entryKey = publicShareEntryKey(links, token);
+  assert.ok(entryKey);
+  links[entryKey].permissions = permissions;
   fs.writeFileSync(file, JSON.stringify(links, null, 2));
 }
 
@@ -177,7 +180,8 @@ function revokeStoredLink(mode, dataDir, token) {
   }
   const file = path.join(dataDir, "public-links.json");
   const links = JSON.parse(fs.readFileSync(file, "utf8"));
-  delete links[token];
+  const entryKey = publicShareEntryKey(links, token);
+  if (entryKey) delete links[entryKey];
   fs.writeFileSync(file, JSON.stringify(links));
 }
 
@@ -482,7 +486,7 @@ test("permissions null and malformed stored values fail closed, legacy absence s
   const nullToken = crypto.randomBytes(24).toString("hex");
   const badToken = crypto.randomBytes(24).toString("hex");
   const links = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"));
-  const base = { folderId: "root", fileName: FILE_NAME, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 0, activeViewers: {} };
+  const base = { folderId: "root", fileName: FILE_NAME, createdBy: "tester", createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 0, activeViewers: {} };
   links[nullToken] = { ...base, permissions: null };
   links[badToken] = { ...base, permissions: "download" };
   fs.writeFileSync(path.join(dataDir, "public-links.json"), JSON.stringify(links, null, 2));
@@ -510,7 +514,7 @@ for (const mode of ["json", "sqlite"]) {
     const { token } = JSON.parse(absent.body);
     assert.deepEqual(JSON.parse(absent.body).permissions, ALL_OPERATIONS);
     if (mode === "json") {
-      const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"))[token];
+      const stored = readPublicShareLink(path.join(dataDir, "public-links.json"), token);
       assert.deepEqual(stored.permissions, ALL_OPERATIONS, "absent field stores an explicit full allowlist");
     }
   });

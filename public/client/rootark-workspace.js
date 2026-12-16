@@ -149,6 +149,7 @@
     const buttons = [];
     if (hasPermission("createFolders") || canManageAccess()) buttons.push(actionButton("create-folder", "Nova pasta", {}, "button-quiet"));
     if (hasPermission("upload")) buttons.push('<button type="button" class="button button-primary" data-action="focus-upload"' + (uploadInProgress || state.loading ? " disabled" : "") + '>Enviar arquivos</button>');
+    if (hasPermission("listFiles")) buttons.push(actionButton("manage-public-shares", "Links públicos", {}, "button-quiet"));
     return buttons.join("");
   }
 
@@ -748,6 +749,53 @@
     } catch (error) { reportError(error); }
   }
 
+  async function managePublicShares() {
+    try {
+      while (true) {
+        const response = await api.get("/share/manage");
+        const shares = Array.isArray(response && response.shares) ? response.shares : [];
+        if (!shares.length) {
+          await dialogConfirm({ title: "Links públicos", eyebrow: "COMPARTILHAMENTOS", confirmLabel: "Concluir", content: '<p class="muted">Você não tem links públicos para gerenciar.</p>' });
+          return;
+        }
+
+        const rows = shares.map((share, index) => {
+          const expiryTime = new Date(share.expiresAt).getTime();
+          const expiry = Number.isFinite(expiryTime)
+            ? (expiryTime <= Date.now() ? "Expirou em " : "Expira em ") + date(share.expiresAt)
+            : "Sem expiração";
+          const counts = [
+            share.maxViews ? `${share.views || 0}/${share.maxViews} visualizações` : "Visualizações ilimitadas",
+            share.maxDownloads ? `${share.downloads || 0}/${share.maxDownloads} downloads` : "Downloads ilimitados",
+          ].join(" · ");
+          return '<label class="field-row" for="managed-share-' + index + '"><input id="managed-share-' + index + '" type="radio" name="shareId" value="' + esc(share.id) + '"><span><strong>' + esc(share.fileName || "Arquivo") + '</strong><small>' + esc(expiry + " · " + counts + (share.passwordProtected ? " · Protegido por senha" : "")) + '</small></span></label>';
+        }).join("");
+        const selection = await dialogConfirm({
+          title: "Links públicos",
+          eyebrow: "COMPARTILHAMENTOS",
+          confirmLabel: "Selecionar",
+          content: '<p>Escolha um link para revogar. O acesso será interrompido imediatamente.</p>' + rows,
+        });
+        if (!selection) return;
+        const shareId = String(selection.get("shareId") || "");
+        if (!shareId) return;
+        const selected = shares.find((share) => share.id === shareId);
+        if (!selected) return;
+
+        const confirmed = await dialogConfirm({
+          title: "Revogar link público?",
+          eyebrow: "CONFIRMAR REVOGAÇÃO",
+          confirmLabel: "Revogar link",
+          danger: true,
+          content: '<p>Quem recebeu este link perderá o acesso a <strong>' + esc(selected.fileName || "este arquivo") + '</strong>.</p>',
+        });
+        if (!confirmed) return;
+        await api.delete("/share/manage/" + encodeURIComponent(shareId));
+        ui.toast("Link público revogado.", "success");
+      }
+    } catch (error) { reportError(error); }
+  }
+
   async function previewFile(name, scope, folderId) {
     const dialog = document.createElement("dialog");
     dialog.className = "preview-dialog";
@@ -1220,6 +1268,7 @@
       return ui.toast("Aguarde o envio terminar antes de continuar com outras ações.", "error");
     }
     if (action === "create-folder") return createFolder();
+    if (action === "manage-public-shares") return managePublicShares();
     if (action === "focus-upload") { document.getElementById("upload-panel")?.scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("upload-files")?.click(); return; }
     if (action === "select-folder") { state.folderId = id; state.search = {}; return loadFiles(); }
     if (action === "rename-folder") return renameFolder(id);

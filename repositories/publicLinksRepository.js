@@ -396,6 +396,45 @@ function createCapability(token, link) {
   }).immediate();
 }
 
+function revokePublicLink(token, username, fallbackLink = null) {
+  if (!/^[a-f0-9]{48}$/i.test(token || "")) return { status: "missing" };
+  const storageToken = publicLinkStorageKey(token);
+  const db = getDb();
+  return db.transaction(() => {
+    const row = db.prepare(`SELECT token, folder_id, file_name, created_by, created_at,
+      expires_at, max_views, views, password_hash, metadata_json, permissions_json, revoked_at
+      FROM public_links WHERE token = ?`).get(storageToken);
+    if (row) {
+      if (row.revoked_at) return { status: "missing" };
+      const metadata = safeJsonParse(row.metadata_json, {});
+      if (metadata.shareKind === "capability-v1") return { status: "missing" };
+      const owner = row.created_by || metadata.createdBy;
+      if (typeof owner !== "string" || !owner || owner !== username) return { status: "forbidden" };
+      const result = db.prepare(`UPDATE public_links SET revoked_at = ?
+        WHERE token = ? AND revoked_at IS NULL`).run(nowIso(), storageToken);
+      return { status: result.changes === 1 ? "ok" : "missing" };
+    }
+
+    if (!fallbackLink || fallbackLink.shareKind === "capability-v1") return { status: "missing" };
+    if (typeof fallbackLink.createdBy !== "string" || fallbackLink.createdBy !== username) {
+      return { status: "forbidden" };
+    }
+    const fileName = basename(fallbackLink.fileName);
+    if (!fileName || !fallbackLink.expiresAt) return { status: "missing" };
+    ensureFolderId(db, fallbackLink.folderId || "root");
+    const result = db.prepare(`INSERT OR IGNORE INTO public_links
+      (token, folder_id, file_name, created_by, created_at, expires_at, max_views, views,
+       password_hash, metadata_json, permissions_json, revoked_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(storageToken, fallbackLink.folderId || "root", fileName, username,
+        fallbackLink.createdAt || nowIso(), fallbackLink.expiresAt,
+        Number(fallbackLink.maxViews) || 0, Number(fallbackLink.views) || 0,
+        fallbackLink.passwordHash || fallbackLink.password_hash || null,
+        jsonStringify(fallbackLink), permissionsToColumn(fallbackLink.permissions), nowIso());
+    return { status: result.changes === 1 ? "ok" : "missing" };
+  }).immediate();
+}
+
 function revokeCapability(token, username) {
   if (!/^C[a-f0-9]{47}$/.test(token || "")) return { status: "missing" };
   const storageToken = publicLinkStorageKey(token);
@@ -623,5 +662,6 @@ module.exports = {
   incrementPublicLinkViews,
   loadPublicLinks,
   revokeCapability,
+  revokePublicLink,
   savePublicLinks,
 };

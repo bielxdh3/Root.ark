@@ -201,4 +201,32 @@ test("SQLite enforces public share view and download limits across concurrent pr
   assert.equal(invalidViewer.status, "ok");
   assert.equal(Object.getPrototypeOf(invalidViewer.link.activeViewers), Object.prototype, "invalid viewer identifiers cannot replace the viewer map prototype");
   assert.equal(Object.prototype.hasOwnProperty.call(invalidViewer.link.activeViewers, "__proto__"), false);
+
+  const ownedToken = "9".repeat(48);
+  const ownedLink = {
+    fileName: "owner-revoke.txt",
+    folderId: "root",
+    createdBy: "exact-owner",
+    createdAt: prototypeNow,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    maxViews: 0,
+    views: 0,
+    maxDownloads: 0,
+    downloads: 0,
+  };
+  repository.savePublicLinks({ [ownedToken]: ownedLink });
+  assert.equal(repository.revokePublicLink(ownedToken, "other-owner").status, "forbidden",
+    "a distinct owner cannot revoke another account's legacy link");
+  assert.equal(repository.getPublicLinkByToken(ownedToken) !== null, true,
+    "a denied revoke leaves the link active");
+  assert.equal(repository.revokePublicLink(ownedToken, "exact-owner").status, "ok");
+  assert.equal(repository.getPublicLinkByToken(ownedToken), null);
+  assert.equal(repository.getRecordedPublicLinkTokens([ownedToken]).has(ownedToken), true,
+    "a revocation tombstone prevents stale JSON fallback from restoring the link");
+
+  const fallbackToken = "8".repeat(48);
+  const fallbackLink = { ...ownedLink, fileName: "fallback-revoke.txt" };
+  assert.equal(repository.revokePublicLink(fallbackToken, "exact-owner", fallbackLink).status, "ok",
+    "an unrecorded JSON fallback link receives a database tombstone on owner revocation");
+  assert.equal(repository.getPublicLinkByToken(fallbackToken), null);
 });
