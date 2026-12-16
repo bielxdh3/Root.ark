@@ -12,6 +12,7 @@ const test = require("node:test");
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
 const PUBLIC = path.join(ROOT, "public");
+const FIXTURE_BASE = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
 
 function getUnusedPort() {
   return new Promise((resolve, reject) => {
@@ -52,7 +53,7 @@ function stop(child) {
 }
 
 test("resetting a file ACL preserves its owner and owner-based edit access", { timeout: 30_000 }, async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-file-owner-acl-"));
+  const directory = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-file-owner-acl-"));
   const dataDir = path.join(directory, "data");
   const uploadsDir = path.join(directory, "uploads");
   fs.mkdirSync(dataDir, { recursive: true });
@@ -208,7 +209,7 @@ test("resetting a file ACL preserves its owner and owner-based edit access", { t
 });
 
 test("reset file ACL owner survives SQLite route persistence and a cross-folder move", { timeout: 30_000 }, async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-file-owner-sqlite-"));
+  const directory = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-file-owner-sqlite-"));
   const dataDir = path.join(directory, "data");
   const uploadsDir = path.join(directory, "uploads");
   const databasePath = path.join(dataDir, "rootark.sqlite");

@@ -11,6 +11,7 @@ const test = require("node:test");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
+const FIXTURE_BASE = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
 
 function getUnusedPort() {
   return new Promise((resolve, reject) => {
@@ -60,7 +61,7 @@ function stop(child) {
 }
 
 test("move rechecks destination folder access after waiting for its lifecycle lock", { timeout: 30_000 }, async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-folder-move-lock-"));
+  const directory = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-folder-move-lock-"));
   const dataDir = path.join(directory, "data");
   const uploadsDir = path.join(directory, "uploads");
   fs.mkdirSync(dataDir, { recursive: true });

@@ -140,7 +140,7 @@ const REALTIME_HEARTBEAT_MS = parseBoundedNumber("REALTIME_HEARTBEAT_MS", 30 * 1
 const REALTIME_IDLE_TIMEOUT_MS = parseBoundedNumber("REALTIME_IDLE_TIMEOUT_MS", 2 * REALTIME_HEARTBEAT_MS, REALTIME_HEARTBEAT_MS, 60 * 60 * 1000);
 const REALTIME_UPGRADE_MAX_PER_WINDOW = parseBoundedNumber("REALTIME_UPGRADE_MAX_PER_WINDOW", 120, 1, 100_000);
 const REALTIME_UPGRADE_RATE_WINDOW_MS = parseBoundedNumber("REALTIME_UPGRADE_RATE_WINDOW_MS", 60_000, 1000, 10 * 60 * 1000);
-const REALTIME_MAX_CONNECTIONS_PER_PEER = parseBoundedNumber("REALTIME_MAX_CONNECTIONS_PER_PEER", 100, 1, 10_000);
+const REALTIME_MAX_CONNECTIONS_PER_PEER = parseBoundedNumber("REALTIME_MAX_CONNECTIONS_PER_PEER", 10, 1, 10_000);
 const requestedZk10RealtimeStrict = String(process.env.ROOTARK_ZK10_SYNC_CUTOVER_STRICT || "").trim();
 const strictZk10RealtimeEgress = requestedZk10RealtimeStrict !== ""
   && requestedZk10RealtimeStrict !== "0" && requestedZk10RealtimeStrict !== "off";
@@ -6463,6 +6463,7 @@ const pendingRepairRateLimit = createRouteRateLimit();
 const approveRateLimit = createRouteRateLimit();
 const rejectRateLimit = createRouteRateLimit();
 const deleteRateLimit = createRouteRateLimit();
+const backupCreateRateLimit = createRouteRateLimit();
 const backupRestoreRateLimit = createRouteRateLimit();
 const renameRateLimit = createRouteRateLimit();
 const moveRateLimit = createRouteRateLimit();
@@ -12783,6 +12784,7 @@ registerBackupRoutes(app, {
   auditLog,
   authenticate,
   backupService,
+  backupCreateRequestBudget: backupCreateRateLimit,
   getAuditActor,
   requireBackupAccess,
   revalidateBackupAccess,

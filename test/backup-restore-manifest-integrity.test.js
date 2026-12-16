@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
@@ -8,8 +9,14 @@ const { createPrivateAuthorityFixture } = require("./support/issue-65-private-au
 const ROOT = path.resolve(__dirname, "..");
 const MAX_TEST_MANIFEST_BYTES = 4 * 1024 * 1024;
 
-function runFixture(body, envOverrides = {}, timeoutMs = 30_000) {
-  const runtime = createPrivateAuthorityFixture("rootark-restore-manifest-runtime-");
+function createManifestFixtureRuntime() {
+  const base = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
+  if (typeof base !== "string" || !path.isAbsolute(base)) throw Error("INVALID_MANIFEST_FIXTURE_ROOT");
+  return fs.mkdtempSync(path.join(base, "rootark-restore-manifest-fixture-"));
+}
+
+function runFixture(body, envOverrides = {}, timeoutMs = 30_000, createRuntime = () => createPrivateAuthorityFixture("rootark-restore-manifest-runtime-")) {
+  const runtime = createRuntime();
   const quarantineDir = path.join(runtime, "quarantine");
   const script = `
     const assert = require("node:assert/strict");
@@ -116,7 +123,7 @@ test("restore rejects a manifest above the bounded ZIP read size", () => {
       restoreService.validateBackupArchive({ id: "oversized-manifest" }, archivePath),
       (error) => error.code === "BACKUP_ARCHIVE_INVALID",
     );
-  `, {}, 45_000);
+  `, {}, 45_000, createManifestFixtureRuntime);
 });
 
 test("included_files rejects a manifest member omitted from the ZIP payload", () => {
