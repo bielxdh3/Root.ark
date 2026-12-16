@@ -266,7 +266,13 @@ async function waitForServer(port, child) {
   // tolerate slower disposable startup without relaxing HTTP assertions.
   const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error("disposable server exited");
+    if (child.exitCode !== null) {
+      const stderr = typeof child.startupError === "function" ? child.startupError() : "";
+      const signature = stderr.match(/Cannot find module '[^']+'|undefined symbol: [^\s]+|GLIBCXX_[A-Za-z0-9.]+|wrong ELF class|invalid ELF header/)
+        ?.[0] || ["MODULE_NOT_FOUND", "ERR_DLOPEN_FAILED", "EADDRINUSE", "EACCES", "ENOENT", "TypeError", "SyntaxError"]
+          .find((value) => stderr.includes(value)) || "startup failure";
+      throw new Error(`disposable server exited (code ${child.exitCode}, signal ${child.signalCode}, ${signature})`);
+    }
     try { return await request(port, "/login.html"); } catch { await new Promise((resolve) => setTimeout(resolve, 50)); }
   }
   throw new Error("disposable server did not start");
@@ -315,6 +321,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   const password = crypto.randomBytes(24).toString("base64url");
   fs.writeFileSync(path.join(dataDir, "users.local.json"), JSON.stringify([
     { username: "viewer", password: bcrypt.hashSync(password, 10), role: "user", permissions: { listFiles: true, upload: true }, sessionVersion: 0 },
+    { username: "webdav-no-list", password: bcrypt.hashSync(password, 10), role: "user", permissions: { listFiles: false, upload: false }, sessionVersion: 0 },
     { username: "editor", password: bcrypt.hashSync(password, 10), role: "user", permissions: { listFiles: true, upload: true }, sessionVersion: 0 },
     { username: "owner", password: bcrypt.hashSync(password, 10), role: "admin", permissions: {}, sessionVersion: 0 },
     { username: "cache-limiter", password: bcrypt.hashSync(password, 10), role: "user", permissions: { listFiles: true }, sessionVersion: 0 },
@@ -496,7 +503,11 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   delete env.ROOTARK_DEV_BOOTSTRAP_DEFAULTS;
   delete env.ROOTARK_BOOTSTRAP_USERS_FROM_SEED;
   delete env.TRUSTED_PROXIES;
-  const child = spawn(process.execPath, [SERVER], { cwd: directory, env, stdio: "ignore", windowsHide: true });
+  const child = spawn(process.execPath, [SERVER], { cwd: directory, env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+  let startupStderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => { startupStderr = `${startupStderr}${chunk}`.slice(-8192); });
+  child.startupError = () => startupStderr;
   t.after(async () => {
     await stop(child);
     await new Promise((resolve) => cloud.server.close(resolve));
@@ -1053,6 +1064,35 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.deepEqual(cloud.getObjects, [], "search reads provider metadata without materializing file bytes");
 
   const webDavAuth = `Basic ${Buffer.from(`viewer:${password}`).toString("base64")}`;
+  await t.test("WebDAV listing requires the account list permission", async () => {
+    const auth = `Basic ${Buffer.from(`webdav-no-list:${password}`).toString("base64")}`;
+    const response = await request(port, "/dav", {
+      method: "PROPFIND", headers: { authorization: auth, depth: "1" },
+    });
+    assert.equal(response.status, 403, response.body);
+    assert.doesNotMatch(response.body, /public\.txt|notes\.v2/);
+  });
+  await t.test("WebDAV does not accept credentials over forwarded cleartext HTTP", async () => {
+    const response = await request(port, "/dav", {
+      method: "PROPFIND",
+      headers: { authorization: webDavAuth, depth: "0", "x-forwarded-for": "198.51.100.7" },
+    });
+    assert.equal(response.status, 403, response.body);
+  });
+  await t.test("WebDAV returns a client error for malformed path encoding", async () => {
+    const response = await request(port, "/dav/%ZZ", {
+      method: "PROPFIND", headers: { authorization: webDavAuth, depth: "0" },
+    });
+    assert.equal(response.status, 400, response.body);
+    assert.doesNotMatch(response.body, /URI malformed|decodeURIComponent|stack/i);
+  });
+  await t.test("WebDAV rejects malformed credential encoding", async () => {
+    const malformed = `${webDavAuth}!`;
+    const response = await request(port, "/dav", {
+      method: "PROPFIND", headers: { authorization: malformed, depth: "0" },
+    });
+    assert.equal(response.status, 401, response.body);
+  });
   const propfind = await request(port, "/dav", { method: "PROPFIND", headers: { cookie, authorization: webDavAuth, depth: "1" } });
   assert.equal(propfind.status, 207, propfind.body);
   assert.equal(propfind.body.includes("encrypted.txt"), false, "WebDAV does not expose encrypted files");
@@ -1604,6 +1644,27 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.equal(cloud.deleteObjects.includes(durableDeleteKey), true, "reconciliation attempted provider deletion");
   assert.equal(OBJECTS.has(durableDeleteKey), true, "provider failure leaves remote data for retry");
   assert.equal(JSON.parse(fs.readFileSync(durableIntentPath, "utf8")).desired, "absent", "failed reconciliation retains its durable intent");
+
+  await t.test("WebDAV serves only files inside the configured folder", async () => {
+    const folderName = "webdav-boundary-fixture";
+    const createdFolder = await mutateAsOwner("/folders", "POST", { name: folderName });
+    assert.equal(createdFolder.status, 201, createdFolder.body);
+    const folderId = JSON.parse(createdFolder.body).id;
+    const configuredFolder = path.join(directory, "uploads", folderId);
+    const preservedFolder = path.join(directory, "uploads", `${folderId}-preserved`);
+    const outsideFolder = path.join(directory, "outside-webdav-fixture");
+    fs.mkdirSync(outsideFolder);
+    fs.writeFileSync(path.join(outsideFolder, "outside.txt"), "outside folder fixture");
+    fs.renameSync(configuredFolder, preservedFolder);
+    fs.symlinkSync(outsideFolder, configuredFolder, process.platform === "win32" ? "junction" : "dir");
+
+    const ownerAuth = `Basic ${Buffer.from(`owner:${password}`).toString("base64")}`;
+    const response = await request(port, `/dav/${folderName}/outside.txt`, {
+      headers: { authorization: ownerAuth },
+    });
+    assert.notEqual(response.status, 200, response.body);
+    assert.doesNotMatch(response.body, /outside folder fixture/);
+  });
 });
 
 test("local version deletion cancels an existing cloud-present intent without queueing local-only history", { timeout: 30_000 }, async (t) => {
