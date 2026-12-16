@@ -31,6 +31,16 @@ function sensitiveAuthResponse(res) {
   return res;
 }
 
+function isCrossOriginAuthRequest(req, getExpectedOrigin) {
+  const origin = req.headers.origin;
+  const fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+  const expectedOrigin = getExpectedOrigin(req);
+  return Boolean(
+    (origin && origin !== expectedOrigin) ||
+    (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none")
+  );
+}
+
 function sendLoginProtectionError(res, statusCode, retryAfterSeconds) {
   if (retryAfterSeconds) res.setHeader("Retry-After", String(retryAfterSeconds));
   return sensitiveAuthResponse(res).status(statusCode).json({ error: "Invalid credentials or temporarily blocked." });
@@ -187,6 +197,7 @@ function registerAuthRoutes(app, context) {
     bcrypt,
     checkAnomalies,
     getAuditActor,
+    getExpectedOrigin,
     jwt,
     jwtSecret,
     loadUsers,
@@ -203,6 +214,13 @@ function registerAuthRoutes(app, context) {
   const challengeTtlMs = Math.max(60 * 1000, Math.min(10 * 60 * 1000, Number(process.env.TOTP_CHALLENGE_TTL_MS) || 5 * 60 * 1000));
 
   app.post("/auth/login", async (req, res) => {
+    if (isCrossOriginAuthRequest(req, getExpectedOrigin)) {
+      auditLog("auth.login.origin_denied", getAuditActor(req, "anonymous"), { type: "auth", id: "login" }, "attempted", "failure", {
+        reason: "origin_denied",
+      });
+      return sensitiveAuthResponse(res).status(403).json({ error: "Origem negada" });
+    }
+
     const { username, password } = req.body;
     if (!username || !password) {
       return sensitiveAuthResponse(res).status(400).json({ error: "Usuario e senha obrigatorios" });

@@ -3920,6 +3920,8 @@ function createOpenFileToken(folderId, fileName, options = {}) {
     downloadName: options.downloadName || fileName,
     cloudFileName: options.cloudFileName || path.basename(options.filePath || fileName),
     managerReviewUsername: options.managerReviewUsername || null,
+    browserSessionHash: null,
+    redemptionInProgress: false,
     expiresAt: Date.now() + OPEN_FILE_TOKEN_TTL_MS,
   });
   return token;
@@ -4993,7 +4995,14 @@ async function cleanupExpiredTemporaryItems() {
 }
 
 function sanitizeFolderName(name) {
-  return String(name || "").trim().slice(0, 60);
+  const normalized = String(name || "").trim().slice(0, 60);
+  return isReservedWindowsDeviceName(normalized) ? "" : normalized;
+}
+
+function isReservedWindowsDeviceName(fileName) {
+  const name = String(fileName || "").trim().replace(/[. ]+$/g, "");
+  const device = name.split(".", 1)[0].replace(/[. ]+$/g, "").toUpperCase();
+  return /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$/.test(device);
 }
 
 function normalizeAllowedUsers(value) {
@@ -5383,7 +5392,7 @@ async function decompressUploadedFileIfNeeded(req) {
   }
 }
 
-async function repairCompressedTempUploads(directory = path.resolve("./temp")) {
+async function repairCompressedTempUploads(directory = path.resolve("./temp"), options = {}) {
   // The chunk ledger owns this subtree. Raw opens/closes of its SQLite files
   // can release the live connection's POSIX WAL locks; parts are opaque bytes.
   if (sameChunkStoragePath(directory, CHUNK_UPLOAD_DIR)) return;
@@ -5393,11 +5402,12 @@ async function repairCompressedTempUploads(directory = path.resolve("./temp")) {
     const fullPath = path.join(directory, entry.name);
 
     if (entry.isDirectory()) {
-      await repairCompressedTempUploads(fullPath);
+      await repairCompressedTempUploads(fullPath, options);
       continue;
     }
 
     if (!entry.isFile()) continue;
+    if (options.owner && getPendingUploadOwner(options.folderId, entry.name) !== options.owner) continue;
     if (path.extname(entry.name).toLowerCase() === ".gz") continue;
     if (!isGzipFile(fullPath)) continue;
 
@@ -5408,18 +5418,16 @@ async function repairCompressedTempUploads(directory = path.resolve("./temp")) {
         fs.createWriteStream(outputPath),
         SINGLE_UPLOAD_MAX_BYTES
       );
-      fs.rmSync(fullPath, { force: true });
       fs.renameSync(outputPath, fullPath);
       console.log(`[upload-repair] Arquivo temporario descompactado: ${fullPath}`);
     } catch (error) {
       fs.rmSync(outputPath, { force: true });
-      if (error.code !== "UPLOAD_EXPANDED_SIZE_LIMIT") fs.rmSync(fullPath, { force: true });
       console.error(`[upload-repair] Falha ao recuperar ${fullPath}:`, error.message);
     }
   }
 }
 
-function cleanupOrphanTempUploads(directory = path.resolve("./temp")) {
+function cleanupOrphanTempUploads(directory = path.resolve("./temp"), options = {}) {
   if (!fs.existsSync(directory)) return;
 
   const pendingUploads = loadPendingUploads();
@@ -5446,6 +5454,7 @@ function cleanupOrphanTempUploads(directory = path.resolve("./temp")) {
 
       if (!entry.isFile()) continue;
       if (pendingNames.has(path.resolve(fullPath))) continue;
+      if (options.owner && getPendingUploadOwner(options.folderId, entry.name) !== options.owner) continue;
 
       const stats = fs.statSync(fullPath);
       const internalTempFile = /\.(upload|part|repair|decompressed)$/i.test(entry.name);
@@ -5724,7 +5733,7 @@ function listFilesWithDetails(directory, callback) {
     for (const name of files) {
       try {
         const filePath = path.join(directory, name);
-        const stats = fs.statSync(filePath);
+        const stats = fs.lstatSync(filePath);
 
         if (stats.isFile()) {
           items.push({
@@ -7112,6 +7121,7 @@ registerAuthRoutes(app, {
   bcrypt,
   checkAnomalies,
   getAuditActor,
+  getExpectedOrigin: (req) => getExpectedOrigin(req, app.get("trust proxy fn")),
   jwt,
   jwtSecret: JWT_SECRET,
   getTotpKey: () => getServerMasterKey({ createIfMissing: false }),
@@ -8404,13 +8414,39 @@ app.get("/open-file/:token/:name", openFileRedemptionRateLimit, (req, res, next)
     );
   };
   if (!canRedeemManagerReviewToken()) {
-    if (res.headersSent) return;
+    if (res.headersSent) {
+      openFileTokens.delete(openToken);
+      return;
+    }
     if (!entry.managerReviewUsername) openFileTokens.delete(openToken);
     return res.status(404).send("Arquivo nao encontrado");
   }
-  await ensureCloudFileCached(entry.folderId, cloudFileName, filePath, "uploads", () => !isFileInTrash(entry.folderId, entry.fileName), entry.fileName);
+  const browserSessionCookie = parseCookies(req.headers.cookie).get("rootark_open_file") || "";
+  let newBrowserSessionCookie = null;
+  if (entry.browserSessionHash) {
+    const receivedHash = browserSessionCookie
+      ? crypto.createHash("sha256").update(browserSessionCookie).digest()
+      : Buffer.alloc(0);
+    const expectedHash = Buffer.from(entry.browserSessionHash, "hex");
+    if (receivedHash.length !== expectedHash.length || !crypto.timingSafeEqual(receivedHash, expectedHash)) {
+      return res.status(404).send("Arquivo nao encontrado");
+    }
+  } else {
+    if (entry.redemptionInProgress) return res.status(404).send("Arquivo nao encontrado");
+    entry.redemptionInProgress = true;
+    newBrowserSessionCookie = crypto.randomBytes(32).toString("base64url");
+  }
+  try {
+    await ensureCloudFileCached(entry.folderId, cloudFileName, filePath, "uploads", () => !isFileInTrash(entry.folderId, entry.fileName), entry.fileName);
+  } catch (error) {
+    if (newBrowserSessionCookie) entry.redemptionInProgress = false;
+    throw error;
+  }
   if (!canRedeemManagerReviewToken()) {
-    if (res.headersSent) return;
+    if (res.headersSent) {
+      openFileTokens.delete(openToken);
+      return;
+    }
     openFileTokens.delete(openToken);
     return res.status(404).send("Arquivo nao encontrado");
   }
@@ -8425,6 +8461,18 @@ app.get("/open-file/:token/:name", openFileRedemptionRateLimit, (req, res, next)
   if (!isExistingFile(filePath)) {
     openFileTokens.delete(openToken);
     return res.status(404).send("Arquivo nao encontrado");
+  }
+
+  if (newBrowserSessionCookie) {
+    entry.browserSessionHash = crypto.createHash("sha256").update(newBrowserSessionCookie).digest("hex");
+    entry.redemptionInProgress = false;
+    res.cookie("rootark_open_file", newBrowserSessionCookie, {
+      ...SESSION_COOKIE_OPTIONS,
+      httpOnly: true,
+      sameSite: "strict",
+      maxAge: Math.max(0, entry.expiresAt - Date.now()),
+      path: "/open-file/" + openToken,
+    });
   }
 
   const dispositionType = req.query.download === "1" ? "attachment" : "inline";
@@ -10224,6 +10272,7 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
 
   if (
     !originalName ||
+    isReservedWindowsDeviceName(originalName) ||
     !Number.isInteger(chunkIndex) ||
     !Number.isInteger(totalChunks) ||
     chunkIndex < 0 ||
@@ -10649,6 +10698,11 @@ const finalizeSimpleUpload = async (req, res) => {
   if (!req.file || !requestedFileName || !incomingPath) {
     if (incomingPath) fs.rmSync(incomingPath, { force: true });
     return res.status(400).json({ error: "Arquivo obrigatorio" });
+  }
+
+  if (isReservedWindowsDeviceName(originalName) || isReservedWindowsDeviceName(requestedFileName)) {
+    fs.rmSync(incomingPath, { force: true });
+    return res.status(400).json({ error: "Nome de arquivo invalido" });
   }
 
   // Multipart fields can be sent before or after the file. Inspect the fully
@@ -13407,8 +13461,9 @@ app.post("/pending/repair", pendingRepairRateLimit, authenticate, async (req, re
   }
   const folder = getAccessibleFolderOrRespond(req, res, req.query.folderId);
   if (!folder) return;
-  await repairCompressedTempUploads(folder.tempDir);
-  cleanupOrphanTempUploads(folder.tempDir);
+  const repairOptions = { folderId: folder.id, owner: req.user.username };
+  await repairCompressedTempUploads(folder.tempDir, repairOptions);
+  cleanupOrphanTempUploads(folder.tempDir, repairOptions);
   return res.json({ message: "Uploads pendentes verificados" });
 });
 
@@ -13810,7 +13865,7 @@ app.put("/rename", renameRateLimit, authenticate, async (req, res) => {
     return res.status(400).json({ error: "Nome atual e novo nome sao obrigatorios" });
   }
 
-  if (oldName !== rawOldName || newName !== rawNewName || hasWindowsStreamSyntax(newName)) {
+  if (oldName !== rawOldName || newName !== rawNewName || hasWindowsStreamSyntax(newName) || isReservedWindowsDeviceName(newName)) {
     return res.status(400).json({ error: "Nome de arquivo invalido" });
   }
 
