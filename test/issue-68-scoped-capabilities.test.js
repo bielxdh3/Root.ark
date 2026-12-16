@@ -1088,6 +1088,70 @@ test("SQLite exchange cannot revoke a new share or lose a parallel alias after i
 });
 
 for (const mode of ["json", "sqlite"]) {
+  test(`issue 68: new capabilities default to one view and one download (${mode})`,
+    { timeout: 60_000 }, async (t) => {
+      const { authed, publicPost } = await startFixture(t, mode);
+      const input = { name: FILE_NAME, folderId: "root", expiresInMinutes: 60,
+        permissions: ["view", "download"] };
+
+      for (const invalid of [
+        { maxViews: "unlimited" },
+        { maxDownloads: null },
+        { maxViews: 0.5 },
+        { maxDownloads: "" },
+      ]) {
+        const response = await authed("/share/capabilities", { ...input, ...invalid });
+        assert.equal(response.status, 400, JSON.stringify(invalid));
+      }
+
+      const created = await authed("/share/capabilities", input);
+      assert.equal(created.status, 201, created.body);
+      const capability = JSON.parse(created.body);
+      assert.equal(capability.maxViews, 1,
+        "omitting the view count must create a single-view capability");
+      assert.equal(capability.maxDownloads, 1,
+        "omitting the download count must create a single-download capability");
+
+      const firstView = await publicPost(capability.token, "view");
+      assert.equal(firstView.status, 200, firstView.body);
+      const repeatedView = await publicPost(capability.token, "view");
+      assert.equal(repeatedView.status, 410,
+        "a second viewer must not reuse an omitted view limit as unlimited");
+
+      const cookie = viewerCookieFrom(firstView);
+      const firstDownload = await publicPost(capability.token, "download", cookie);
+      assert.equal(firstDownload.status, 200, firstDownload.body);
+      const repeatedDownload = await publicPost(capability.token, "download", cookie);
+      assert.equal(repeatedDownload.status, 410,
+        "a second download must not reuse an omitted download limit as unlimited");
+
+      const unlimited = await authed("/share/capabilities", {
+        ...input, maxViews: 0, maxDownloads: 0,
+      });
+      assert.equal(unlimited.status, 201, unlimited.body);
+      const unlimitedCapability = JSON.parse(unlimited.body);
+      assert.equal(unlimitedCapability.maxViews, 0,
+        "unlimited views require an explicit zero");
+      assert.equal(unlimitedCapability.maxDownloads, 0,
+        "unlimited downloads require an explicit zero");
+      const viewers = await Promise.all([
+        publicPost(unlimitedCapability.token, "view"),
+        publicPost(unlimitedCapability.token, "view"),
+      ]);
+      assert.deepEqual(viewers.map((response) => response.status), [200, 200]);
+      const downloads = await Promise.all(viewers.map((viewer) =>
+        publicPost(unlimitedCapability.token, "download", viewerCookieFrom(viewer))));
+      assert.deepEqual(downloads.map((response) => response.status), [200, 200]);
+
+      const legacy = await authed("/share", input);
+      assert.equal(legacy.status, 201, legacy.body);
+      const legacyLink = JSON.parse(legacy.body);
+      assert.equal(legacyLink.maxViews, 0,
+        "omitted legacy share limits retain their existing unlimited behavior");
+      assert.equal(legacyLink.maxDownloads, 0,
+        "omitted legacy download limits retain their existing unlimited behavior");
+    });
+
   test(`scoped capability: authorized creation, per-operation limits and durable revocation (${mode})`,
     { timeout: 60_000 }, async (t) => {
       const { authed, port, origin, publicPost, exchangeCapability, dataDir, password } = await startFixture(t, mode);
@@ -1652,7 +1716,7 @@ test("issue 68 P2: invalid Range is rejected before creating a private capabilit
   assert.equal(viewer.status, 200, viewer.body);
   const response = await request(port, `/share/${capability.handle}/download`, {
     method: "POST",
-    headers: { origin, cookie: capability.cookie, range: "bytes=999999-" },
+    headers: { origin, cookie: [capability.cookie, viewerCookieFrom(viewer)].join("; "), range: "bytes=999999-" },
   });
   assert.equal(response.status, 416);
   assert.equal(fs.existsSync(path.join(path.dirname(dataDir), "mutated-after-before-send.marker")), false,
@@ -1680,9 +1744,11 @@ test("issue 68 P2: aborted capability egress destroys its stream and removes the
   const prefix = "rootark-share-egress-";
   const before = fs.existsSync(snapshotDirectory)
     ? fs.readdirSync(snapshotDirectory).filter((name) => name.startsWith(prefix)).length : 0;
+  let responseStatus;
   await new Promise((resolve, reject) => {
     const req = http.request({ host: "127.0.0.1", port, path: `/share/${capability.handle}/download`,
-      method: "POST", headers: { origin, cookie: capability.cookie } }, (res) => {
+      method: "POST", headers: { origin, cookie: [capability.cookie, viewerCookieFrom(viewer)].join("; ") } }, (res) => {
+      responseStatus = res.statusCode;
       res.once("data", () => {
         req.destroy();
         resolve();
@@ -1692,6 +1758,7 @@ test("issue 68 P2: aborted capability egress destroys its stream and removes the
     req.once("error", (error) => error.code === "ECONNRESET" ? resolve() : reject(error));
     req.end();
   });
+  assert.equal(responseStatus, 200, "the abort path must start the authorized capability stream");
   const deadline = Date.now() + 5_000;
   let remaining = before + 1;
   while (Date.now() < deadline && remaining > before) {
@@ -1742,7 +1809,7 @@ test("issue 68 P1: snapshot preparation errors never log absolute private snapsh
   fs.rmSync(snapshotDirectory, { recursive: true, force: true });
   fs.writeFileSync(snapshotDirectory, "not-a-directory");
   const download = await request(port, `/share/${capability.handle}/download`, {
-    method: "POST", headers: { origin, cookie: capability.cookie },
+    method: "POST", headers: { origin, cookie: [capability.cookie, viewerCookieFrom(viewer)].join("; ") },
   });
   assert.equal(download.status, 500);
   await new Promise((resolve) => setTimeout(resolve, 100));

@@ -938,3 +938,11 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 - [NOT A CLOSURE] The issue remains open. This candidate does not establish multi-host rate-limit coordination, production proxy/log handling, recipient-bound sharing, or deployment acceptance.
 
 **NEXT:** confirm the focused HTTP regressions and exact-head review on the published candidate before treating this code slice as review-ready.
+
+## 2026-12-16 issue #68 conservative quota-default candidate
+
+- [CANDIDATE] New local-file capabilities now default omitted `maxViews` and `maxDownloads` to one each. Explicit integer `0` opts into unlimited use; malformed, fractional, negative, or out-of-range counts fail before creating a capability. The legacy `/share` route keeps its existing omitted-limit behavior. JSON and SQLite HTTP regression cases cover these defaults, explicit unlimited values, malformed counts, and legacy compatibility.
+- [LOCAL VALIDATION] `npm run validate:syntax` checked 982 JavaScript files with 0 failures; targeted `node --check` and `git diff --check` passed. The focused Windows HTTP test did not reach route assertions because its disposable authority fixture rejected the existing ACL ancestry; no ACL checks were weakened. This is an unvalidated local execution path, not a requirement for extra infrastructure or operational acceptance.
+- [NOT A CLOSURE] Issue #68 remains open and partial. This candidate does not add folder/object sets, `list`/`add`/`upload`, cloud or encrypted-file bearer links, anonymous protected-ZK links, or recipient-bound local links. Independent custody, physical-device acceptance, and production proxy/log behavior were not validated in this task and are not treated as barriers to this code change.
+
+**NEXT:** confirm the candidate route tests on the PR's hosted checks and review the remaining unsupported scopes and policy boundaries before any issue-closure decision.
