@@ -187,5 +187,8 @@ test("issue 392 F134: Dependabot covers every nested npm and Gradle manifest dir
 
 test("issue 392 F136: disposable PostgreSQL workflow pulls an image by digest", () => {
   const workflow = fs.readFileSync(path.join(WORKFLOWS, "zk1-disposable-postgres.yml"), "utf8");
-  assert.match(workflow, /^\s*run:\s*docker pull postgres:18\.6-alpine3\.24@sha256:[a-f0-9]{64}\s*$/m);
+  const pinnedImage = /^\s*run:\s*docker pull (postgres:18\.6-alpine3\.24@sha256:[a-f0-9]{64})\s*$/m.exec(workflow)?.[1];
+  assert.ok(pinnedImage, "workflow must pull the approved image by digest");
+  const runner = fs.readFileSync(path.join(ROOT, "lab", "issue-65-pg18-ci", "disposable-postgres.js"), "utf8");
+  assert.ok(runner.includes(`const image = "${pinnedImage}";`), "lab must inspect and run the exact image pulled by CI");
 });
