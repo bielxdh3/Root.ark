@@ -20,7 +20,7 @@ function sourceBetween(startMarker, endMarker) {
 
 test("encrypted-file request key derivation uses async PBKDF2 without changing parameters", () => {
   const passwordDerivation = sourceBetween("async function deriveKeyFromPassword(", "async function getUserEncryptionKey(");
-  const userKeyDerivation = sourceBetween("async function getUserEncryptionKey(", "function encryptBuffer(");
+  const userKeyDerivation = sourceBetween("async function getUserEncryptionKey(", "async function resolveEncryptionKeys(");
 
   assert.match(passwordDerivation, /async function deriveKeyFromPassword\(/);
   assert.match(passwordDerivation, /pbkdf2Async\(String\(password \|\| \"\"\), effectiveSalt, ENCRYPTION_ITERATIONS, 32, \"sha256\"\)/);
@@ -41,9 +41,13 @@ test("encrypted upload and download request paths await asynchronous encryption 
   assert.match(keyResolution, /await deriveKeyFromPassword\(/);
   assert.match(encryption, /async function encryptFileInPlace\(/);
   assert.match(encryption, /await resolveEncryptionKeys\(/);
+  assert.match(encryption, /buildFileEncryptionAad\(/);
+  assert.match(encryption, /encryptionVersion: 2/);
   assert.match(decryption, /async function decryptEncryptedFileBuffer\(/);
   assert.match(decryption, /await getUserEncryptionKey\(/);
   assert.match(decryption, /await deriveKeyFromPassword\(/);
+  assert.match(decryption, /metadata\.encryptionVersion === 2/);
+  assert.match(decryption, /decryptBuffer\(buffer, key, layer\.iv, layer\.authTag, aad\)/);
 
   assert.equal((serverSource.match(/encryptionMetadata = await encryptFileInPlace\(/g) || []).length, 2);
   assert.match(serverSource, /const decrypted = await decryptEncryptedFileBuffer\(/);

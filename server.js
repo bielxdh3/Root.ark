@@ -45,6 +45,7 @@ const { Transform } = require("node:stream");
 const { scheduleAutomaticBackups } = require("./services/backupScheduler");
 const { assertZk10LegacyBackupNotStrict, isZk10LegacyBackupStrict } = require("./src/services/zk10LegacyBackupDeny");
 const { getServerMasterKey: readServerMasterKey } = require("./services/serverMasterKey");
+const { buildFileEncryptionAad, decryptBuffer, encryptBuffer } = require("./src/services/fileEncryption");
 const {
   getLegacySharePasswordSessionMac,
   getSharePasswordSessionMac: makeSharePasswordSessionMac,
@@ -4018,19 +4019,6 @@ async function getUserEncryptionKey(username) {
   return pbkdf2Async(serverSecret, userSalt, ENCRYPTION_ITERATIONS, 32, "sha256");
 }
 
-function encryptBuffer(buffer, key) {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const encrypted = Buffer.concat([cipher.update(buffer), cipher.final()]);
-  return { encrypted, iv, authTag: cipher.getAuthTag() };
-}
-
-function decryptBuffer(buffer, key, iv, authTag) {
-  const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "hex"));
-  decipher.setAuthTag(Buffer.from(authTag, "hex"));
-  return Buffer.concat([decipher.update(buffer), decipher.final()]);
-}
-
 async function resolveEncryptionKeys(level, req, password, metadata = null) {
   const owner = metadata?.accessControl?.owner || metadata?.uploadedBy || req.user?.username;
   if (level === "server-key") return [{ key: getServerMasterKey(), type: "server" }];
@@ -4045,10 +4033,15 @@ async function resolveEncryptionKeys(level, req, password, metadata = null) {
     if (!password || String(password).length < 8) throw new Error("Senha obrigatoria com no minimo 8 caracteres");
     const salt = metadata?.salt ? Buffer.from(metadata.salt, "hex") : null;
     const derived = await deriveKeyFromPassword(password, salt);
-    return [
-      { key: getServerMasterKey(), type: "server" },
-      { key: derived.key, type: "password", salt: derived.salt },
-    ];
+    try {
+      return [
+        { key: getServerMasterKey(), type: "server" },
+        { key: derived.key, type: "password", salt: derived.salt },
+      ];
+    } catch (error) {
+      derived.key.fill(0);
+      throw error;
+    }
   }
   return [];
 }
@@ -4062,77 +4055,106 @@ async function encryptFileInPlace(filePath, options) {
     throw new Error("Expiracao criptografada invalida");
   }
 
+  const owner = options.req.user.username;
+  const aad = buildFileEncryptionAad({
+    folderId: options.folderId,
+    fileName: options.fileName,
+    uploadedBy: owner,
+    accessControl: { owner },
+  });
   let buffer = fs.readFileSync(filePath);
   const layers = [];
-  const keys = await resolveEncryptionKeys(level, options.req, options.password);
+  let keys = [];
+  try {
+    keys = await resolveEncryptionKeys(level, options.req, options.password);
 
-  for (const layer of keys) {
-    const encrypted = encryptBuffer(buffer, layer.key);
-    buffer = encrypted.encrypted;
-    layers.push({
-      type: layer.type,
-      iv: encrypted.iv.toString("hex"),
-      authTag: encrypted.authTag.toString("hex"),
-    });
-    if (layer.salt) layers[layers.length - 1].salt = layer.salt.toString("hex");
-  }
+    for (const layer of keys) {
+      const previous = buffer;
+      const encrypted = encryptBuffer(previous, layer.key, aad);
+      buffer = encrypted.encrypted;
+      previous.fill(0);
+      layers.push({
+        type: layer.type,
+        iv: encrypted.iv.toString("hex"),
+        authTag: encrypted.authTag.toString("hex"),
+      });
+      if (layer.salt) layers[layers.length - 1].salt = layer.salt.toString("hex");
+    }
 
-  if (typeof options.revalidateBeforeWrite !== "function") {
-    throw new Error("Encrypted upload requires an authorization revalidation callback");
-  }
-  const authorizedToWrite = await options.revalidateBeforeWrite();
-  if (!authorizedToWrite) {
-    const error = new Error("Encrypted upload authorization changed before encryption output was written");
-    error.code = "ENCRYPTED_UPLOAD_AUTHORIZATION_CHANGED";
-    throw error;
-  }
+    if (typeof options.revalidateBeforeWrite !== "function") {
+      throw new Error("Encrypted upload requires an authorization revalidation callback");
+    }
+    const authorizedToWrite = await options.revalidateBeforeWrite();
+    if (!authorizedToWrite) {
+      const error = new Error("Encrypted upload authorization changed before encryption output was written");
+      error.code = "ENCRYPTED_UPLOAD_AUTHORIZATION_CHANGED";
+      throw error;
+    }
 
-  fs.writeFileSync(filePath, buffer);
-  return {
-    originalFilename: options.originalName,
-    fileName: options.fileName,
-    folderId: options.folderId,
-    uploadedBy: options.req.user.username,
-    uploadedAt: new Date().toISOString(),
-    size: options.originalSize,
-    encryptedSize: buffer.length,
-    encryptionLevel: level,
-    algorithm: "aes-256-gcm",
-    keyDerivation: level === "password" || level === "dual" ? "pbkdf2" : null,
-    iterations: level === "password" || level === "dual" ? ENCRYPTION_ITERATIONS : null,
-    salt: layers.find((layer) => layer.salt)?.salt || null,
-    layers,
-    accessControl: {
-      owner: options.req.user.username,
-      authorizedUsers: [options.req.user.username],
-      requiresPassword: level === "password" || level === "dual",
-      expiresAt: expiresInDays ? new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000).toISOString() : null,
-    },
-    metadata: {
-      mimeType: options.mimeType || getMimeType(options.originalName),
-      isEncrypted: true,
-      canPreview: false,
-    },
-  };
+    fs.writeFileSync(filePath, buffer);
+    return {
+      originalFilename: options.originalName,
+      fileName: options.fileName,
+      folderId: options.folderId,
+      uploadedBy: owner,
+      uploadedAt: new Date().toISOString(),
+      size: options.originalSize,
+      encryptedSize: buffer.length,
+      encryptionLevel: level,
+      encryptionVersion: 2,
+      algorithm: "aes-256-gcm",
+      keyDerivation: level === "password" || level === "dual" ? "pbkdf2" : null,
+      iterations: level === "password" || level === "dual" ? ENCRYPTION_ITERATIONS : null,
+      salt: layers.find((layer) => layer.salt)?.salt || null,
+      layers,
+      accessControl: {
+        owner,
+        authorizedUsers: [owner],
+        requiresPassword: level === "password" || level === "dual",
+        expiresAt: expiresInDays ? new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000).toISOString() : null,
+      },
+      metadata: {
+        mimeType: options.mimeType || getMimeType(options.originalName),
+        isEncrypted: true,
+        canPreview: false,
+      },
+    };
+  } finally {
+    for (const layer of keys) if (layer.key instanceof Uint8Array) layer.key.fill(0);
+    buffer.fill(0);
+  }
 }
 
 async function decryptEncryptedFileBuffer(encryptedBuffer, metadata, req, password) {
   let buffer = encryptedBuffer;
   const layers = Array.isArray(metadata.layers) ? metadata.layers.slice().reverse() : [];
-
-  for (const layer of layers) {
-    let key;
-    if (layer.type === "server") key = getServerMasterKey();
-    if (layer.type === "user") key = await getUserEncryptionKey(metadata.accessControl?.owner || metadata.uploadedBy);
-    if (layer.type === "password") {
-      if (!password) throw new Error("Senha obrigatoria");
-      key = (await deriveKeyFromPassword(password, Buffer.from(layer.salt || metadata.salt, "hex"))).key;
-    }
-    if (!key) throw new Error("Camada de criptografia invalida");
-    buffer = decryptBuffer(buffer, key, layer.iv, layer.authTag);
+  const aad = metadata.encryptionVersion === 2 ? buildFileEncryptionAad(metadata) : undefined;
+  if (metadata.encryptionVersion !== undefined
+    && metadata.encryptionVersion !== 1 && metadata.encryptionVersion !== 2) {
+    throw new Error("Versao de criptografia invalida");
   }
 
-  return buffer;
+  try {
+    for (const layer of layers) {
+      let key;
+      if (layer.type === "server") key = getServerMasterKey();
+      if (layer.type === "user") key = await getUserEncryptionKey(metadata.accessControl?.owner || metadata.uploadedBy);
+      if (layer.type === "password") {
+        if (!password) throw new Error("Senha obrigatoria");
+        key = (await deriveKeyFromPassword(password, Buffer.from(layer.salt || metadata.salt, "hex"))).key;
+      }
+      if (!key) throw new Error("Camada de criptografia invalida");
+      try {
+        buffer = decryptBuffer(buffer, key, layer.iv, layer.authTag, aad);
+      } finally {
+        if (key instanceof Uint8Array) key.fill(0);
+      }
+    }
+    return buffer;
+  } catch (error) {
+    buffer.fill(0);
+    throw error;
+  }
 }
 
 function revalidateEncryptedUploadAuthorization(req, res, folderId) {
