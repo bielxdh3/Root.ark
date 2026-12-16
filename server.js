@@ -57,6 +57,11 @@ const usersRepository = require("./repositories/usersRepository");
 const foldersRepository = require("./repositories/foldersRepository");
 const pendingUploadsRepository = require("./repositories/pendingUploadsRepository");
 const publicLinksRepository = require("./repositories/publicLinksRepository");
+const {
+  migratePublicLinkEntries,
+  publicLinkEntryStorageKey,
+  publicLinkStorageKey,
+} = require("./db/capabilityTokenStorage");
 const filePermissionsRepository = require("./repositories/filePermissionsRepository");
 const fileExpirationsRepository = require("./repositories/fileExpirationsRepository");
 const fileVersionsRepository = require("./repositories/fileVersionsRepository");
@@ -69,6 +74,13 @@ const restoreService = require("./services/restoreService");
 const restoreProviderOrphans = require("./services/restoreProviderOrphans");
 const { getUploadQuarantineDir } = require("./src/quarantine-paths");
 const { createRestoreRequestGate } = require("./services/restoreRequestGate");
+const { mountApiRequestGuards } = require("./services/apiRequestGuards");
+const { createJsonBodyParser } = require("./src/services/jsonBodyParser");
+const {
+  createHttpErrorHandler,
+  createHttpNotFoundHandler,
+  respondWithSafeError,
+} = require("./src/services/httpErrorResponse");
 const trashRepository = require("./repositories/trashRepository");
 const fileSearchIndexRepository = require("./repositories/fileSearchIndexRepository");
 const trashService = require("./services/trashService");
@@ -104,7 +116,7 @@ const { reserveLoginAttempt, getLoginRejection, getLoginSecurityState, registerF
 const app = express();
 const server = http.createServer(app);
 server.requestTimeout = 5 * 60 * 1000;
-const syncJsonParser = express.json({ limit: "9mb" });
+const syncJsonParser = createJsonBodyParser({ limit: "9mb" });
 function parseBoundedNumber(name, fallback, minimum, maximum) {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && Number.isInteger(value) && value >= minimum && value <= maximum ? value : fallback;
@@ -1216,6 +1228,26 @@ function logAnalyticsEvent(type, payload = {}) {
   }
 }
 
+function persistPublicLinksFile(filePath, entries) {
+  const { entries: normalizedEntries } = migratePublicLinkEntries(entries);
+  const temporaryPath = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
+  const mode = fs.existsSync(filePath) ? fs.statSync(filePath).mode & 0o777 : 0o600;
+  try {
+    fs.writeFileSync(temporaryPath, JSON.stringify(normalizedEntries, null, 2), { flag: "wx", mode });
+    renameSyncWithWindowsEpermRetry(temporaryPath, filePath);
+  } catch (error) {
+    try { fs.rmSync(temporaryPath, { force: true }); } catch { /* Preserve the write failure. */ }
+    throw error;
+  }
+  return normalizedEntries;
+}
+
+function loadPublicLinksFile(filePath) {
+  const entries = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+  const migration = migratePublicLinkEntries(entries);
+  return migration.migrated ? persistPublicLinksFile(filePath, migration.entries) : entries;
+}
+
 function loadPublicLinks() {
   if (shouldUseDatabase()) {
     try {
@@ -1224,7 +1256,7 @@ function loadPublicLinks() {
 
       let fallbackEntries;
       try {
-        fallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
+        fallbackEntries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
       } catch (error) {
         console.error("Falha ao ler links publicos JSON de fallback:", error.message);
         return entries;
@@ -1238,7 +1270,7 @@ function loadPublicLinks() {
         return entries;
       }
       const unrecordedFallbackEntries = Object.fromEntries(
-        Object.entries(fallbackEntries || {}).filter(([token]) => /^[a-f0-9]{48}$/i.test(token) && !recordedTokens.has(token))
+        Object.entries(fallbackEntries || {}).filter(([token]) => publicLinkStorageKey(token) && !recordedTokens.has(token))
       );
       return { ...unrecordedFallbackEntries, ...entries };
     } catch (error) {
@@ -1247,25 +1279,27 @@ function loadPublicLinks() {
     }
   }
   if (!fs.existsSync(PUBLIC_LINKS_FILE)) return {};
-  return JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
+  return loadPublicLinksFile(PUBLIC_LINKS_FILE);
 }
 
 function loadPublicLinkByToken(token) {
+  const storageKey = publicLinkStorageKey(token);
+  const entryKey = publicLinkEntryStorageKey(token);
   const storedCapabilityToken = /^C[a-f0-9]{64}$/.test(token || "");
-  if (!/^[a-f0-9]{48}$/i.test(token || "") && !storedCapabilityToken) return null;
+  if (!storageKey || (!/^[a-f0-9]{48}$/i.test(token || "") && !storedCapabilityToken)) return null;
   if (!shouldUseDatabase()) {
     if (storedCapabilityToken) return null;
     const links = loadPublicLinks();
-    return Object.hasOwn(links, token) ? links[token] : null;
+    return Object.hasOwn(links, entryKey) ? links[entryKey] : null;
   }
   try {
     const link = publicLinksRepository.getPublicLinkByToken(token);
     if (link || !shouldReadJsonFallback() || !fs.existsSync(PUBLIC_LINKS_FILE)) return link;
-    const fallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
-    if (!fallbackEntries || typeof fallbackEntries !== "object" || !Object.hasOwn(fallbackEntries, token)) return null;
+    const fallbackEntries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
+    if (!fallbackEntries || typeof fallbackEntries !== "object" || !Object.hasOwn(fallbackEntries, entryKey)) return null;
     // A revoked SQLite row is authoritative over a stale JSON fallback entry.
     return publicLinksRepository.getRecordedPublicLinkTokens([token]).has(token)
-      ? null : fallbackEntries[token];
+      ? null : fallbackEntries[entryKey];
   } catch (error) {
     console.error("Falha ao ler link publico pelo token:", error.message);
     return null;
@@ -1274,21 +1308,22 @@ function loadPublicLinkByToken(token) {
 
 function savePublicLinks(entries = {}, options = {}) {
   const nextEntries = entries && typeof entries === "object" ? entries : {};
+  const { entries: normalizedEntries } = migratePublicLinkEntries(nextEntries);
   let removedFallbackEntries = {};
   if (shouldUseDatabase() && shouldReadJsonFallback() && fs.existsSync(PUBLIC_LINKS_FILE)) {
-    const priorFallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
+    const priorFallbackEntries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
     removedFallbackEntries = Object.fromEntries(
-      Object.entries(priorFallbackEntries || {}).filter(([token]) => !Object.prototype.hasOwnProperty.call(nextEntries, token))
+      Object.entries(priorFallbackEntries || {}).filter(([token]) => !Object.prototype.hasOwnProperty.call(normalizedEntries, token))
     );
   }
   if (shouldUseDatabase()) {
-    publicLinksRepository.savePublicLinks(nextEntries, {
+    publicLinksRepository.savePublicLinks(normalizedEntries, {
       removedEntries: removedFallbackEntries,
       ...(options.capabilityRevocation
         ? { capabilityRevocation: options.capabilityRevocation } : {}),
     });
   }
-  if (shouldWriteLegacyJson()) fs.writeFileSync(PUBLIC_LINKS_FILE, JSON.stringify(nextEntries, null, 2));
+  if (shouldWriteLegacyJson()) persistPublicLinksFile(PUBLIC_LINKS_FILE, normalizedEntries);
   broadcastDataChanged("shares");
 }
 
@@ -1298,8 +1333,11 @@ function incrementPublicLinkViews(shareToken, link, links) {
     if (updatedViews !== null) {
       broadcastDataChanged("shares");
       if (shouldWriteLegacyJson() && links) {
-        links[shareToken].views = updatedViews;
-        fs.writeFileSync(PUBLIC_LINKS_FILE, JSON.stringify(links, null, 2));
+        const entryKey = publicLinkEntryStorageKey(shareToken);
+        if (entryKey && Object.hasOwn(links, entryKey)) {
+          links[entryKey].views = updatedViews;
+          persistPublicLinksFile(PUBLIC_LINKS_FILE, links);
+        }
       }
       return updatedViews;
     }
@@ -2919,7 +2957,7 @@ async function resolveShareAccess(req, res, token, options = {}) {
   if (!liveCapabilitySession()) return { status: 404, error: "Capacidade indisponivel" };
   const databaseBacked = shouldUseDatabase();
   let currentLinks = databaseBacked ? null : loadPublicLinks();
-  const link = databaseBacked ? loadPublicLinkByToken(token) : currentLinks[token];
+  const link = databaseBacked ? loadPublicLinkByToken(token) : currentLinks[publicLinkEntryStorageKey(token)];
   if (!link) return { status: 404, error: "Link indisponivel." };
 
   const expiresAt = new Date(link.expiresAt).getTime();
@@ -2981,7 +3019,7 @@ async function resolveShareAccess(req, res, token, options = {}) {
   // or overwrite link metadata saved while this request was waiting.
   await pauseShareAccessForTest("reload");
   currentLinks = databaseBacked ? null : loadPublicLinks();
-  let currentLink = databaseBacked ? loadPublicLinkByToken(token) : currentLinks[token];
+  let currentLink = databaseBacked ? loadPublicLinkByToken(token) : currentLinks[publicLinkEntryStorageKey(token)];
   if (!liveCapabilitySession()) return { status: 404, error: "Capacidade indisponivel" };
   if (!currentLink || currentLink.fileName !== link.fileName || (currentLink.folderId || ROOT_FOLDER_ID) !== (link.folderId || ROOT_FOLDER_ID)) {
     return { status: 404, error: "Link indisponivel." };
@@ -3061,7 +3099,7 @@ async function resolveShareAccess(req, res, token, options = {}) {
     }
 
     currentLink = reservation.link;
-    if (currentLinks) currentLinks[token] = currentLink;
+    if (currentLinks) currentLinks[publicLinkEntryStorageKey(token)] = currentLink;
     if (kind === "download") {
       downloadAlreadyCounted = Boolean(reservation.alreadyConsumed);
     }
@@ -3091,7 +3129,7 @@ async function resolveShareAccess(req, res, token, options = {}) {
         currentLink.lastViewedAt = new Date().toISOString();
         currentLink.views = incrementPublicLinkViews(token, currentLink, currentLinks);
       } else {
-        currentLinks[token] = currentLink;
+        currentLinks[publicLinkEntryStorageKey(token)] = currentLink;
         savePublicLinks(currentLinks);
       }
     }
@@ -3105,7 +3143,7 @@ async function resolveShareAccess(req, res, token, options = {}) {
       return { status: 404, error: "Capacidade indisponivel" };
     }
     const latestLinks = databaseBacked ? null : loadPublicLinks();
-    const latestLink = databaseBacked ? loadPublicLinkByToken(token) : latestLinks[token];
+    const latestLink = databaseBacked ? loadPublicLinkByToken(token) : latestLinks[publicLinkEntryStorageKey(token)];
     if (!latestLink || latestLink.fileName !== currentLink.fileName
       || (latestLink.folderId || ROOT_FOLDER_ID) !== (currentLink.folderId || ROOT_FOLDER_ID)) {
       return { status: 404, error: "Link indisponivel." };
@@ -3170,7 +3208,7 @@ async function resolveShareAccess(req, res, token, options = {}) {
         currentShareViewer.viewer.downloadCounted = true;
         currentLink.activeViewers = currentLink.activeViewers || {};
       }
-      currentLinks[token] = currentLink;
+      currentLinks[publicLinkEntryStorageKey(token)] = currentLink;
       savePublicLinks(currentLinks);
     }
     if (downloadAlreadyCounted) return null;
@@ -6480,7 +6518,8 @@ const apiRequestRateLimit = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Muitas solicitações. Tente novamente mais tarde." },
-  skip: (req) => req.method === "POST" && req.path === "/upload-chunk",
+  skip: (req) => (req.method === "POST" && req.path === "/upload-chunk")
+    || req.path === "/zk1-protected-file-lab.html",
 });
 const restoreRequestGate = createRestoreRequestGate({
   directory: RESTORE_ACTIVE_REQUESTS_DIR,
@@ -6539,7 +6578,6 @@ app.use((req, res, next) => {
   if (req.secure) res.setHeader("Strict-Transport-Security", "max-age=31536000");
   next();
 });
-app.use(restoreRequestGate.middleware);
 app.use((req, res, next) => {
   if (req.path === "/" || req.path.endsWith(".html")) {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
@@ -6548,13 +6586,14 @@ app.use((req, res, next) => {
   }
   next();
 });
+app.use(express.static("./public"));
+mountApiRequestGuards(app, { apiRequestRateLimit, restoreRequestGate });
 if ((NODE_ENV === "development" || NODE_ENV === "test")
   && process.env.ROOTARK_ZK1_CONTENT_CONFIG) {
   app.get("/zk1-protected-file-lab.html", apiRequestRateLimit, (_req, res) =>
     res.sendFile(path.join(__dirname, "dev-ui", "zk1-protected-file-lab.html"),
       { dotfiles: "allow" }));
 }
-app.use(express.static("./public"));
 const loadCurrentUser = (username) => loadUsers().find((user) => user.username === username);
 const loadCurrentAuthenticatedUser = (username) => loadUsers({ failOnDatabaseError: true }).find((user) => user.username === username);
 const authenticate = createAuthenticate({ jwt, jwtSecret: JWT_SECRET, loadUser: loadCurrentAuthenticatedUser, normalizeUserPermissions });
@@ -6569,7 +6608,6 @@ const strictZk10LegacyHttpEgress = requestedZk10LegacyHttpStrict !== ""
 // then deny BEFORE body parsing, folder preparation or Multer can stage bytes.
 // The account-scoped chunk limiter (possibly SQLite) is deliberately later.
 app.post("/upload-chunk", uploadChunkPeerRateLimit);
-app.use(apiRequestRateLimit);
 app.use((req, res, next) => {
   if (!strictZk10LegacyHttpEgress) return next();
   const simple = (req.method === "POST" || req.method === "PUT")
@@ -6587,7 +6625,7 @@ app.use((req, res, next) => {
     contentConfig: process.env.ROOTARK_ZK1_CONTENT_CONFIG, environment: NODE_ENV,
   })) return next();
   if (req.path === "/sync/v1" || req.path.startsWith("/sync/v1/")) return syncJsonParser(req, res, next);
-  return express.json()(req, res, next);
+  return createJsonBodyParser()(req, res, next);
 });
 
 // Deliberately opt-in, development/test only. The shared /ws socket already
@@ -7561,7 +7599,7 @@ function handleUploadSingle(req, res, next) {
     const trustedPath = getTrustedUploadStagingPath(req);
     if (trustedPath) fs.rmSync(trustedPath, { force: true });
 
-    res.status(400).json({ error: error.message || "Upload nao concluido" });
+    return respondWithSafeError(res, error, { status: 400, message: "Upload nao concluido", operation: "upload" });
   });
 }
 
@@ -7610,7 +7648,11 @@ function handleChunkUploadSingle(req, res, next) {
     }
     removeAndReleaseChunkUploadIncoming(req);
     req.resume();
-    res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({ error: error.message || "Upload do bloco nao concluido" });
+    return respondWithSafeError(res, error, {
+      status: error.code === "LIMIT_FILE_SIZE" ? 413 : 400,
+      message: "Upload do bloco nao concluido",
+      operation: "chunk-upload",
+    });
   });
 }
 
@@ -8453,7 +8495,7 @@ app.get("/encrypted/:filename/metadata", authenticate, requirePermission("listFi
   res.json(getPublicEncryptionMetadata(metadata));
 });
 
-app.post("/encrypted-download/:filename", authenticate, requirePermission("listFiles"), express.json(), async (req, res) => {
+app.post("/encrypted-download/:filename", authenticate, requirePermission("listFiles"), createJsonBodyParser(), async (req, res) => {
   const rawName = typeof req.params.filename === "string" ? req.params.filename.trim() : "";
   const name = path.basename(rawName);
   const folder = getReadableFolderOrRespond(req, res, req.query.folderId);
@@ -10607,7 +10649,10 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
       if (publishedPath) fs.rmSync(publishedPath, { force: true });
       removeAndReleaseChunkAssembly(req, sessionDir);
       if (res.headersSent) return;
-      return res.status(error.code === "EEXIST" ? 409 : 400).json({ error: error.code === "EEXIST" ? "O nome de destino mudou durante o envio; reenvie o bloco final." : error.message || "Falha ao criptografar arquivo" });
+      if (error.code === "EEXIST") {
+        return res.status(409).json({ error: "O nome de destino mudou durante o envio; reenvie o bloco final." });
+      }
+      return respondWithSafeError(res, error, { status: 400, message: "Falha ao criptografar arquivo", operation: "chunk-upload" });
     }
     if (res.headersSent) {
       if (chunkHandoffDurable || chunkHandoffPublished) return;
@@ -10670,7 +10715,7 @@ const finalizeSimpleUpload = async (req, res) => {
   } catch (error) {
     fs.rmSync(incomingPath, { force: true });
     const status = error.code === "UPLOAD_EXPANDED_SIZE_LIMIT" ? 413 : 400;
-    return res.status(status).json({ error: error.message || "Upload compactado invalido" });
+    return respondWithSafeError(res, error, { status, message: "Upload compactado invalido", operation: "upload" });
   }
 
   const folderId = req.uploadFolder?.id || ROOT_FOLDER_ID;
@@ -10733,7 +10778,7 @@ const finalizeSimpleUpload = async (req, res) => {
         });
       } catch (error) {
         if (res.headersSent) return;
-        payload = { rejected: true, status: 400, error: error.message || "Falha ao criptografar arquivo" };
+        payload = { rejected: true, status: 400, error: "Falha ao criptografar arquivo" };
         return;
       }
       if (!revalidateEncryptedUploadAuthorization(req, res, folderId)) return;
@@ -10753,7 +10798,7 @@ const finalizeSimpleUpload = async (req, res) => {
   } catch (error) {
     fs.rmSync(incomingPath, { force: true });
     if (finalTempPath) fs.rmSync(finalTempPath, { force: true });
-    return res.status(500).json({ error: error.message || "Nao foi possivel finalizar o upload" });
+    return respondWithSafeError(res, error, { status: 500, message: "Nao foi possivel finalizar o upload", operation: "upload" });
   }
 
   if (res.headersSent) {
@@ -12981,7 +13026,7 @@ const createPublicShare = async (req, res) => {
   auditLog(isCapability ? "share.capability_created" : "share.created", getAuditActor(req),
     isCapability ? { type: "public_link", id: crypto.createHash("sha256").update(shareToken).digest("hex") }
       : { type: "file", id: name }, "created", "success", {
-    ...(!isCapability ? { folderId: currentFolder.id, token: shareToken } : {}),
+    ...(!isCapability ? { folderId: currentFolder.id } : {}),
     expiresAt,
     maxViews,
     maxDownloads,
@@ -13062,7 +13107,7 @@ app.post("/share/c/exchange", shareRateLimit, requireSameOriginPublicShareMutati
     let links = databaseBacked ? null : loadPublicLinks();
     let link = databaseBacked
       ? loadPublicLinkByToken(token)
-      : (Object.hasOwn(links, token) ? links[token] : null);
+      : (Object.hasOwn(links, publicLinkEntryStorageKey(token)) ? links[publicLinkEntryStorageKey(token)] : null);
     if (!link || link.shareKind !== "capability-v1"
       || new Date(link.expiresAt).getTime() <= Date.now()
       || !shareCapabilityPageAvailable(link, token)) {
@@ -13076,7 +13121,7 @@ app.post("/share/c/exchange", shareRateLimit, requireSameOriginPublicShareMutati
     links = databaseBacked ? null : loadPublicLinks();
     link = databaseBacked
       ? loadPublicLinkByToken(token)
-      : (Object.hasOwn(links, token) ? links[token] : null);
+      : (Object.hasOwn(links, publicLinkEntryStorageKey(token)) ? links[publicLinkEntryStorageKey(token)] : null);
     const linkExpiry = new Date(link?.expiresAt).getTime();
     if (!link || link.shareKind !== "capability-v1"
       || !Number.isFinite(linkExpiry) || linkExpiry <= Date.now()
@@ -13182,7 +13227,8 @@ app.delete("/share/capabilities/revoke", shareRateLimit, authenticate, requirePe
     return res.status(204).end();
   }
   const links = loadPublicLinks();
-  const link = links[token];
+  const entryKey = publicLinkEntryStorageKey(token);
+  const link = entryKey ? links[entryKey] : null;
   if (!link || link.shareKind !== "capability-v1") {
     return res.status(404).json({ error: "Capacidade indisponivel" });
   }
@@ -13191,7 +13237,7 @@ app.delete("/share/capabilities/revoke", shareRateLimit, authenticate, requirePe
   if (link.createdBy !== req.user.username) {
     return res.status(403).json({ error: "Acesso negado" });
   }
-  delete links[token];
+  delete links[entryKey];
   savePublicLinks(links);
   auditLog("share.capability_revoked", getAuditActor(req),
     { type: "public_link", id: crypto.createHash("sha256").update(token).digest("hex") },
@@ -14106,6 +14152,9 @@ setInterval(() => {
   });
 }, CHUNK_UPLOAD_SESSION_SWEEP_INTERVAL_MS);
 setInterval(() => { void restoreRequestGate.run(() => cleanupIncomingUploads()); }, 60 * 1000);
+app.use(createHttpNotFoundHandler());
+app.use(createHttpErrorHandler());
+
 const listenForRequests = () => {
   const onListening = () => {
     void (async () => {

@@ -1,7 +1,12 @@
 const fs = require("fs");
 const { getDatabasePath, getDb, nowIso } = require("./index");
 const { backupDatabase } = require("./backup");
-const { CAPABILITY_TOKEN_PATTERN, capabilityStorageKey } = require("./capabilityTokenStorage");
+const {
+  CAPABILITY_TOKEN_PATTERN,
+  LEGACY_TOKEN_PATTERN,
+  capabilityStorageKey,
+  legacyPublicLinkStorageKey,
+} = require("./capabilityTokenStorage");
 
 const MIGRATIONS = [
   {
@@ -308,6 +313,29 @@ const MIGRATIONS = [
       const update = db.prepare("UPDATE public_links SET token = ? WHERE token = ?");
       for (const [rawToken, storageKey] of capabilities) {
         if (storageKey !== rawToken) update.run(storageKey, rawToken);
+      }
+    },
+  },
+  {
+    version: 11,
+    name: "public_link_legacy_token_verifiers",
+    up(db) {
+      const rows = db.prepare("SELECT token FROM public_links ORDER BY token").all();
+      const existingTokens = new Set(rows.map((row) => row.token));
+      const legacyTokens = rows
+        .map((row) => row.token)
+        .filter((token) => LEGACY_TOKEN_PATTERN.test(token || "") && !CAPABILITY_TOKEN_PATTERN.test(token || ""))
+        .map((token) => [token, legacyPublicLinkStorageKey(token)]);
+
+      for (const [rawToken, storageKey] of legacyTokens) {
+        if (existingTokens.has(storageKey) && storageKey !== rawToken) {
+          throw new Error("Legacy public link token storage migration conflict");
+        }
+      }
+
+      const update = db.prepare("UPDATE public_links SET token = ? WHERE token = ?");
+      for (const [rawToken, storageKey] of legacyTokens) {
+        if (storageKey && storageKey !== rawToken) update.run(storageKey, rawToken);
       }
     },
   },

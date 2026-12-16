@@ -10,6 +10,7 @@ const { spawn } = require("node:child_process");
 const vm = require("node:vm");
 const test = require("node:test");
 const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
+const { publicLinkStorageKey } = require("../db/capabilityTokenStorage");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -42,6 +43,12 @@ function request(port, requestPath, method = "GET", headers = {}, body = "", opt
     req.once("error", reject);
     req.end(body);
   });
+}
+
+function readStoredPublicLink(filePath, token) {
+  const entries = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  const storageKey = publicLinkStorageKey(token);
+  return storageKey && Object.hasOwn(entries, storageKey) ? entries[storageKey] : null;
 }
 
 function runSharePageScript(page, fetchImpl, setTimeoutImpl = setTimeout) {
@@ -268,10 +275,12 @@ test("SQLite mode preserves counted access for a JSON-fallback public link", { t
   const Database = require("better-sqlite3");
   const database = new Database(databasePath);
   try {
-    const previewMetadata = JSON.parse(database.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(previewToken).metadata_json);
+    const previewMetadata = JSON.parse(database.prepare("SELECT metadata_json FROM public_links WHERE token = ?")
+      .get(publicLinkStorageKey(previewToken)).metadata_json);
     assert.equal(previewMetadata.downloads, 1);
     assert.equal(previewMetadata.activeViewers[previewCookie.split("=", 2)[1]].downloadCounted, true);
-    database.prepare("UPDATE public_links SET revoked_at = ? WHERE token = ?").run(new Date().toISOString(), token);
+    database.prepare("UPDATE public_links SET revoked_at = ? WHERE token = ?")
+      .run(new Date().toISOString(), publicLinkStorageKey(token));
   } finally {
     database.close();
   }
@@ -476,7 +485,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   const rangedDownloadToken = crypto.randomBytes(24).toString("hex");
   const publicLinksPath = path.join(dataDir, "public-links.json");
   fs.writeFileSync(publicLinksPath, JSON.stringify({
-    [token]: JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[token],
+    [token]: readStoredPublicLink(publicLinksPath, token),
     [expiredPageToken]: { folderId: "root", fileName, expiresAt: new Date(Date.now() - 60_000).toISOString(), views: 0, downloads: 0, activeViewers: {} },
     [expiredFileToken]: { folderId: "root", fileName, expiresAt: new Date(Date.now() - 60_000).toISOString(), views: 0, downloads: 0, activeViewers: {} },
     [countedFileToken]: { folderId: "root", fileName: previewFileName, expiresAt: new Date(Date.now() + 60_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, viewers: {} },
@@ -601,26 +610,26 @@ test("public-share audit logs correlate by token digest without storing the bear
     range: "bytes=999-1000",
   });
   assert.equal(invalidFileRange.status, 416);
-  assert.equal(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[rangedFileToken].downloads, 0, "an unsatisfiable file Range must not consume quota");
+  assert.equal(readStoredPublicLink(publicLinksPath, rangedFileToken).downloads, 0, "an unsatisfiable file Range must not consume quota");
   const validFileRange = await request(port, `/share/${rangedFileToken}/file`, "POST", {
     origin: `http://127.0.0.1:${port}`,
     range: "bytes=0-3",
   });
   assert.equal(validFileRange.status, 206);
-  assert.equal(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[rangedFileToken].downloads, 1);
+  assert.equal(readStoredPublicLink(publicLinksPath, rangedFileToken).downloads, 1);
 
   const invalidDownloadRange = await request(port, `/share/${rangedDownloadToken}/download`, "POST", {
     origin: `http://127.0.0.1:${port}`,
     range: "bytes=999-1000",
   });
   assert.equal(invalidDownloadRange.status, 416);
-  assert.equal(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[rangedDownloadToken].downloads, 0, "an unsatisfiable attachment Range must not consume quota");
+  assert.equal(readStoredPublicLink(publicLinksPath, rangedDownloadToken).downloads, 0, "an unsatisfiable attachment Range must not consume quota");
   const validDownloadRange = await request(port, `/share/${rangedDownloadToken}/download`, "POST", {
     origin: `http://127.0.0.1:${port}`,
     range: "bytes=0-3",
   });
   assert.equal(validDownloadRange.status, 206);
-  assert.equal(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[rangedDownloadToken].downloads, 1);
+  assert.equal(readStoredPublicLink(publicLinksPath, rangedDownloadToken).downloads, 1);
 
   const previewRefreshCalls = [];
   const previewRefreshResponses = [
@@ -996,7 +1005,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   const shareHeaders = { ...requestHeaders, origin: `http://127.0.0.1:${port}` };
   assert.equal((await request(port, `/share/${token}/view`, "POST", requestHeaders)).status, 403, "missing Origin cannot consume a share view");
   assert.equal((await request(port, `/share/${token}/password`, "POST", requestHeaders)).status, 403, "missing Origin cannot establish a password/view session");
-  const unchangedAfterMissingOrigin = JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[token];
+  const unchangedAfterMissingOrigin = readStoredPublicLink(publicLinksPath, token);
   assert.equal(unchangedAfterMissingOrigin.views, 0);
   assert.equal(unchangedAfterMissingOrigin.downloads, 0);
   const view = await request(port, `/share/${token}/view`, "POST", shareHeaders);
@@ -1007,7 +1016,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   const shareViewerCookie = shareViewCookies.map((cookie) => String(cookie).split(";", 1)[0])
     .find((cookie) => cookie.startsWith(`rootark_share_${token}=`));
   assert.ok(shareViewerCookie, "opening the share establishes the scoped viewer session used by status queries");
-  const viewsBeforeStatusQuery = JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[token].views;
+  const viewsBeforeStatusQuery = readStoredPublicLink(publicLinksPath, token).views;
   const missingOriginStatus = await request(port, `/share/${token}/status`, "POST", { cookie: shareViewerCookie, "content-type": "application/json" }, "{}");
   assert.equal(missingOriginStatus.status, 403, "public-share status POST requires a same-origin request");
   const crossOriginStatus = await request(port, `/share/${token}/status`, "POST", {
@@ -1030,12 +1039,12 @@ test("public-share audit logs correlate by token digest without storing the bear
   const statusBeforeDownloadPayload = JSON.parse(statusBeforeDownload.body);
   assert.deepEqual(Object.keys(statusBeforeDownloadPayload).sort(), ["remainingDownloads", "remainingViews"]);
   assert.equal(statusBeforeDownloadPayload.remainingDownloads, 1);
-  assert.equal(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[token].views, viewsBeforeStatusQuery, "reading share status does not consume another view");
-  assert.equal(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[token].downloads, 0);
+  assert.equal(readStoredPublicLink(publicLinksPath, token).views, viewsBeforeStatusQuery, "reading share status does not consume another view");
+  assert.equal(readStoredPublicLink(publicLinksPath, token).downloads, 0);
   const statusGet = await request(port, `/share/${token}/status`, "GET", { cookie: shareViewerCookie });
   assert.equal(statusGet.status, 405, "GET cannot access or mutate share status");
-  assert.equal(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[token].views, viewsBeforeStatusQuery);
-  assert.equal(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[token].downloads, 0);
+  assert.equal(readStoredPublicLink(publicLinksPath, token).views, viewsBeforeStatusQuery);
+  assert.equal(readStoredPublicLink(publicLinksPath, token).downloads, 0);
   assert.equal((await request(port, `/share/${token}/view`, "POST", shareHeaders)).status, 200);
   assert.equal((await request(port, `/share/${token}/view`, "POST", {
     ...shareHeaders,
@@ -1047,7 +1056,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   assert.equal(legacyFile.headers.allow, "POST");
   const missingOriginFile = await request(port, `/share/${countedFileToken}/file`, "POST");
   assert.equal(missingOriginFile.status, 403, "file delivery POST requires a same-origin request");
-  assert.equal(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[countedFileToken].downloads, 0);
+  assert.equal(readStoredPublicLink(publicLinksPath, countedFileToken).downloads, 0);
   const countedFile = await request(port, `/share/${countedFileToken}/file`, "POST", {
     origin: `http://127.0.0.1:${port}`,
   });
@@ -1069,7 +1078,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   });
   assert.equal(previewAfterFileQuota.status, 410, "preview cannot bypass an exhausted download quota");
   assert.equal(previewAfterFileQuota.body.includes("disposable preview fixture"), false);
-  assert.equal(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[countedFileToken].downloads, 1);
+  assert.equal(readStoredPublicLink(publicLinksPath, countedFileToken).downloads, 1);
 
   const legacyDownload = await request(port, `/share/${token}/download`, "GET", shareHeaders);
   assert.equal(legacyDownload.status, 405);
@@ -1080,7 +1089,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   });
   assert.equal(crossOriginDownload.status, 403);
   assert.equal((await request(port, `/share/${token}/download`, "POST", requestHeaders)).status, 403, "missing Origin cannot consume a download");
-  assert.equal(JSON.parse(fs.readFileSync(publicLinksPath, "utf8"))[token].downloads, 0);
+  assert.equal(readStoredPublicLink(publicLinksPath, token).downloads, 0);
 
   const download = await request(port, `/share/${token}/download`, "POST", {
     ...shareHeaders,
@@ -1105,7 +1114,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   }, "{}");
   assert.equal(statusAfterDownload.status, 200, statusAfterDownload.body);
   assert.equal(JSON.parse(statusAfterDownload.body).remainingDownloads, 0, "the status query reports the consumed download allowance");
-  const publicLink = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"))[token];
+  const publicLink = readStoredPublicLink(path.join(dataDir, "public-links.json"), token);
   assert.equal(publicLink.downloads, 1);
 
   const { logs } = JSON.parse(fs.readFileSync(path.join(dataDir, "audit-logs.json"), "utf8"));

@@ -10,7 +10,7 @@ function logBackupFailure(operation, error) {
 
 function respondBackupFailure(res, error, operation, message, clientStatuses = {}, clientMessages = {}) {
   const clientStatus = Object.hasOwn(clientStatuses, error?.code) ? clientStatuses[error.code] : null;
-  if (clientStatus) return res.status(clientStatus).json({ error: clientMessages[error.code] || error.message });
+  if (clientStatus) return res.status(clientStatus).json({ error: clientMessages[error.code] || "Operacao de backup invalida." });
 
   logBackupFailure(operation, error);
   const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode <= 599
@@ -195,7 +195,7 @@ function registerBackupRoutes(app, context) {
       } else if (error.code === "RESTORE_AUTHORIZATION_REVOKED") {
         if (error.statusCode >= 500) logBackupFailure("restore-authorization", error);
         res.status(error.statusCode).json({
-          error: error.message,
+          error: "Autorizacao de restauracao revogada.",
           ...(error.authorizationCleanupPending ? { cleanupPending: true } : {}),
         });
       } else {

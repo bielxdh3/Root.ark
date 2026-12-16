@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const Database = require("better-sqlite3");
 const { ROOT_DIR, getDatabasePath } = require("./index");
 
 function getTimestamp() {
@@ -38,7 +39,13 @@ function backupDatabase(options = {}) {
 
   fs.mkdirSync(backupsDir, { recursive: true });
   const backupPath = path.join(backupsDir, `rootark-${getTimestamp()}.sqlite`);
-  fs.copyFileSync(databasePath, backupPath, fs.constants.COPYFILE_EXCL);
+  const source = new Database(databasePath, { readonly: true, fileMustExist: true });
+  try {
+    const quotedBackupPath = backupPath.replace(/'/g, "''");
+    source.exec(`VACUUM INTO '${quotedBackupPath}'`);
+  } finally {
+    source.close();
+  }
   cleanupOldBackups(backupsDir, options.retention || getRetention());
 
   return { skipped: false, backupPath };
