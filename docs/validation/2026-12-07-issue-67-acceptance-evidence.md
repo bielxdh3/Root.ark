@@ -1,6 +1,6 @@
 # Issue #67 protected-recovery acceptance evidence
 
-Implementation candidate: branch `bielxdh3/deb-root67`, code commit `9cc0241a4b212bfcfd7cea29b62aaefe16336aa6`, based on `Root/main` at `2676775af084f62aac2b3aa17774e2a3c92b289c`. Issue #67 remains open. The statuses below describe the source-level behavior and automated evidence in this candidate; they do not claim independent custody or production operation.
+Implementation candidate: branch `bielxdh3/deb-root67`, implementation commit `9cc0241a4b212bfcfd7cea29b62aaefe16336aa6` plus test-hygiene follow-up `7eb3407778dafc340f21b5de1ddd96fe70c7c12f`, based on `Root/main` at `2676775af084f62aac2b3aa17774e2a3c92b289c`. Issue #67 remains open. The statuses below describe the source-level behavior and automated evidence in this candidate; they do not claim independent custody or production operation.
 
 ## Acceptance criteria
 
@@ -19,14 +19,16 @@ The implementation preserves the repository's existing configurable defaults: a 
 
 The pause review summary is an aid, not a determination that activity is malicious or benign. Resume clears only the target device pause and counters; restore is a separate signed operation that preserves the displaced current state. Audit details omit file paths, names, plaintext, ciphertext, and keys.
 
-## Validation on the implementation commit
+## Validation on the implementation commits
 
-On Node `v22.24.0` / npm `9.2.0`, after a disposable lockfile install (`npm ci --ignore-scripts --no-audit --no-fund`), this command passed against the exact code tree in commit `9cc0241a4b212bfcfd7cea29b62aaefe16336aa6`:
+On Node `v22.24.0` / npm `9.2.0`, after a disposable lockfile install (`npm ci --ignore-scripts --no-audit --no-fund`), this TAP run passed against the exact implementation tree in commit `9cc0241a4b212bfcfd7cea29b62aaefe16336aa6`:
 
 ```text
 node --test test/issue-67-sync-burst-guard.test.js test/issue-67-resume-client.test.js test/issue-67-controlled-restore.test.js test/issue-67-historical-restore.test.js
 182 tests: 180 passed, 2 skipped (Windows-only cases), 0 failed
 ```
+
+After the test-only secret-literal assertion was tightened, the same four suites were rerun at exact tree `7eb3407778dafc340f21b5de1ddd96fe70c7c12f` using `node --test --test-reporter=dot`; the command exited 0. The changed client test also passed independently, 4/4.
 
 `node --check` passed for `src/routes/sync.js`, `public/client/rootark-sync-adapter.js`, and `sync-client/rootark-sync-v2.js`. `git diff --check` passed. No database-backed, Docker, service, deployment, or physical durability test was run. Hosted PR checks and `/orcauditor review` are recorded by the PR after they complete.
 
