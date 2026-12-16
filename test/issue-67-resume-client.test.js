@@ -139,7 +139,7 @@ test("#67: real burst pause can be reviewed and resumed by other device through 
     ], truncated: false,
   });
   assert.doesNotMatch(review.stdout + review.stderr,
-    /f1\.txt|f2\.txt|owner data|secret-resume-password|test-resume-token/);
+    /f1\.txt|f2\.txt|owner data|password|token|authorization/i);
   assert.deepEqual(routes.store.list("alice", "object-2")[0], objectBeforeReview,
     "review is read-only and leaves the current encrypted object unchanged");
   assert.deepEqual(routes.store.history("alice", "object-2"), historyBeforeReview,
