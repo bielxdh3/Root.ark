@@ -1880,6 +1880,18 @@ function getShareMaxDownloads(rawValue) {
   return rounded;
 }
 
+// New capabilities default to one use per counter. Unlimited access requires
+// an explicit integer zero; malformed values must never become unlimited.
+function getCapabilityShareLimit(body, key, maximum) {
+  if (!Object.hasOwn(body, key)) return 1;
+  const rawValue = body[key];
+  if ((typeof rawValue !== "number" && typeof rawValue !== "string")
+    || (typeof rawValue === "string" && rawValue.trim() === "")) return null;
+  const value = Number(rawValue);
+  if (!Number.isSafeInteger(value) || value < 0 || value > maximum) return null;
+  return value;
+}
+
 function getSharePassword(password) {
   const value = typeof password === "string" ? password.trim() : "";
   if (!value) return null;
@@ -12830,8 +12842,12 @@ const createPublicShare = async (req, res) => {
   const rawName = typeof req.body.name === "string" ? req.body.name.trim() : "";
   const name = path.basename(rawName);
   const expiresInMinutes = getShareExpirationMinutes(req.body.expiresInMinutes);
-  const maxViews = getShareMaxViews(req.body.maxViews);
-  const maxDownloads = getShareMaxDownloads(req.body.maxDownloads);
+  const maxViews = isCapability
+    ? getCapabilityShareLimit(req.body, "maxViews", MAX_SHARE_VIEWS)
+    : getShareMaxViews(req.body.maxViews);
+  const maxDownloads = isCapability
+    ? getCapabilityShareLimit(req.body, "maxDownloads", MAX_SHARE_DOWNLOADS)
+    : getShareMaxDownloads(req.body.maxDownloads);
   const sharePassword = getSharePassword(req.body.password);
   const sharePermissions = normalizeSharePermissionsInput(req.body.permissions);
   const folder = getReadableFolderOrRespond(req, res, req.body.folderId);
