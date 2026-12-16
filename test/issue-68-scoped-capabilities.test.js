@@ -1588,7 +1588,7 @@ test("issue 68 P2: invalid Range is rejected before creating a private capabilit
   assert.equal(viewer.status, 200, viewer.body);
   const response = await request(port, `/share/${capability.handle}/download`, {
     method: "POST",
-    headers: { origin, cookie: capability.cookie, range: "bytes=999999-" },
+    headers: { origin, cookie: [capability.cookie, viewerCookieFrom(viewer)].join("; "), range: "bytes=999999-" },
   });
   assert.equal(response.status, 416);
   assert.equal(fs.existsSync(path.join(path.dirname(dataDir), "mutated-after-before-send.marker")), false,
@@ -1616,9 +1616,11 @@ test("issue 68 P2: aborted capability egress destroys its stream and removes the
   const prefix = "rootark-share-egress-";
   const before = fs.existsSync(snapshotDirectory)
     ? fs.readdirSync(snapshotDirectory).filter((name) => name.startsWith(prefix)).length : 0;
+  let responseStatus;
   await new Promise((resolve, reject) => {
     const req = http.request({ host: "127.0.0.1", port, path: `/share/${capability.handle}/download`,
-      method: "POST", headers: { origin, cookie: capability.cookie } }, (res) => {
+      method: "POST", headers: { origin, cookie: [capability.cookie, viewerCookieFrom(viewer)].join("; ") } }, (res) => {
+      responseStatus = res.statusCode;
       res.once("data", () => {
         req.destroy();
         resolve();
@@ -1628,6 +1630,7 @@ test("issue 68 P2: aborted capability egress destroys its stream and removes the
     req.once("error", (error) => error.code === "ECONNRESET" ? resolve() : reject(error));
     req.end();
   });
+  assert.equal(responseStatus, 200, "the abort path must start the authorized capability stream");
   const deadline = Date.now() + 5_000;
   let remaining = before + 1;
   while (Date.now() < deadline && remaining > before) {
@@ -1678,7 +1681,7 @@ test("issue 68 P1: snapshot preparation errors never log absolute private snapsh
   fs.rmSync(snapshotDirectory, { recursive: true, force: true });
   fs.writeFileSync(snapshotDirectory, "not-a-directory");
   const download = await request(port, `/share/${capability.handle}/download`, {
-    method: "POST", headers: { origin, cookie: capability.cookie },
+    method: "POST", headers: { origin, cookie: [capability.cookie, viewerCookieFrom(viewer)].join("; ") },
   });
   assert.equal(download.status, 500);
   await new Promise((resolve) => setTimeout(resolve, 100));
