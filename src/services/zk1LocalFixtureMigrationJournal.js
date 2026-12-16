@@ -236,17 +236,19 @@ function journalData(plan, phase) {
   const body = { schema: SCHEMA, phase, plan, planDigest: sha(Buffer.from(JSON.stringify(plan))) };
   return { ...body, recordDigest: sha(Buffer.from(JSON.stringify(body))) };
 }
-function storeJournal(file, record, initial, guard, expectedJournal) {
+function storeJournal(file, record, initial, guard, expectedJournal, expectedRecord) {
   // A fresh same-directory file is synced before atomic journal publication.
   // link() gives initial publication exclusive/no-clobber semantics; updates
   // rename over the old journal, which leaves either revision after a crash.
   function checkExpectedJournal() {
     if (initial) return;
-    if (!expectedJournal || !expectedJournal.isFile() || expectedJournal.nlink !== 1) refuse();
+    if (!expectedJournal || !expectedJournal.isFile() || expectedJournal.nlink !== 1 || !expectedRecord) refuse();
     let current;
     try { current = fs.lstatSync(file); } catch (_) { refuse(); }
     if (!current.isFile() || current.isSymbolicLink() || current.nlink !== 1
       || !sameFile(current, expectedJournal)) refuse();
+    // Bind replacement to the exact prior record as well as its stat identity.
+    if (!readRegular(file, 128 * 1024).equals(Buffer.from(JSON.stringify(expectedRecord)))) refuse();
   }
   guard();
   checkExpectedJournal();
@@ -484,7 +486,7 @@ function runLocalFixtureCiphertextMigration(input) {
   verifyInventory(root, plan, locations);
   if (!maybeRegular(locations.target, plan.sourceDigest)) refuse();
   checkpoint(input, "target-verified", guard);
-  storeJournal(locations.journal, journalData(plan, "committed"), false, guard, journalIdentity);
+  storeJournal(locations.journal, journalData(plan, "committed"), false, guard, journalIdentity, record);
   checkpoint(input, "commit-recorded", guard);
   return report("committed", true);
 }
@@ -500,6 +502,7 @@ function verifyLocalFixtureCiphertextMigration(input) {
 function rollbackLocalFixtureCiphertextMigration(input) {
   const { root, plan, locations, guard } = readOperation(input);
   const record = checkedJournal(locations.journal, plan, guard);
+  let expectedRecord = record;
   let journalIdentity = fs.lstatSync(locations.journal);
   verifyInventory(root, plan, locations);
   guard();
@@ -515,7 +518,8 @@ function rollbackLocalFixtureCiphertextMigration(input) {
       && !maybeRegular(locations.target, plan.sourceDigest, stagePresent ? 2 : 1)) refuse();
     if (stagePresent && !maybeRegular(locations.stage, plan.sourceDigest,
       pathPresent(locations.target) ? 2 : 1)) refuse();
-    storeJournal(locations.journal, journalData(plan, "rollback-pending"), false, guard, journalIdentity);
+    expectedRecord = journalData(plan, "rollback-pending");
+    storeJournal(locations.journal, expectedRecord, false, guard, journalIdentity, record);
     journalIdentity = fs.lstatSync(locations.journal);
     checkpoint(input, "rollback-intent-recorded", guard);
   }
@@ -544,7 +548,7 @@ function rollbackLocalFixtureCiphertextMigration(input) {
     flushDirectory(path.dirname(locations.stage));
     guard();
   }
-  storeJournal(locations.journal, journalData(plan, "rolled-back"), false, guard, journalIdentity);
+  storeJournal(locations.journal, journalData(plan, "rolled-back"), false, guard, journalIdentity, expectedRecord);
   return report("rolled-back", false);
 }
 
