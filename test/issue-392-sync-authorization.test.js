@@ -5,7 +5,7 @@ const crypto = require("node:crypto");
 const test = require("node:test");
 const protocol = require("../sync-client/rootark-sync-protocol");
 const zk = require("../src/crypto/rootark-zk-1");
-const { createAuthorizationProof, verifyAuthorizationProof } =
+const { createAuthorizationProof, verifyAuthorizationProof, verifyHistoricalAuthorizationProof } =
   require("../sync-client/rootark-sync-authorization");
 
 function authorizationFixture() {
@@ -52,4 +52,5 @@ test("issue 392 verifier rejects a valid signature with an overlong lifetime", a
 
   await assert.rejects(verifyAuthorizationProof(proof, operation, policy),
     (error) => error?.code === "authorization_expiry_too_long");
+  await assert.doesNotReject(verifyHistoricalAuthorizationProof(proof, operation, policy));
 });
