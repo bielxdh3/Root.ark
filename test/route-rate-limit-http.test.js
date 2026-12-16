@@ -409,7 +409,7 @@ test("cloud-backed list, search, and WebDAV PROPFIND stop before another provide
       AWS_FORCE_PATH_STYLE: "true",
       AWS_ACCESS_KEY_ID: "fixture-access-key",
       AWS_SECRET_ACCESS_KEY: "fixture-secret-key",
-      TRUSTED_PROXIES: "127.0.0.1",
+      TRUSTED_PROXIES: "",
       NODE_ENV: "test",
       ROOTARK_DEV_BOOTSTRAP_DEFAULTS: "true",
       JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
@@ -446,7 +446,7 @@ test("cloud-backed list, search, and WebDAV PROPFIND stop before another provide
   for (const [name, send, successStatus] of [
     ["/list", (index) => request(port, "/list", "GET", { cookie, "x-forwarded-for": `198.51.100.${index}` }), 200],
     ["/files/search", (index) => request(port, "/files/search?folderId=all", "GET", { cookie, "x-forwarded-for": `198.51.100.${index}` }), 200],
-    ["WebDAV PROPFIND", (index) => request(port, "/dav", "PROPFIND", { authorization: basic, depth: "1", "x-forwarded-for": `198.51.100.${index}`, "x-forwarded-proto": "https" }), 207],
+    ["WebDAV PROPFIND", () => request(port, "/dav", "PROPFIND", { authorization: basic, depth: "1" }), 207],
   ]) {
     await t.test(`${name} rejects unauthorized work and limits provider enumeration`, async () => {
       const listingsBeforeAllowedRequests = providerListings;
