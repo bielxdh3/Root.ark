@@ -6,6 +6,7 @@ const test = require("node:test");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 
 const ROOT = path.resolve(__dirname, "..");
+const MAX_TEST_MANIFEST_BYTES = 4 * 1024 * 1024;
 
 function runFixture(body, envOverrides = {}, timeoutMs = 30_000) {
   const runtime = createPrivateAuthorityFixture("rootark-restore-manifest-runtime-");
@@ -102,6 +103,20 @@ test("included_files rejects a ZIP payload member omitted from the manifest", ()
       /included_files/i,
     );
   `);
+});
+
+test("restore rejects a manifest above the bounded ZIP read size", () => {
+  runFixture(`
+    const archivePath = await makeArchive("oversized-manifest", {
+      persistence_mode: "json",
+      included_files: [],
+      padding: "x".repeat(${MAX_TEST_MANIFEST_BYTES + 1}),
+    }, []);
+    await assert.rejects(
+      restoreService.validateBackupArchive({ id: "oversized-manifest" }, archivePath),
+      (error) => error.code === "BACKUP_ARCHIVE_INVALID",
+    );
+  `, {}, 45_000);
 });
 
 test("included_files rejects a manifest member omitted from the ZIP payload", () => {

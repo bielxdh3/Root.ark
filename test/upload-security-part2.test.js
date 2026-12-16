@@ -32,6 +32,13 @@ test("authorized harmless multipart upload enters the selected folder pending ar
   assert.deepEqual(fs.existsSync(harness.quarantineDir) ? fs.readdirSync(harness.quarantineDir) : [], []);
 });
 
+test("read-only folder members cannot stage simple uploads", { timeout: 30_000 }, async (t) => {
+  const harness = await createHarness(t, { secondUploaderHasFolderAccess: true });
+  const session = await login(harness.port, "other-uploader", harness.password);
+  const response = await upload(harness.port, session, "read-only-target.txt", Buffer.from("disposable read-only fixture"));
+  assertRejectedClean(harness, response, 403);
+});
+
 test("strict legacy sync rejects pending suffix aliases before remote overwrite while browser upload still renames", { timeout: 60_000 }, async (t) => {
   const harness = await createHarness(t, { uploaderPermissions: { approve: true } });
   const unauthenticated = await request(harness.port, "/legacy-sync/capabilities");
