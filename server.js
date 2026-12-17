@@ -2144,6 +2144,11 @@ function hasValidSharePasswordSession(req, token, link) {
   const expectedMac = getSharePasswordSessionMac(shareRouteId(req, token), passwordHash, expiresAtMs);
   if (crypto.timingSafeEqual(providedMac, expectedMac)) return true;
   if (!req?.capabilityAlias || link.shareKind !== "capability-v1") return false;
+  // SQLite sessions previously used the resolved, non-bearer storage key as their MAC input.
+  if (/^C[a-f0-9]{64}$/.test(token || "")) {
+    const storageKeyMac = getSharePasswordSessionMac(token, passwordHash, expiresAtMs);
+    if (crypto.timingSafeEqual(providedMac, storageKeyMac)) return true;
+  }
   const transition = decryptSharePasswordSessionToken(link.passwordSessionTokenTransition);
   if (!transition || expiresAtMs > transition.transitionUntil) return false;
   const legacyMac = getSharePasswordSessionMac(transition.token, passwordHash, expiresAtMs);
@@ -13586,7 +13591,9 @@ app.post("/share/:token/status", shareRateLimit, requireSameOriginPublicShareMut
   const shareToken = validateShareToken(req.params.token, req);
   if (!shareToken) return res.status(404).json({ error: "Link indisponivel." });
 
-  const link = loadPublicLinkByToken(shareToken);
+  const link = !shouldUseDatabase() && req.capabilityAlias && /^C[a-f0-9]{64}$/.test(shareToken)
+    ? publicLinkEntry(loadPublicLinks(), shareToken)
+    : loadPublicLinkByToken(shareToken);
   if (!link || !shareCapabilityPageAvailable(link, shareToken) || !hasCurrentShareCreatorAccess(link)) {
     return res.status(404).json({ error: "Link indisponivel." });
   }

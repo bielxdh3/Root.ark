@@ -91,6 +91,43 @@ function currentSharePasswordSessionIssuer(secret) {
   });
 }
 
+function currentPublicShareStatusHandler({ token, link, alias }) {
+  const routeStart = serverSource.indexOf('app.post("/share/:token/status", shareRateLimit, requireSameOriginPublicShareMutation, (req, res) => {');
+  assert.notEqual(routeStart, -1, "missing public-share status route");
+  const routeEnd = serverSource.indexOf('\n\napp.post("/share/:token/view"', routeStart);
+  assert.notEqual(routeEnd, -1, "missing public-share status route boundary");
+  const loaderStart = serverSource.indexOf("function loadPublicLinkByToken(token) {");
+  assert.notEqual(loaderStart, -1, "missing public-link token loader");
+  const loaderEnd = serverSource.indexOf("\nfunction ", loaderStart + 1);
+  assert.notEqual(loaderEnd, -1, "missing public-link token loader boundary");
+  const functions = [
+    serverSource.slice(loaderStart, loaderEnd).trim(),
+    extractFunction(serverSource, "function validateShareToken(rawToken, req = null) {", "\nfunction requireSameOriginPublicShareMutation"),
+    serverSource.slice(routeStart, routeEnd).trim(),
+  ];
+  let handler = null;
+  vm.runInNewContext(functions.join("\n"), {
+    app: { post: (...args) => { handler = args[args.length - 1]; } },
+    activeCapabilitySession: (_req, requestedAlias) => requestedAlias === alias ? { token, alias } : null,
+    shouldUseDatabase: () => false,
+    publicLinkEntry: (entries, key) => Object.hasOwn(entries, key) ? entries[key] : null,
+    loadPublicLinks: () => ({ [token]: link }),
+    fs,
+    publicLinksRepository: {},
+    shouldReadJsonFallback: () => false,
+    PUBLIC_LINKS_FILE: "unused-public-links.json",
+    shareRateLimit: () => {},
+    requireSameOriginPublicShareMutation: () => {},
+    shareCapabilityPageAvailable: () => true,
+    hasCurrentShareCreatorAccess: () => true,
+    getShareAccessCookieRequired: () => false,
+    getShareLimitState: () => ({ remainingViews: 2, remainingDownloads: 3 }),
+    logShareAudit: () => {},
+  });
+  assert.equal(typeof handler, "function", "status route should register a handler");
+  return handler;
+}
+
 function currentPublicLinkSerializer(secret) {
   const functions = [
     extractFunction(serverSource, "function serializePublicLinks(entries) {", "\nfunction loadPublicLinks"),
@@ -243,6 +280,60 @@ test("capability password session survives the JSON storage-key migration", () =
   assert.equal(tamperedWindowValid, false, "the legacy session window is authenticated with the encrypted token");
   assert.equal(JSON.stringify(migrated[storedToken]).includes(token), false,
     "the migration preserves legacy verification without persisting the bearer in plaintext");
+});
+
+test("capability status refresh reads a JSON storage key only through a validated alias", () => {
+  const token = publicLinkStorageKey(`C${"a".repeat(47)}`);
+  const alias = "b".repeat(32);
+  const link = {
+    shareKind: "capability-v1",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const handler = currentPublicShareStatusHandler({ token, link, alias });
+  const response = () => ({
+    statusCode: 200,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  });
+
+  const aliasResponse = response();
+  handler({ params: { token: alias }, headers: {} }, aliasResponse);
+  assert.equal(aliasResponse.statusCode, 200,
+    "a validated capability alias should refresh its limits from the JSON storage key");
+  assert.deepEqual(JSON.parse(JSON.stringify(aliasResponse.body)), { remainingViews: 2, remainingDownloads: 3 });
+
+  const rawKeyResponse = response();
+  handler({ params: { token }, headers: {} }, rawKeyResponse);
+  assert.equal(rawKeyResponse.statusCode, 404,
+    "the internal storage key must remain unavailable as a public share token");
+});
+
+test("capability password session accepts an unexpired SQLite storage-key MAC", () => {
+  const secret = "disposable-sqlite-password-session-test-secret";
+  const token = publicLinkStorageKey(`C${"c".repeat(47)}`);
+  const alias = "d".repeat(32);
+  const passwordHash = "disposable-sqlite-password-hash";
+  const expiresAtMs = Date.now() + 30_000;
+  const linkExpiresAt = new Date(expiresAtMs + 30_000).toISOString();
+  const macFor = (expiry) => crypto.createHmac("sha256", secret)
+    .update("rootark:share-password-session:v1\0", "utf8")
+    .update(token, "utf8")
+    .update("\0", "utf8")
+    .update(passwordHash, "utf8")
+    .update("\0", "utf8")
+    .update(String(expiry), "utf8")
+    .digest("base64url");
+  const validate = currentSharePasswordSessionReader(secret);
+  const link = { shareKind: "capability-v1", passwordHash, expiresAt: linkExpiresAt };
+  const request = (expires) => ({
+    capabilityAlias: alias,
+    headers: { cookie: `rootark_share_pwd_${alias}=v1.${expires}.${macFor(expires)}` },
+  });
+
+  assert.equal(validate(request(expiresAtMs), token, link), true,
+    "an unexpired SQLite password session issued before alias-based MACs must remain valid");
+  assert.equal(validate(request(Date.now() - 1_000), token, link), false,
+    "legacy SQLite password sessions must still expire at their cookie deadline");
 });
 
 test("capability share audit identity is stable across storage-key migration", () => {
