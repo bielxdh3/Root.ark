@@ -1,7 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("node:crypto");
-const { ROOT_DIR, getDb, getDatabasePath, isStrictSyncModeObserved } = require("./index");
+const { ROOT_DIR, getDb, getDatabasePath, isStrictSyncModeObserved, withDatabaseMigrationAccess } = require("./index");
 const Database = require("better-sqlite3");
 const { runMigrations } = require("./migrations");
 const usersRepository = require("../repositories/usersRepository");
@@ -19,6 +19,7 @@ const { withJsonAuditLock } = require("../repositories/jsonAuditLock");
 const actionHistoryRepository = require("../repositories/actionHistoryRepository");
 const trashRepository = require("../repositories/trashRepository");
 const backupRepository = require("../repositories/backupRepository");
+const { selectUsersForMigration } = require("./jsonMigrationUsers");
 
 const DATA_DIR = path.join(ROOT_DIR, "data");
 const IMPORT_MARKER = "legacy_json_sqlite_import";
@@ -219,14 +220,14 @@ function ensureObject(value, name) {
 
 function getUsersJson() {
   const localUsers = readJson("users.local.json", null);
-  if (Array.isArray(localUsers) && localUsers.length) return localUsers;
-  return ensureArray(readJson("users.json", []), "users.json");
+  const users = ensureArray(readJson("users.json", []), "users.json");
+  return selectUsersForMigration(localUsers, users);
 }
 
 function migrateLocked() {
   const sourceHash = sourceFingerprint();
   const archiveHash = archivedAuditFingerprint();
-  const db = getDb();
+  const db = getDb({ allowWhenDisabled: true });
   const previousImport = readImportMarker(db);
   const previousArchive = readImportMarker(db, AUDIT_IMPORT_MARKER);
   if (previousImport !== null) {
@@ -258,13 +259,14 @@ function migrateLocked() {
   // Check before backups or schema changes as well as inside the write lock.
   assertEmptyImportTables(db);
 
+  const users = getUsersJson();
   const backupPath = backupDataDirectory();
   console.log(`Backup da pasta data criado em: ${backupPath}`);
 
-  runMigrations();
+  runMigrations({ allowWhenDisabled: true });
 
   const payload = {
-    users: getUsersJson(),
+    users,
     folders: ensureArray(readJson("folders.json", []), "folders.json"),
     pendingUploads: ensureObject(readJson("pending-uploads.json", {}), "pending-uploads.json"),
     publicLinks: ensureObject(readJson("public-links.json", {}), "public-links.json"),
@@ -328,7 +330,7 @@ function migrateLocked() {
     return true;
   });
 
-  if (!writeAll.immediate()) {
+  if (!withDatabaseMigrationAccess(db, () => writeAll.immediate())) {
     console.log("Migracao JSON -> SQLite ja concluida em outra execucao.");
     return;
   }

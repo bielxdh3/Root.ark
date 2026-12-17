@@ -63,7 +63,7 @@ test("an existing malformed partial key fails closed", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-master-key-partial-"));
   const filePath = path.join(directory, "server-master.key");
   try {
-    fs.writeFileSync(filePath, "ab12");
+    fs.writeFileSync(filePath, "ab12", { mode: 0o600 });
     assert.throws(() => getServerMasterKey({ filePath, env: {} }), /invalida/);
     assert.equal(fs.readFileSync(filePath, "utf8"), "ab12");
   } finally {
@@ -140,6 +140,30 @@ test("env key and createIfMissing false retain their existing semantics", () => 
     assert.equal(fs.existsSync(filePath), false);
     assert.throws(() => getServerMasterKey({ filePath, env: {}, createIfMissing: false }), /ausente/);
     assert.equal(fs.existsSync(filePath), false);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("non-canonical base64 master keys are rejected instead of silently decoded", () => {
+  const canonical = "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=";
+  const nonCanonical = `${canonical.slice(0, 12)}!${canonical.slice(12)}`;
+  const expectedKey = Buffer.from(canonical, "base64");
+  assert.equal(expectedKey.length, 32);
+  assert.deepEqual(Buffer.from(nonCanonical, "base64"), expectedKey,
+    "Node silently ignores the invalid character in this 32-byte input");
+  assert.throws(() => getServerMasterKey({ env: { SERVER_MASTER_KEY: nonCanonical } }), /base64/);
+});
+
+test("persisted master keys with group or other access are rejected on POSIX", {
+  skip: process.platform === "win32",
+}, () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-master-key-mode-"));
+  const filePath = path.join(directory, "server-master.key");
+  try {
+    fs.writeFileSync(filePath, crypto.randomBytes(32).toString("hex"), { mode: 0o600 });
+    fs.chmodSync(filePath, 0o644);
+    assert.throws(() => getServerMasterKey({ filePath, env: {}, createIfMissing: false }), /permissions/);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

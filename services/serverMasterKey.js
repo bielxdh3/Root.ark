@@ -6,9 +6,17 @@ const path = require("node:path");
 const syncedDirectories = new Set();
 
 function readPersistedKey(filePath) {
-  const fileKey = fs.readFileSync(filePath, "utf8").trim();
-  if (!/^[a-f0-9]{64}$/i.test(fileKey)) throw new Error("SERVER_MASTER_KEY invalida");
-  return Buffer.from(fileKey, "hex");
+  const descriptor = fs.openSync(filePath, "r");
+  try {
+    if (process.platform !== "win32" && (fs.fstatSync(descriptor).mode & 0o777) !== 0o600) {
+      throw new Error("SERVER_MASTER_KEY permissions must be 0600");
+    }
+    const fileKey = fs.readFileSync(descriptor, "utf8").trim();
+    if (!/^[a-f0-9]{64}$/i.test(fileKey)) throw new Error("SERVER_MASTER_KEY invalida");
+    return Buffer.from(fileKey, "hex");
+  } finally {
+    fs.closeSync(descriptor);
+  }
 }
 
 function syncParentDirectory(filePath) {
@@ -32,7 +40,7 @@ function getServerMasterKey(options = {}) {
     const cleanKey = envKey.trim();
     if (/^[a-f0-9]{64}$/i.test(cleanKey)) return Buffer.from(cleanKey, "hex");
     const decoded = Buffer.from(cleanKey, "base64");
-    if (decoded.length === 32) return decoded;
+    if (decoded.length === 32 && decoded.toString("base64") === cleanKey) return decoded;
     throw new Error("SERVER_MASTER_KEY precisa ter 32 bytes em hex ou base64");
   }
 

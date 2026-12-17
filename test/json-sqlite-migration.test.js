@@ -8,6 +8,23 @@ const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindows
 
 const ROOT = path.join(__dirname, "..");
 
+function copyMigrationRuntime(fixtureRoot) {
+  for (const directory of ["db", "repositories"]) {
+    fs.cpSync(path.join(ROOT, directory), path.join(fixtureRoot, directory), { recursive: true });
+  }
+  fs.mkdirSync(path.join(fixtureRoot, "services"), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, "services", "chunkUploadWindowsAcl.js"),
+    path.join(fixtureRoot, "services", "chunkUploadWindowsAcl.js"));
+  fs.mkdirSync(path.join(fixtureRoot, "src"), { recursive: true });
+  for (const file of ["runtime-paths.js", "fs-atomic-rename.js"]) {
+    fs.copyFileSync(path.join(ROOT, "src", file), path.join(fixtureRoot, "src", file));
+  }
+  fs.mkdirSync(path.join(fixtureRoot, "src", "services"), { recursive: true });
+  for (const file of ["syncResumeAccountProof.js", "syncSqliteAccountWriteFence.js", "zk1PrivateSqlitePath.js"]) {
+    fs.copyFileSync(path.join(ROOT, "src", "services", file), path.join(fixtureRoot, "src", "services", file));
+  }
+}
+
 test("SQLite JSON read fallback is disabled unless explicitly enabled", () => {
   const env = { ...process.env };
   delete env.DB_READ_FALLBACK_JSON;
@@ -34,24 +51,7 @@ test("JSON migration preserves trash and backup history in SQLite across restart
     : fs.mkdtempSync(path.join(os.tmpdir(), "rootark-json-sqlite-migration-"));
   if (process.platform === "win32") ensureWindowsChunkUploadRoot(fixtureRoot);
   try {
-    for (const directory of ["db", "repositories"]) {
-      fs.cpSync(path.join(ROOT, directory), path.join(fixtureRoot, directory), { recursive: true });
-    }
-    fs.mkdirSync(path.join(fixtureRoot, "services"), { recursive: true });
-    fs.copyFileSync(path.join(ROOT, "services", "chunkUploadWindowsAcl.js"),
-      path.join(fixtureRoot, "services", "chunkUploadWindowsAcl.js"));
-    fs.mkdirSync(path.join(fixtureRoot, "src"), { recursive: true });
-    fs.copyFileSync(path.join(ROOT, "src", "runtime-paths.js"), path.join(fixtureRoot, "src", "runtime-paths.js"));
-    fs.copyFileSync(path.join(ROOT, "src", "fs-atomic-rename.js"), path.join(fixtureRoot, "src", "fs-atomic-rename.js"));
-    fs.mkdirSync(path.join(fixtureRoot, "src", "services"), { recursive: true });
-    fs.copyFileSync(path.join(ROOT, "src", "services", "syncResumeAccountProof.js"),
-      path.join(fixtureRoot, "src", "services", "syncResumeAccountProof.js"));
-    // The cloned trash repository now imports the strict SQLite account
-    // writer fence. Use its real implementation; a stub would hide failures.
-    fs.copyFileSync(path.join(ROOT, "src", "services", "syncSqliteAccountWriteFence.js"),
-      path.join(fixtureRoot, "src", "services", "syncSqliteAccountWriteFence.js"));
-    fs.copyFileSync(path.join(ROOT, "src", "services", "zk1PrivateSqlitePath.js"),
-      path.join(fixtureRoot, "src", "services", "zk1PrivateSqlitePath.js"));
+    copyMigrationRuntime(fixtureRoot);
     fs.mkdirSync(path.join(fixtureRoot, "data"), { recursive: true });
 
     const trashItem = {
@@ -120,5 +120,48 @@ test("JSON migration preserves trash and backup history in SQLite across restart
     assert.equal(records.backup.status, "failed");
   } finally {
     fs.rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test("issue 392 explicit JSON import commits repository writes while SQLite is disabled", { timeout: 20_000 }, () => {
+  const fixtureRoot = process.platform === "win32"
+    ? path.join(process.env.LOCALAPPDATA || os.homedir(), `rootark-json-migration-disabled-${require("node:crypto").randomUUID()}`)
+    : fs.mkdtempSync(path.join(os.tmpdir(), "rootark-json-migration-disabled-"));
+  if (process.platform === "win32") ensureWindowsChunkUploadRoot(fixtureRoot);
+  try {
+    copyMigrationRuntime(fixtureRoot);
+    fs.mkdirSync(path.join(fixtureRoot, "data"), { recursive: true });
+    const env = {
+      ...process.env,
+      DB_ENABLED: "false",
+      DB_WRITE_LEGACY_JSON: "false",
+      DATABASE_URL: path.join(fixtureRoot, "data", "rootark.sqlite"),
+      NODE_PATH: [path.join(ROOT, "node_modules"), process.env.NODE_PATH].filter(Boolean).join(path.delimiter),
+    };
+    const script = [
+      'const database = require("./db");',
+      'const migrate = require("./db/migrate-json-to-sqlite").migrate;',
+      'try {',
+      '  migrate();',
+      '  const db = database.getDb({ allowWhenDisabled: true });',
+      '  if (!db.prepare("SELECT id FROM folders WHERE id=?").get("root")) throw new Error("Imported root folder missing");',
+      '  migrate();',
+      '  try { database.getDb(); throw new Error("ordinary SQLite access bypassed DB_ENABLED=false"); }',
+      '  catch (error) { if (error.code !== "DATABASE_DISABLED") throw error; }',
+      '} finally { database.closeDb(); }',
+    ].join(" ");
+    const result = spawnSync(process.execPath, ["-e", script], {
+      cwd: fixtureRoot,
+      env,
+      encoding: "utf8",
+      timeout: 15_000,
+      windowsHide: true,
+    });
+    const output = `${result.stderr || ""}\n${result.stdout || ""}`
+      .split(fixtureRoot).join("<fixture>")
+      .split(fixtureRoot.replaceAll("\\", "/")).join("<fixture>");
+    assert.equal(result.status, 0, result.error?.message || output);
+  } finally {
+    fs.rmSync(fixtureRoot, { recursive: true, force: true, maxRetries: 4 });
   }
 });

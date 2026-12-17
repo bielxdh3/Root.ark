@@ -27,12 +27,15 @@ function clearTransferredSecret(value) {
   }
 }
 
-function validateInput(input) {
+function validateInput(input, allowLegacyShortPassword) {
   if (!input || typeof input !== "object" || typeof input.password !== "string") {
     throw recoveryError("INVALID_RECOVERY_PACKAGE");
   }
   const passwordLength = Buffer.byteLength(input.password, "utf8");
-  if (passwordLength < 1 || passwordLength > 1024) throw recoveryError("INVALID_RECOVERY_PACKAGE");
+  const minimumCharacters = allowLegacyShortPassword ? 1 : 12;
+  if (Array.from(input.password).length < minimumCharacters || passwordLength > 1024) {
+    throw recoveryError("INVALID_RECOVERY_PACKAGE");
+  }
   const passwordBytes = new TextEncoder().encode(input.password);
   if (!Buffer.isBuffer(input.salt) && !(input.salt instanceof Uint8Array)) {
     clearSecret(passwordBytes);
@@ -45,8 +48,9 @@ function validateInput(input) {
   return { passwordBytes, saltBytes: Uint8Array.from(input.salt) };
 }
 
-async function deriveRecoveryKeyBounded(input) {
-  const { passwordBytes, saltBytes } = validateInput(input);
+async function deriveRecoveryKeyBounded(input, options = {}) {
+  const allowLegacyShortPassword = options?.allowLegacyShortPassword === true;
+  const { passwordBytes, saltBytes } = validateInput(input, allowLegacyShortPassword);
   if (active) {
     clearSecret(passwordBytes);
     clearSecret(saltBytes);
@@ -57,7 +61,12 @@ async function deriveRecoveryKeyBounded(input) {
   let worker;
   let timer;
   let settled = false;
-  const workerData = { password: passwordBytes, salt: saltBytes, profile: KDF_PROFILE };
+  const workerData = {
+    password: passwordBytes,
+    salt: saltBytes,
+    profile: KDF_PROFILE,
+    allowLegacyShortPassword,
+  };
 
   return new Promise((resolve, reject) => {
     const finish = async (error, key) => {
