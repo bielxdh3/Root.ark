@@ -30,7 +30,7 @@ const BACKUP_METADATA_COORDINATION_DB_PREFIX = path.basename(backupRepository.MU
 const JSON_AUDIT_COORDINATION_DB_PREFIX = path.basename(path.dirname(JSON_AUDIT_COORDINATION_FILE)).toLowerCase();
 const RESTORABLE_ROOTS = new Set(["data", "uploads"]);
 const MAX_BACKUP_MANIFEST_BYTES = backupService.MAX_BACKUP_MANIFEST_BYTES;
-const MAX_LEGACY_BACKUP_MANIFEST_BYTES = 16 * 1024 * 1024;
+const MAX_LEGACY_BACKUP_MANIFEST_BYTES = 64 * 1024 * 1024;
 const RESTORABLE_JSON_STATE_FILES = new Set([
   "users.json", "users.local.json", "user-generations.local.json", "pending-uploads.json",
   "public-links.json", "actions-history.json", "folders.json", "file-permissions.json",

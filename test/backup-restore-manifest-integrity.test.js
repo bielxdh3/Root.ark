@@ -8,7 +8,8 @@ const { createPrivateAuthorityFixture } = require("./support/issue-65-private-au
 
 const ROOT = path.resolve(__dirname, "..");
 const MAX_TEST_MANIFEST_BYTES = 4 * 1024 * 1024;
-const MAX_LEGACY_TEST_MANIFEST_BYTES = 16 * 1024 * 1024;
+const PREVIOUS_LEGACY_TEST_MANIFEST_BYTES = 16 * 1024 * 1024;
+const MAX_LEGACY_TEST_MANIFEST_BYTES = 64 * 1024 * 1024;
 
 function createManifestFixtureRuntime() {
   const base = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
@@ -136,6 +137,33 @@ test("restore rejects a manifest above the separate legacy ZIP read bound", () =
     await assert.rejects(
       restoreService.validateBackupArchive({ id: "oversized-manifest" }, archivePath),
       (error) => error.code === "BACKUP_ARCHIVE_INVALID",
+    );
+  `, {}, 45_000, createManifestFixtureRuntime);
+});
+
+test("legacy JSON restore accepts a valid manifest above the previous 16 MiB read bound", () => {
+  runFixture(`
+    const { ZipArchive } = require(${JSON.stringify(path.join(ROOT, "node_modules", "archiver"))});
+    const archivePath = path.join(backupService.BACKUPS_DIR, "legacy-over-16mib-manifest.zip");
+    fs.mkdirSync(backupService.BACKUPS_DIR, { recursive: true });
+    await new Promise((resolve, reject) => {
+      const output = fs.createWriteStream(archivePath);
+      const archive = new ZipArchive({ zlib: { level: 9 } });
+      output.once("close", resolve);
+      output.once("error", reject);
+      archive.once("error", reject);
+      archive.pipe(output);
+      archive.append(JSON.stringify({
+        backup_id: "legacy-over-16mib-manifest",
+        persistence_mode: "json",
+        included_files: [{ path: "data/settings.json", size: 2 }],
+        padding: "x".repeat(${PREVIOUS_LEGACY_TEST_MANIFEST_BYTES + 1}),
+      }, null, 2), { name: "backup-manifest.json" });
+      archive.append("{}", { name: "data/settings.json" });
+      Promise.resolve(archive.finalize()).catch(reject);
+    });
+    await assert.doesNotReject(
+      restoreService.validateBackupArchive({ id: "legacy-over-16mib-manifest" }, archivePath),
     );
   `, {}, 45_000, createManifestFixtureRuntime);
 });
