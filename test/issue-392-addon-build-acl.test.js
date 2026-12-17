@@ -32,6 +32,44 @@ function addEveryoneModify(directory, inheritOnly = false) {
   });
 }
 
+function addEveryoneDeleteChild(directory) {
+  const encodedPath = Buffer.from(path.resolve(directory), "utf16le").toString("base64");
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$target = [System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('" + encodedPath + "'))",
+    "$acl = [System.IO.Directory]::GetAccessControl($target)",
+    "$everyone = [System.Security.Principal.SecurityIdentifier]::new('S-1-1-0')",
+    "$rule = [System.Security.AccessControl.FileSystemAccessRule]::new($everyone, [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles, [System.Security.AccessControl.InheritanceFlags]::None, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)",
+    "$acl.AddAccessRule($rule)",
+    "[System.IO.Directory]::SetAccessControl($target, $acl)",
+  ].join("; ");
+  const encodedCommand = Buffer.from(script, "utf16le").toString("base64");
+  return spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodedCommand], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 20_000,
+  });
+}
+
+function protectDirectoryDacl(directory) {
+  const encodedPath = Buffer.from(path.resolve(directory), "utf16le").toString("base64");
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$target = [System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('" + encodedPath + "'))",
+    "$acl = [System.IO.Directory]::GetAccessControl($target)",
+    "$acl.SetAccessRuleProtection($true, $true)",
+    "[System.IO.Directory]::SetAccessControl($target, $acl)",
+    "$verified = [System.IO.Directory]::GetAccessControl($target)",
+    "if (-not $verified.AreAccessRulesProtected) { throw 'directory DACL protection was not applied' }",
+  ].join("; ");
+  const encodedCommand = Buffer.from(script, "utf16le").toString("base64");
+  return spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodedCommand], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 20_000,
+  });
+}
+
 function addTrustedInstallerModify(directory) {
   const encodedPath = Buffer.from(path.resolve(directory), "utf16le").toString("base64");
   const script = [
@@ -147,4 +185,27 @@ test("issue 392 F152: Windows addon build rejects unsafe ancestors with sanitize
   assert.match(failure.message, /reason=acl-writable-by-untrusted-principal/);
   assert.equal(failure.message.includes(path.resolve(directory)), false, "diagnostic must not include the absolute fixture path");
   assert.equal(/(?:[A-Za-z]:\\|\\\\)/.test(failure.stack), false, "guard stack must not expose absolute paths");
+});
+
+test("issue 392 F152: a protected leaf still rejects unsafe parent child-entry rights", {
+  skip: process.platform !== "win32",
+}, (t) => {
+  const root = createDisposableBuildAclDirectory(t, "rootark-protected-leaf-parent");
+  const parent = path.join(root, "parent");
+  const leaf = path.join(parent, "leaf");
+  fs.mkdirSync(leaf, { recursive: true });
+
+  assert.equal(addEveryoneDeleteChild(parent).status, 0, "disposable parent delete-child ACL must be created");
+  assert.equal(protectDirectoryDacl(leaf).status, 0, "disposable leaf DACL must be protected from inheritance");
+
+  let failure;
+  try { assertTrustedBuildDirectories([leaf], ["protected-leaf-parent"]); }
+  catch (error) { failure = error; }
+
+  assert.ok(failure, "a protected leaf must not hide unsafe rights on its parent entry");
+  assert.equal(failure.code, "addon_build_path_untrusted");
+  assert.match(failure.message, /path=protected-leaf-parent/);
+  assert.match(failure.message, /ancestorDepth=1/);
+  assert.match(failure.message, /reason=acl-writable-by-untrusted-principal/);
+  assert.match(failure.message, /rights=0x40\b/);
 });
