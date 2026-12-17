@@ -4180,7 +4180,7 @@ function revalidateEncryptedUploadAuthorization(req, res, folderId) {
     res.status(404).json({ error: "Pasta nao encontrada" });
     return false;
   }
-  if (!req.user?.permissions?.upload || !hasFolderAccess(req, currentFolder)) {
+  if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) {
     res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
     return false;
   }
@@ -10578,7 +10578,7 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
         if (!refreshAuthenticatedUser(req, res)) return;
         const currentFolder = getFolderById(folderId);
         if (!currentFolder || !isFolderAvailable(folderId)) return res.status(404).json({ error: "Pasta nao encontrada" });
-        if (!req.user?.permissions?.upload || !hasFolderAccess(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
+        if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
         req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(folderId) };
         finalFileName = getAvailableUploadFileName(metadata.fileName, folderId, true);
         chunkUploadQuota.transition({ operationId: req[CHUNK_UPLOAD_QUOTA_ASSEMBLY_ID], state: "encrypting", chargeBytes: assemblyChargeBytes });
@@ -10733,7 +10733,7 @@ const finalizeSimpleUpload = async (req, res) => {
       if (!refreshAuthenticatedUser(req, res)) return;
       let currentFolder = getFolderById(folderId);
       if (!currentFolder || !isFolderAvailable(folderId)) return res.status(404).json({ error: "Pasta nao encontrada" });
-      if (!req.user?.permissions?.upload || !hasFolderAccess(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
+      if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
       req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(folderId) };
       fileName = getAvailableUploadFileName(originalName, folderId, true);
       // This is the authoritative, serialized filename decision. A sync client
@@ -10765,7 +10765,7 @@ const finalizeSimpleUpload = async (req, res) => {
       if (!refreshAuthenticatedUser(req, res)) return;
       currentFolder = getFolderById(folderId);
       if (!currentFolder || !isFolderAvailable(folderId)) return res.status(404).json({ error: "Pasta nao encontrada" });
-      if (!req.user?.permissions?.upload || !hasFolderAccess(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
+      if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
       req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(folderId) };
 
       let encryptionMetadata;

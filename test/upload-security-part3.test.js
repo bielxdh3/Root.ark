@@ -194,6 +194,82 @@ test("simple and chunk uploads revalidate current upload permission after a long
   assert.equal(fs.existsSync(path.join(harness.dir, "temp", FOLDER_ID, "scan-revoked-chunk.txt")), false);
 });
 
+test("simple and chunk uploads revalidate folder edit access after async encryption", { timeout: 45_000 }, async (t) => {
+  let pbkdf2Gates;
+  const harness = await createHarness(t, {
+    secondUploaderHasFolderAccess: true,
+    secondUploaderCanEditFolder: true,
+    preloadSource: ({ dir }) => {
+      pbkdf2Gates = [0, 1].map((index) => ({
+        startedPath: path.join(dir, `pbkdf2-gate-${index}-started`),
+        releasePath: path.join(dir, `pbkdf2-gate-${index}-release`),
+      }));
+      return [
+        'const fs = require("node:fs");',
+        `const gates = ${JSON.stringify(pbkdf2Gates)};`,
+        `const pbkdf2 = require(${JSON.stringify(path.join(ROOT, "services", "pbkdf2Async"))});`,
+        'const originalPbkdf2Async = pbkdf2.pbkdf2Async;',
+        'let gateIndex = 0;',
+        'pbkdf2.pbkdf2Async = (...args) => {',
+        '  const gate = gates[gateIndex++];',
+        '  if (!gate) return originalPbkdf2Async(...args);',
+        '  fs.writeFileSync(gate.startedPath, "started");',
+        '  return new Promise((resolve, reject) => {',
+        '    const waitForRelease = () => {',
+        '      if (!fs.existsSync(gate.releasePath)) return setTimeout(waitForRelease, 5);',
+        '      originalPbkdf2Async(...args).then(resolve, reject);',
+        '    };',
+        '    waitForRelease();',
+        '  });',
+        '};',
+      ].join("\n");
+    },
+  });
+  const session = await login(harness.port, "other-uploader", harness.password);
+  const foldersPath = path.join(harness.dir, "data", "folders.json");
+  const setFolderEditAccess = (allowed) => {
+    const folders = JSON.parse(fs.readFileSync(foldersPath, "utf8"));
+    const folder = folders.find((item) => item.id === FOLDER_ID);
+    folder.users["other-uploader"] = { read: true, edit: allowed };
+    fs.writeFileSync(foldersPath, JSON.stringify(folders));
+  };
+  const password = "synthetic-upload-password";
+  const simplePromise = uploadPayload(harness.port, session, multipartParts([
+    { field: "encryptionLevel", bytes: "password" },
+    { field: "password", bytes: password },
+    { filename: "acl-simple-password.txt", bytes: Buffer.from("disposable encrypted bytes") },
+  ]));
+  assert.equal(await waitForFile(pbkdf2Gates[0].startedPath), true, "simple upload did not start async key derivation");
+  setFolderEditAccess(false);
+  fs.writeFileSync(pbkdf2Gates[0].releasePath, "continue");
+  const simple = await simplePromise;
+  assert.equal(simple.status, 403, simple.body);
+  assertSimpleUploadAbortClean(harness);
+
+  setFolderEditAccess(true);
+  const uploadId = "acl-revoked-during-chunk-encryption";
+  const chunkPromise = uploadChunk(harness.port, session, {
+    uploadId,
+    originalName: "acl-chunk-password.txt",
+    chunkIndex: 0,
+    totalChunks: 1,
+    bytes: Buffer.from("disposable encrypted chunk bytes"),
+    encryptionLevel: "password",
+    password,
+  });
+  assert.equal(await waitForFile(pbkdf2Gates[1].startedPath), true, "chunk upload did not start async key derivation");
+  setFolderEditAccess(false);
+  fs.writeFileSync(pbkdf2Gates[1].releasePath, "continue");
+  const chunk = await chunkPromise;
+  assert.equal(chunk.status, 403, chunk.body);
+  assert.deepEqual(pending(harness.dir), {});
+  const chunkDirectory = path.join(harness.chunkRoot, FOLDER_ID, uploadId);
+  const cleanupDeadline = Date.now() + TIMEOUT_MS;
+  while (filesUnder(chunkDirectory).length && Date.now() < cleanupDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(filesUnder(chunkDirectory), []);
+  assertSimpleUploadAbortClean(harness);
+});
+
 test("chunk uploads stay disabled without explicit quota limits while the server remains available", { timeout: 30_000 }, async (t) => {
   const harness = await createHarness(t, { envOverrides: {
     CHUNK_UPLOAD_QUOTA_PER_ACCOUNT_BYTES: "",

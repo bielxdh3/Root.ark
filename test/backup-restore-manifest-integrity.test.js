@@ -114,16 +114,45 @@ test("included_files rejects a ZIP payload member omitted from the manifest", ()
 
 test("restore rejects a manifest above the bounded ZIP read size", () => {
   runFixture(`
-    const archivePath = await makeArchive("oversized-manifest", {
-      persistence_mode: "json",
-      included_files: [],
-      padding: "x".repeat(${MAX_TEST_MANIFEST_BYTES + 1}),
-    }, []);
+    const { ZipArchive } = require(${JSON.stringify(path.join(ROOT, "node_modules", "archiver"))});
+    const archivePath = path.join(backupService.BACKUPS_DIR, "legacy-oversized-manifest.zip");
+    fs.mkdirSync(backupService.BACKUPS_DIR, { recursive: true });
+    await new Promise((resolve, reject) => {
+      const output = fs.createWriteStream(archivePath);
+      const archive = new ZipArchive({ zlib: { level: 9 } });
+      output.once("close", resolve);
+      output.once("error", reject);
+      archive.once("error", reject);
+      archive.pipe(output);
+      archive.append(JSON.stringify({
+        backup_id: "oversized-manifest",
+        persistence_mode: "json",
+        included_files: [],
+        padding: "x".repeat(${MAX_TEST_MANIFEST_BYTES + 1}),
+      }, null, 2), { name: "backup-manifest.json" });
+      Promise.resolve(archive.finalize()).catch(reject);
+    });
     await assert.rejects(
       restoreService.validateBackupArchive({ id: "oversized-manifest" }, archivePath),
       (error) => error.code === "BACKUP_ARCHIVE_INVALID",
     );
   `, {}, 45_000, createManifestFixtureRuntime);
+});
+
+test("backup writer rejects a manifest above the restore read limit before creating an archive", () => {
+  runFixture(`
+    const archivePath = path.join(backupService.BACKUPS_DIR, "oversized-writer.zip");
+    fs.mkdirSync(backupService.BACKUPS_DIR, { recursive: true });
+    await assert.rejects(
+      backupService.createZipArchive(archivePath, {
+        persistence_mode: "json",
+        included_files: [],
+        padding: "x".repeat(${MAX_TEST_MANIFEST_BYTES + 1}),
+      }, []),
+      (error) => error.code === "BACKUP_MANIFEST_TOO_LARGE",
+    );
+    assert.equal(fs.existsSync(archivePath), false);
+  `);
 });
 
 test("included_files rejects a manifest member omitted from the ZIP payload", () => {
