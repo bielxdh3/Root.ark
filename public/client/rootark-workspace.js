@@ -40,6 +40,10 @@
   function currentFolder() { return state.folders.find((folder) => folder.id === state.folderId); }
   function fileFolderId(file) { return file && file.folderId || state.folderId; }
   function hasPermission(name) { return Boolean(state.user && state.user.permissions && state.user.permissions[name]); }
+  function canUploadToCurrentFolder() {
+    const folder = currentFolder();
+    return hasPermission("upload") && Boolean(folder && (folder.isRoot || folder.id === "root" || folder.canEdit));
+  }
   function isAdmin() { return Boolean(state.user && ["admin", "superadmin"].includes(state.user.role)); }
   function canManageAccess() { return isAdmin() || hasPermission("manageUsers"); }
   function hasSearchInput(values) {
@@ -148,7 +152,7 @@
     if (state.route !== "files") return "";
     const buttons = [];
     if (hasPermission("createFolders") || canManageAccess()) buttons.push(actionButton("create-folder", "Nova pasta", {}, "button-quiet"));
-    if (hasPermission("upload")) buttons.push('<button type="button" class="button button-primary" data-action="focus-upload"' + (uploadInProgress || state.loading ? " disabled" : "") + '>Enviar arquivos</button>');
+    if (hasPermission("upload")) buttons.push('<button type="button" class="button button-primary" data-action="focus-upload"' + (uploadInProgress || state.loading || !canUploadToCurrentFolder() ? " disabled" : "") + '>Enviar arquivos</button>');
     if (hasPermission("listFiles")) buttons.push(actionButton("manage-public-shares", "Links públicos", {}, "button-quiet"));
     return buttons.join("");
   }
@@ -195,9 +199,13 @@
 
   function renderUpload() {
     if (!hasPermission("upload")) return "";
-    const controlsDisabled = uploadInProgress || state.loading ? " disabled" : "";
+    const canUpload = canUploadToCurrentFolder();
+    const controlsDisabled = !canUpload || uploadInProgress || state.loading ? " disabled" : "";
+    const folderPermissionNote = canUpload ? "" : '<p id="upload-folder-permission-note" class="muted" role="status">Esta pasta não permite envio. Selecione uma pasta com permissão de edição.</p>';
+    const dropzoneDisabled = canUpload ? "" : ' aria-disabled="true"';
+    const uploadHelp = canUpload ? "" : ' aria-describedby="upload-folder-permission-note"';
     return '<section class="panel upload-panel" id="upload-panel"><div class="panel-heading"><div><p class="eyebrow">NOVO ENVIO</p><h2>Adicionar arquivos</h2></div><p class="muted">Os arquivos enviados aguardam aprovação antes de aparecer na pasta.</p></div>' +
-      '<form id="upload-form" class="upload-form"><label class="field-row upload-dropzone" id="upload-dropzone"><span>Arquivos (até ' + MAX_BATCH_FILES + ' por envio)</span><span class="muted">Arraste arquivos para esta área ou escolha no dispositivo.</span><input class="field" type="file" name="files" id="upload-files" multiple required' + controlsDisabled + '></label>' +
+      folderPermissionNote + '<form id="upload-form" class="upload-form"><label class="field-row upload-dropzone" id="upload-dropzone"' + dropzoneDisabled + '><span>Arquivos (até ' + MAX_BATCH_FILES + ' por envio)</span><span class="muted">Arraste arquivos para esta área ou escolha no dispositivo.</span><input class="field" type="file" name="files" id="upload-files" multiple required' + uploadHelp + controlsDisabled + '></label>' +
       '<label class="field-row"><span>Comentário da versão (opcional)</span><input class="field" name="versionComment" maxlength="200" placeholder="Descreva o envio"' + controlsDisabled + '></label>' +
       '<div class="upload-security"><label class="field-row"><span>Criptografia</span><select class="field" name="encryptionLevel"' + controlsDisabled + '><option value="none">Sem criptografia</option><option value="server-key">Chave do servidor</option><option value="user-key">Chave da conta</option><option value="password">Senha do arquivo</option><option value="dual">Chave e senha</option></select></label>' +
       '<label class="field-row" id="upload-password-row" hidden><span>Senha (mínimo de 8 caracteres)</span><input class="field" name="password" type="password" autocomplete="new-password" minlength="8"' + controlsDisabled + '></label>' +
@@ -957,6 +965,10 @@
       ui.toast("Aguarde a atualização do espaço antes de enviar arquivos.", "error");
       return;
     }
+    if (!canUploadToCurrentFolder()) {
+      ui.toast("Esta pasta não permite envio. Selecione uma pasta com permissão de edição.", "error");
+      return;
+    }
     if (versionsRequestPending) {
       ui.toast("Aguarde o carregamento das versões antes de enviar.", "error");
       return;
@@ -1389,6 +1401,7 @@
     const dropzone = event.target.closest && event.target.closest("#upload-dropzone");
     if (!dropzone) return;
     event.preventDefault();
+    if (!canUploadToCurrentFolder()) return;
     dropzone.classList.add("dragover");
   });
   root.addEventListener("dragleave", (event) => {
@@ -1400,6 +1413,10 @@
     if (!dropzone) return;
     event.preventDefault();
     dropzone.classList.remove("dragover");
+    if (!canUploadToCurrentFolder()) {
+      ui.toast("Esta pasta não permite envio. Selecione uma pasta com permissão de edição.", "error");
+      return;
+    }
     const files = Array.from(event.dataTransfer && event.dataTransfer.files || []);
     const form = document.getElementById("upload-form");
     if (form && files.length) submitUpload(form, files);

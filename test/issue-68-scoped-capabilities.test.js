@@ -951,7 +951,7 @@ test("P2 SQLite: distinct non-admin tester and TESTER cannot cross-read or edit 
   // On the original HEAD these are 200, 200 and 200 respectively: the second
   // account is falsely identified as the owner and can expose private bytes
   // and promote the private ACL to public. The fixed policy must reject all.
-  assert.equal(illegalRead.status, 403, "case-colliding non-admin cannot GET private owner bytes");
+  assert.equal(illegalRead.status, 404, "case-colliding non-admin cannot discover private owner files");
   assert.equal(illegalRead.body.includes(FILE_CONTENT), false, "denied read contains no private bytes");
   assert.equal(illegalAclRead.status, 403, "case-colliding account cannot read owner ACL");
   assert.equal(illegalEdit.status, 403, "case-colliding account cannot publish/modify owner ACL");

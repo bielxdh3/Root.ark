@@ -32,6 +32,25 @@ test("authorized harmless multipart upload enters the selected folder pending ar
   assert.deepEqual(fs.existsSync(harness.quarantineDir) ? fs.readdirSync(harness.quarantineDir) : [], []);
 });
 
+test("read-only folder members cannot stage simple uploads", { timeout: 30_000 }, async (t) => {
+  const harness = await createHarness(t, { secondUploaderHasFolderAccess: true });
+  const session = await login(harness.port, "other-uploader", harness.password);
+  const response = await upload(harness.port, session, "read-only-target.txt", Buffer.from("disposable read-only fixture"));
+  assertRejectedClean(harness, response, 403);
+});
+
+test("multipart parser failures use a generic response and remove staged bytes", { timeout: 30_000 }, async (t) => {
+  const harness = await createHarness(t);
+  const session = await login(harness.port, "uploader", harness.password);
+  const response = await uploadPayload(harness.port, session, multipartParts([
+    { field: "unexpected-fixture-field", filename: "parser-fixture.txt", bytes: Buffer.from("disposable parser fixture") },
+  ]));
+  assert.equal(response.status, 400, response.body);
+  assert.deepEqual(JSON.parse(response.body), { error: "Upload nao concluido" });
+  assert.doesNotMatch(response.body, /Unexpected field|MulterError|server\.js/);
+  assertRejectedClean(harness, response, 400);
+});
+
 test("strict legacy sync rejects pending suffix aliases before remote overwrite while browser upload still renames", { timeout: 60_000 }, async (t) => {
   const harness = await createHarness(t, { uploaderPermissions: { approve: true } });
   const unauthenticated = await request(harness.port, "/legacy-sync/capabilities");
@@ -474,6 +493,7 @@ test("upload chunk route limit rejects requests before Multer writes staging fil
 test("chunk upload quota is per account across upload IDs and proxy-reported client IPs", { timeout: 45_000 }, async (t) => {
   const harness = await createHarness(t, {
     secondUploaderHasFolderAccess: true,
+    secondUploaderCanEditFolder: true,
     envOverrides: {
       API_RATE_LIMIT_MAX: "1000",
       TRUSTED_PROXIES: "127.0.0.1",

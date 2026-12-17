@@ -46,6 +46,8 @@ function createRestoreRequestGate({ directory, isBlocked }) {
   }
 
   function middleware(req, res, next) {
+    // Keep liveness probes available while readiness remains fenced during restore.
+    if (req.path === "/health") return next();
     if (requestIsBlocked(isBlocked, res)) return;
     try {
       req.rootarkRestoreRequestLease = createLease();
