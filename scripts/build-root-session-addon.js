@@ -32,7 +32,7 @@ function assertTrustedBuildDirectories(directories, labels = []) {
   const encodedPaths = Buffer.from(JSON.stringify(requestedPaths), "utf8").toString("base64");
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    "$writeDiagnostic = { param($pathLabel, $depth, $reason, $owner, $principal, $rightsMask, $inherited, $errorType, $commandName) $record = [ordered]@{path=$pathLabel;ancestorDepth=[int]$depth;reason=$reason;owner=$owner;principal=$principal;rightsMask=$rightsMask;inherited=[bool]$inherited;errorType=$errorType;commandName=$commandName}; [Console]::Out.WriteLine('ROOTARK_GUARD:' + ($record | ConvertTo-Json -Compress)) }",
+    "$writeDiagnostic = { param($pathLabel, $depth, $reason, $owner, $principal, $rightsMask, $inherited, $errorType, $commandName, $errorId) $record = [ordered]@{path=$pathLabel;ancestorDepth=[int]$depth;reason=$reason;owner=$owner;principal=$principal;rightsMask=$rightsMask;inherited=[bool]$inherited;errorType=$errorType;commandName=$commandName;errorId=$errorId}; [Console]::Out.WriteLine('ROOTARK_GUARD:' + ($record | ConvertTo-Json -Compress)) }",
     "try {",
     "  Import-Module Microsoft.PowerShell.Security -ErrorAction Stop",
     "  $requests = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('" + encodedPaths + "')) | ConvertFrom-Json",
@@ -52,15 +52,15 @@ function assertTrustedBuildDirectories(directories, labels = []) {
     "        $exists = [System.IO.Directory]::Exists($candidate) -or [System.IO.File]::Exists($candidate)",
     "        if ($exists) {",
     "          $item = Get-Item -LiteralPath $candidate -Force -ErrorAction Stop",
-    "          if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { & $writeDiagnostic ([string]$request.label) $depth 'reparse-point' 'not-checked' 'not-checked' '' $false '' ''; exit 10 }",
+    "          if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { & $writeDiagnostic ([string]$request.label) $depth 'reparse-point' 'not-checked' 'not-checked' '' $false '' '' ''; exit 10 }",
     "          $acl = Get-Acl -LiteralPath $candidate -ErrorAction Stop",
     "          $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value",
-    "          if ($owner -notin $trustedOwners) { & $writeDiagnostic ([string]$request.label) $depth 'owner-not-trusted' 'untrusted' 'not-checked' '' $false '' ''; exit 10 }",
+    "          if ($owner -notin $trustedOwners) { & $writeDiagnostic ([string]$request.label) $depth 'owner-not-trusted' 'untrusted' 'not-checked' '' $false '' '' ''; exit 10 }",
     "          foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {",
     "            if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }",
     "            $sid = $rule.IdentityReference.Value",
     "            $unsafe = ([long]$rule.FileSystemRights -band $unsafeRights)",
-    "            if (($sid -notin $trustedSids) -and ($unsafe -ne 0)) { & $writeDiagnostic ([string]$request.label) $depth 'acl-writable-by-untrusted-principal' 'trusted' 'untrusted' ('0x{0:X}' -f $unsafe) ([bool]$rule.IsInherited) '' ''; exit 10 }",
+    "            if (($sid -notin $trustedSids) -and ($unsafe -ne 0)) { & $writeDiagnostic ([string]$request.label) $depth 'acl-writable-by-untrusted-principal' 'trusted' 'untrusted' ('0x{0:X}' -f $unsafe) ([bool]$rule.IsInherited) '' '' ''; exit 10 }",
     "          }",
     "        }",
     "        $parent = [System.IO.Path]::GetDirectoryName($candidate)",
@@ -70,13 +70,13 @@ function assertTrustedBuildDirectories(directories, labels = []) {
     "      }",
     "    } catch {",
     "      $commandName = if ($_.Exception -is [System.Management.Automation.CommandNotFoundException]) { $_.Exception.CommandName } else { '' }",
-    "      & $writeDiagnostic ([string]$request.label) $depth 'path-inspection-error' 'unknown' 'not-checked' '' $false $_.Exception.GetType().Name ([string]$commandName)",
+    "      & $writeDiagnostic ([string]$request.label) $depth 'path-inspection-error' 'unknown' 'not-checked' '' $false $_.Exception.GetType().Name ([string]$commandName) ([string]$_.FullyQualifiedErrorId)",
     "      exit 10",
     "    }",
     "  }",
     "} catch {",
     "  $commandName = if ($_.Exception -is [System.Management.Automation.CommandNotFoundException]) { $_.Exception.CommandName } else { '' }",
-    "  & $writeDiagnostic 'inspector' 0 'inspector-setup-error' 'unknown' 'not-checked' '' $false $_.Exception.GetType().Name ([string]$commandName)",
+    "  & $writeDiagnostic 'inspector' 0 'inspector-setup-error' 'unknown' 'not-checked' '' $false $_.Exception.GetType().Name ([string]$commandName) ([string]$_.FullyQualifiedErrorId)",
     "  exit 10",
     "}",
   ].join("\r\n");
@@ -117,6 +117,7 @@ function assertTrustedBuildDirectories(directories, labels = []) {
       if (typeof diagnostic.inherited === "boolean") fields.push(`inherited=${diagnostic.inherited}`);
       if (typeof diagnostic.errorType === "string" && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(diagnostic.errorType)) fields.push(`errorType=${diagnostic.errorType}`);
       if (typeof diagnostic.commandName === "string" && /^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(diagnostic.commandName)) fields.push(`command=${diagnostic.commandName}`);
+      if (typeof diagnostic.errorId === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(diagnostic.errorId)) fields.push(`errorId=${diagnostic.errorId}`);
       message = `Windows addon build path rejected (${fields.join(", ")})`;
     } else {
       const processCode = result.error && /^[A-Z0-9_]+$/.test(String(result.error.code || ""))
