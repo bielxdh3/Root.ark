@@ -59,6 +59,7 @@ function assertTrustedBuildDirectories(directories, labels = []) {
     "          if ($owner -notin $trustedOwners) { & $writeDiagnostic ([string]$request.label) $depth 'owner-not-trusted' 'untrusted' 'not-checked' '' $false '' '' ''; exit 10 }",
     "          foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {",
     "            if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }",
+    "            if (($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }",
     "            $sid = $rule.IdentityReference.Value",
     "            $unsafe = ([long]$rule.FileSystemRights -band $unsafeRights)",
     "            if (($sid -notin $trustedSids) -and ($unsafe -ne 0)) { & $writeDiagnostic ([string]$request.label) $depth 'acl-writable-by-untrusted-principal' 'trusted' 'untrusted' ('0x{0:X}' -f $unsafe) ([bool]$rule.IsInherited) '' '' ''; exit 10 }",

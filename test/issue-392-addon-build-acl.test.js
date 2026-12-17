@@ -11,14 +11,15 @@ const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindows
 
 const { assertTrustedBuildDirectories } = require("../scripts/build-root-session-addon");
 
-function addEveryoneModify(directory) {
+function addEveryoneModify(directory, inheritOnly = false) {
   const encodedPath = Buffer.from(path.resolve(directory), "utf16le").toString("base64");
+  const propagation = inheritOnly ? "InheritOnly" : "None";
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "$target = [System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('" + encodedPath + "'))",
     "$acl = [System.IO.Directory]::GetAccessControl($target)",
     "$everyone = [System.Security.Principal.SecurityIdentifier]::new('S-1-1-0')",
-    "$rule = [System.Security.AccessControl.FileSystemAccessRule]::new($everyone, [System.Security.AccessControl.FileSystemRights]::Modify, [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit', [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)",
+    "$rule = [System.Security.AccessControl.FileSystemAccessRule]::new($everyone, [System.Security.AccessControl.FileSystemRights]::Modify, [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit', [System.Security.AccessControl.PropagationFlags]::" + propagation + ", [System.Security.AccessControl.AccessControlType]::Allow)",
     "$acl.AddAccessRule($rule)",
     "[System.IO.Directory]::SetAccessControl($target, $acl)",
   ].join("; ");
@@ -55,6 +56,15 @@ test("issue 392 F152: Windows addon build rejects unsafe ancestors with sanitize
   t.after(() => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   ensureWindowsChunkUploadRoot(directory);
   assert.doesNotThrow(() => assertTrustedBuildDirectories([directory], ["protected-fixture"]), "the hardened disposable parent should be accepted");
+  assert.equal(addEveryoneModify(directory, true).status, 0, "disposable inherit-only ACL fixture must be created");
+  assert.doesNotThrow(() => assertTrustedBuildDirectories([directory], ["inherit-only-fixture"]), "inherit-only ACEs do not apply to the checked directory");
+  const inheritedFile = path.join(directory, "inherited-everyone.txt");
+  fs.writeFileSync(inheritedFile, "disposable inherited ACL probe\n", "utf8");
+  let inheritedFailure;
+  try { assertTrustedBuildDirectories([inheritedFile], ["inherited-everyone-fixture"]); }
+  catch (error) { inheritedFailure = error; }
+  assert.ok(inheritedFailure, "an inherited ACE that applies to a child file must fail closed");
+  assert.match(inheritedFailure.message, /reason=acl-writable-by-untrusted-principal/);
   assert.equal(addEveryoneModify(directory).status, 0, "disposable ACL fixture must be created");
 
   let failure;
