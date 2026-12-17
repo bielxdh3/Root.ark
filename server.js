@@ -1466,12 +1466,16 @@ function sanitizeAuditValue(value, maxLength = 500) {
   return String(value).slice(0, maxLength);
 }
 
-function loadAuditLogs(file = AUDIT_LOGS_FILE, strictJson = false) {
-  if (strictJson) return auditRepository.readJsonAuditHistory(path.resolve(file));
+function loadAuditLogs(file = AUDIT_LOGS_FILE, strictJson = false, options = {}) {
+  const forAppend = options.forAppend === true;
+  const withAppendSource = (entries, legacyJsonFallback = false) => forAppend
+    ? { ...entries, legacyJsonFallback }
+    : entries;
+  if (strictJson) return withAppendSource(auditRepository.readJsonAuditHistory(path.resolve(file)), true);
   if (shouldUseDatabase() && file === AUDIT_LOGS_FILE) {
     try {
-      const entries = auditRepository.loadAuditLogs();
-      if (entries.logs.length || !shouldReadJsonFallback()) return entries;
+      const entries = auditRepository.loadAuditLogs({ forAppend });
+      if (entries.logs.length || !shouldReadJsonFallback()) return withAppendSource(entries);
     } catch (error) {
       console.error("Falha ao ler auditoria do SQLite:", error.message);
       // An enrolled strict audit authority must never be represented as an
@@ -1486,16 +1490,16 @@ function loadAuditLogs(file = AUDIT_LOGS_FILE, strictJson = false) {
           code: "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
         });
       }
-      if (!shouldReadJsonFallback()) return getDefaultAuditLogs();
+      if (!shouldReadJsonFallback()) return withAppendSource(getDefaultAuditLogs());
     }
   }
-  if (!fs.existsSync(file)) return getDefaultAuditLogs();
+  if (!fs.existsSync(file)) return withAppendSource(getDefaultAuditLogs());
   try {
     const entries = JSON.parse(fs.readFileSync(file, "utf-8"));
-    return { logs: Array.isArray(entries?.logs) ? entries.logs : [] };
+    return withAppendSource({ logs: Array.isArray(entries?.logs) ? entries.logs : [] }, shouldUseDatabase());
   } catch (error) {
     console.error("Falha ao ler audit logs:", error.message);
-    return getDefaultAuditLogs();
+    return withAppendSource(getDefaultAuditLogs());
   }
 }
 
@@ -1712,9 +1716,7 @@ function appendAuditLogUnlocked(log, sqliteAudit) {
     broadcastDataChanged("audit");
     return;
   }
-  const entries = sqliteAudit
-    ? auditRepository.loadAuditLogs({ forAppend: true })
-    : loadAuditLogs(AUDIT_LOGS_FILE, true);
+  const entries = loadAuditLogs(AUDIT_LOGS_FILE, !sqliteAudit, { forAppend: sqliteAudit });
   const cutoff = Date.now() - AUDIT_RETENTION_MS;
   const expired = [];
   const retained = entries.logs.filter((entry) => {
@@ -1736,8 +1738,11 @@ function appendAuditLogUnlocked(log, sqliteAudit) {
 
   archiveAuditLogs(expired, !sqliteAudit, { appendOnly: sqliteAudit });
   try {
-    if (sqliteAudit) auditRepository.appendAuditLogs([log]);
-    else saveAuditLogs(entries);
+    if (sqliteAudit) {
+      auditRepository.appendAuditLogs(entries.legacyJsonFallback ? entries.logs : [log]);
+      if (shouldWriteLegacyJson()) fs.writeFileSync(AUDIT_LOGS_FILE, JSON.stringify({ logs: entries.logs }, null, 2));
+      broadcastDataChanged("audit");
+    } else saveAuditLogs(entries);
   } catch (error) {
     // The backup can acquire BEGIN IMMEDIATE after our initial writer probe.
     // Keep the failed login durable in the FULL sidecar if this last main
