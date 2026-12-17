@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [string]$WorkspacePath = $env:GITHUB_WORKSPACE,
-  [string]$RunnerWorkspacePath = $env:RUNNER_WORKSPACE
+  [string]$RunnerWorkspacePath = $env:RUNNER_WORKSPACE,
+  [string]$RunnerTempPath = $env:RUNNER_TEMP
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,12 +11,28 @@ try {
   if (-not (Get-Module -Name Microsoft.PowerShell.Security)) {
     Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
   }
-  if ([string]::IsNullOrWhiteSpace($WorkspacePath) -or [string]::IsNullOrWhiteSpace($RunnerWorkspacePath)) {
+  if ([string]::IsNullOrWhiteSpace($WorkspacePath) -or
+    [string]::IsNullOrWhiteSpace($RunnerWorkspacePath) -or
+    [string]::IsNullOrWhiteSpace($RunnerTempPath)) {
     throw 'Runner workspace paths are required.'
   }
 
   $workspace = [System.IO.Path]::GetFullPath($WorkspacePath).TrimEnd([char] '\')
   $runnerWorkspace = [System.IO.Path]::GetFullPath($RunnerWorkspacePath).TrimEnd([char] '\')
+  $runnerTemp = [System.IO.Path]::GetFullPath($RunnerTempPath).TrimEnd([char] '\')
+  $runnerWorkRootInfo = [System.IO.Directory]::GetParent($runnerWorkspace)
+  if ($null -eq $runnerWorkRootInfo) { throw 'The runner work area must not be a volume root.' }
+  $runnerWorkRootPath = $runnerWorkRootInfo.FullName
+  $volumeRoot = [System.IO.Path]::GetPathRoot($runnerWorkRootPath)
+  if ($runnerWorkRootPath.Equals($volumeRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw 'The runner work area must not be a volume root.'
+  }
+  $runnerWorkRoot = $runnerWorkRootPath.TrimEnd([char] '\')
+  $runnerWorkRootPrefix = $runnerWorkRoot + [System.IO.Path]::DirectorySeparatorChar
+  if (-not $runnerWorkspace.StartsWith($runnerWorkRootPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
+    -not $runnerTemp.StartsWith($runnerWorkRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Runner workspace and temporary paths must remain inside the runner work area.'
+  }
   $runnerPrefix = $runnerWorkspace + [System.IO.Path]::DirectorySeparatorChar
   if (-not $workspace.StartsWith($runnerPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw 'The checkout must be inside RUNNER_WORKSPACE.'
@@ -28,8 +45,9 @@ try {
     throw 'The checkout parent must remain inside RUNNER_WORKSPACE.'
   }
 
-  # Restrict only RUNNER_WORKSPACE and the checkout path below it; the native guard checks higher ancestors.
-  $targets = @($runnerWorkspace, $workspaceParent.FullName, $workspace)
+  # Protect the runner work area and checkout path below it; the native guard checks higher ancestors.
+  $targetCandidates = @($runnerWorkRootPath, $runnerWorkspace, $workspaceParent.FullName, $workspace)
+  $targets = @($targetCandidates | Select-Object -Unique)
   $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
   $trustedSids = @(
     $currentSid,
@@ -41,6 +59,10 @@ try {
   $fullControl = [long][System.Security.AccessControl.FileSystemRights]::FullControl
 
   foreach ($target in $targets) {
+    if (-not $target.Equals($runnerWorkRootPath, [System.StringComparison]::OrdinalIgnoreCase) -and
+      -not $target.StartsWith($runnerWorkRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+      throw 'A workspace ACL target escaped the runner work area.'
+    }
     if (-not [System.IO.Directory]::Exists($target)) { throw 'A workspace ACL target is missing.' }
     $item = Get-Item -LiteralPath $target -Force -ErrorAction Stop
     if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'A workspace ACL target is a reparse point.' }

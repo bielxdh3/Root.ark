@@ -212,13 +212,16 @@ test("issue 392 F152: Windows workspace ACL preparation confines grants to trust
     catch (error) { assert.fail(`disposable ACL fixture cleanup failed (code=${error.code || "unknown"})`); }
   });
 
-  const workspace = path.join(tempRoot, "repo", "repo");
+  const runnerWorkspace = path.join(tempRoot, "repo");
+  const runnerTemp = path.join(tempRoot, "_temp");
+  const workspace = path.join(runnerWorkspace, "repo");
   fs.mkdirSync(workspace, { recursive: true });
+  fs.mkdirSync(runnerTemp, { recursive: true });
   const script = path.join(ROOT, "scripts", "prepare-windows-workspace-acl.ps1");
   const quotePowerShell = (value) => `'${String(value).replaceAll("'", "''")}'`;
   const command = [
     "Import-Module Microsoft.PowerShell.Security -RequiredVersion 3.0.0.0 -ErrorAction Stop;",
-    `& ${quotePowerShell(script)} -WorkspacePath ${quotePowerShell(workspace)} -RunnerWorkspacePath ${quotePowerShell(tempRoot)}`,
+    `& ${quotePowerShell(script)} -WorkspacePath ${quotePowerShell(workspace)} -RunnerWorkspacePath ${quotePowerShell(runnerWorkspace)} -RunnerTempPath ${quotePowerShell(runnerTemp)}`,
   ].join(" ");
   const encodedCommand = Buffer.from(command, "utf16le").toString("base64");
   const result = spawnSync("powershell.exe", [
