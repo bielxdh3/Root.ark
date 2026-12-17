@@ -2427,6 +2427,24 @@ function sameAuditEvidence(left, right, mainStructured = false) {
   return auditRepository.sameAuditEvidence(left, right, mainStructured);
 }
 
+function mainAuditProjectionForRestore(db) {
+  const required = [
+    "id", "event_type", "severity", "actor_username", "actor_ip", "target_type",
+    "target_id", "action", "result", "timestamp", "details_json",
+  ];
+  const chain = ["seq", "prev_hash", "hmac"];
+  const columns = new Set(db.prepare("PRAGMA table_info(audit_logs)").all().map(({ name }) => name));
+  if (required.some((column) => !columns.has(column))) {
+    throw Error("Selected SQLite backup has an invalid audit schema");
+  }
+  const chainColumns = chain.filter((column) => columns.has(column)).length;
+  if (chainColumns !== 0 && chainColumns !== chain.length) {
+    throw Error("Selected SQLite backup has an incomplete audit chain schema");
+  }
+  // Migration 12 adds these fields; older valid backups project them as NULL.
+  return [...required, ...chain.map((column) => columns.has(column) ? column : "NULL AS " + column)].join(", ");
+}
+
 function collectCurrentSqliteAuditEvidence() {
   // Both enrolled and older unmarked SQLite journals hold acknowledged
   // evidence. Include pending, active and historical records before restore.
@@ -2480,9 +2498,8 @@ function assertRestoredAuditCollisionFree(archive, currentEvidence) {
       for (const row of sidecar.prepare("SELECT id,event FROM archived_audit").iterate()) add(JSON.parse(row.event), "archived");
     }
     if (auditRepository.hasMainAuditTableForRestore(primary)) {
-      for (const row of primary.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
-        target_type, target_id, action, result, timestamp, details_json, seq, prev_hash, hmac
-        FROM audit_logs`).iterate()) {
+      const projection = mainAuditProjectionForRestore(primary);
+      for (const row of primary.prepare("SELECT " + projection + " FROM audit_logs").iterate()) {
         add(auditRepository.rowToLog(row), "main");
       }
     }
@@ -2536,9 +2553,7 @@ function reconcileMigratedJsonAuditForRestore(archive, currentEvidence) {
 
     const currentlyActive = new Map(currentEvidence.map(({ log, source }) => [log.id, { log, source }]));
     const selectedMain = auditRepository.hasMainAuditTableForRestore(restored)
-      ? restored.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
-          target_type, target_id, action, result, timestamp, details_json, seq, prev_hash, hmac
-          FROM audit_logs WHERE id=?`)
+      ? restored.prepare("SELECT " + mainAuditProjectionForRestore(restored) + " FROM audit_logs WHERE id=?")
       : null;
     const selectedPending = journal?.prepare("SELECT event FROM pending_audit WHERE id=?");
     const selectedArchived = journal?.prepare("SELECT event FROM archived_audit WHERE id=?");
@@ -2701,9 +2716,7 @@ function restoreStrictAuditSidecar(archive, currentEvidence, transactionId) {
       const exists = db.prepare("SELECT event FROM archived_audit WHERE id=?");
       const pending = db.prepare("SELECT event FROM pending_audit WHERE id=?");
       const main = auditRepository.hasMainAuditTableForRestore(primary)
-        ? primary.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
-          target_type, target_id, action, result, timestamp, details_json, seq, prev_hash, hmac
-          FROM audit_logs WHERE id=?`)
+        ? primary.prepare("SELECT " + mainAuditProjectionForRestore(primary) + " FROM audit_logs WHERE id=?")
         : null;
       const put = db.prepare("INSERT INTO archived_audit (id,event) VALUES (?,?) ON CONFLICT(id) DO NOTHING");
       const putPending = db.prepare("INSERT INTO pending_audit (id,event) VALUES (?,?) ON CONFLICT(id) DO NOTHING");
