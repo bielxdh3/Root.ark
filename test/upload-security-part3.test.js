@@ -266,8 +266,11 @@ test("simple and chunk uploads revalidate folder edit access after async encrypt
   assert.deepEqual(pending(harness.dir), {});
   const chunkDirectory = path.join(harness.chunkRoot, FOLDER_ID, uploadId);
   const cleanupDeadline = Date.now() + TIMEOUT_MS;
-  while (filesUnder(chunkDirectory).length && Date.now() < cleanupDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.deepEqual(filesUnder(chunkDirectory), []);
+  while (fs.existsSync(path.join(chunkDirectory, "assembled.upload")) && Date.now() < cleanupDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  // Keep the accepted resumable part, but never leave assembled or pending data after edit access is revoked.
+  assert.deepEqual(filesUnder(chunkDirectory).sort(), ["0.part", "metadata.json"], "denied finalization preserves the accepted resumable chunk but removes assembly state");
+  assert.equal(fs.existsSync(path.join(chunkDirectory, "assembled.upload")), false);
+  assert.equal(fs.existsSync(path.join(harness.dir, "temp", FOLDER_ID, "acl-chunk-password.txt")), false);
   assert.deepEqual(await waitForSimpleUploadStaging(path.join(harness.dir, "temp", ".incoming"), false, TIMEOUT_MS), []);
   assertSimpleUploadAbortClean(harness);
 });
