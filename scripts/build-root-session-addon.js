@@ -70,13 +70,17 @@ function assertTrustedBuildDirectories(directories, labels = []) {
     "      }",
     "    } catch {",
     "      $commandName = if ($_.Exception -is [System.Management.Automation.CommandNotFoundException]) { $_.Exception.CommandName } else { '' }",
-    "      & $writeDiagnostic ([string]$request.label) $depth 'path-inspection-error' 'unknown' 'not-checked' '' $false $_.Exception.GetType().Name ([string]$commandName) ([string]$_.FullyQualifiedErrorId)",
+    "      $errorId = [regex]::Replace([string]$_.FullyQualifiedErrorId, '[^A-Za-z0-9_.-]', '_')",
+    "      if ($errorId.Length -gt 128) { $errorId = $errorId.Substring(0, 128) }",
+    "      & $writeDiagnostic ([string]$request.label) $depth 'path-inspection-error' 'unknown' 'not-checked' '' $false $_.Exception.GetType().Name ([string]$commandName) $errorId",
     "      exit 10",
     "    }",
     "  }",
     "} catch {",
     "  $commandName = if ($_.Exception -is [System.Management.Automation.CommandNotFoundException]) { $_.Exception.CommandName } else { '' }",
-    "  & $writeDiagnostic 'inspector' 0 'inspector-setup-error' 'unknown' 'not-checked' '' $false $_.Exception.GetType().Name ([string]$commandName) ([string]$_.FullyQualifiedErrorId)",
+    "  $errorId = [regex]::Replace([string]$_.FullyQualifiedErrorId, '[^A-Za-z0-9_.-]', '_')",
+    "  if ($errorId.Length -gt 128) { $errorId = $errorId.Substring(0, 128) }",
+    "  & $writeDiagnostic 'inspector' 0 'inspector-setup-error' 'unknown' 'not-checked' '' $false $_.Exception.GetType().Name ([string]$commandName) $errorId",
     "  exit 10",
     "}",
   ].join("\r\n");
@@ -117,7 +121,7 @@ function assertTrustedBuildDirectories(directories, labels = []) {
       if (typeof diagnostic.inherited === "boolean") fields.push(`inherited=${diagnostic.inherited}`);
       if (typeof diagnostic.errorType === "string" && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(diagnostic.errorType)) fields.push(`errorType=${diagnostic.errorType}`);
       if (typeof diagnostic.commandName === "string" && /^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(diagnostic.commandName)) fields.push(`command=${diagnostic.commandName}`);
-      if (typeof diagnostic.errorId === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(diagnostic.errorId)) fields.push(`errorId=${diagnostic.errorId}`);
+      if (typeof diagnostic.errorId === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(diagnostic.errorId)) fields.push(`errorId=${diagnostic.errorId}`);
       message = `Windows addon build path rejected (${fields.join(", ")})`;
     } else {
       const processCode = result.error && /^[A-Z0-9_]+$/.test(String(result.error.code || ""))
