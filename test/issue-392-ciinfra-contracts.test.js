@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const YAML = require("yaml");
+const addonBuild = require("../scripts/build-root-session-addon");
 
 const ROOT = path.resolve(__dirname, "..");
 const WORKFLOWS = path.join(ROOT, ".github", "workflows");
@@ -92,6 +93,14 @@ function staticCredentialPairs(source) {
   for (const [value, hashLines] of hashed) {
     if (plaintext.has(value)) findings.push({ hashLines, plaintextLines: plaintext.get(value) });
   }
+  const helperPasswordDefault = /\bpassword\s*=\s*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|\x60([^\x60\r\n]*)\x60)/i;
+  const passwordHashCall = /\b(?:bcrypt|scrypt|argon2)\.(?:hashSync|hash)\(\s*password\b/i;
+  for (const [index, line] of source.split(/\r?\n/).entries()) {
+    const defaultMatch = helperPasswordDefault.exec(line);
+    if (!defaultMatch || !passwordHashCall.test(line)) continue;
+    const value = defaultMatch.slice(1).find((part) => part !== undefined) || "";
+    if (value.length >= 8) findings.push({ hashLines: [index + 1], plaintextLines: [index + 1] });
+  }
   return findings;
 }
 
@@ -102,6 +111,15 @@ test("issue 392 F121: test password generator creates independent random values"
   assert.match(first, /^[a-zA-Z0-9_-]{32}$/);
   assert.match(second, /^[a-zA-Z0-9_-]{32}$/);
   assert.notEqual(first, second);
+});
+
+test("issue 392 F121: credential scanner detects a helper default hashed by its parameter", () => {
+  const source = [
+    'const writeUsers = (',
+    'password = "' + ["pass", "word"].join("") + '"',
+    ') => bcrypt.hashSync(password, 10);',
+  ].join("");
+  assert.deepEqual(staticCredentialPairs(source), [{ hashLines: [1], plaintextLines: [1] }]);
 });
 
 test("issue 392 F121: tests do not embed reusable password literals", () => {
@@ -182,9 +200,14 @@ test("issue 392 F152: Windows native jobs run the checkout through the addon ACL
     const steps = jobs[jobName].steps;
     const checkoutIndex = steps.findIndex((step) => typeof step.uses === "string" && step.uses.startsWith("actions/checkout@"));
     const aclPreparationIndex = steps.findIndex((step) => /Protect Windows workspace ACL/i.test(step.name || ""));
+    const toolchainSelectionIndex = steps.findIndex((step) => /Select trusted Visual Studio toolchain/i.test(step.name || ""));
     const build = steps.find((step) => /npm run build:native/.test(step.run || ""));
     assert.ok(aclPreparationIndex > checkoutIndex && aclPreparationIndex < steps.indexOf(build),
       `${jobName} must protect the checked-out workspace before the native build`);
+    assert.ok(toolchainSelectionIndex > aclPreparationIndex && toolchainSelectionIndex < steps.indexOf(build),
+      `${jobName} must select the Visual Studio toolchain before the guarded native build`);
+    assert.match(steps[toolchainSelectionIndex].run || "", /GYP_MSVS_OVERRIDE_PATH/);
+    assert.match(steps[toolchainSelectionIndex].run || "", /VCINSTALLDIR/);
     const aclPreparation = steps[aclPreparationIndex];
     assert.match(aclPreparation.run || "", /scripts[\/\\]+prepare-windows-workspace-acl\.ps1/i);
     assert.ok(build, `${jobName} must keep building the native addon`);
@@ -194,6 +217,73 @@ test("issue 392 F152: Windows native jobs run the checkout through the addon ACL
     assert.equal(steps.some((step) => /ROOTARK_CI_WORKSPACE/.test(step.run || "")), false,
       `${jobName} must not override the runner workspace validated by the addon guard`);
   }
+});
+
+test("issue 392 F152: consistent Visual Studio overrides resolve the vcvars script", () => {
+  const root = path.join(ROOT, "controlled-vs-install");
+  const vcDir = path.join(root, "VC");
+  const vcvars = path.join(vcDir, "Auxiliary", "Build", "vcvars64.bat");
+  let checkedPath;
+  const selected = addonBuild.configuredWindowsToolchain({
+    GYP_MSVS_OVERRIDE_PATH: root,
+    VCINSTALLDIR: vcDir,
+  }, (candidate) => {
+    checkedPath = candidate;
+    return candidate === vcvars;
+  });
+  assert.deepEqual(selected, { root: path.resolve(root), vcDir: path.resolve(vcDir), vcvars: path.resolve(vcvars) });
+  assert.equal(checkedPath, path.resolve(vcvars));
+});
+
+test("issue 392 F152: inconsistent Visual Studio override paths fail closed", () => {
+  assert.throws(() => addonBuild.configuredWindowsToolchain({
+    GYP_MSVS_OVERRIDE_PATH: path.join(ROOT, "controlled-vs-install"),
+    VCINSTALLDIR: path.join(ROOT, "other-vs-install", "VC"),
+  }, () => true), /inconsistent Visual Studio toolchain paths/);
+});
+
+test("issue 392 F152: a configured Visual Studio install without vcvars fails closed", () => {
+  assert.throws(() => addonBuild.configuredWindowsToolchain({
+    GYP_MSVS_OVERRIDE_PATH: path.join(ROOT, "controlled-vs-install"),
+  }, () => false), /configured Visual Studio toolchain lacks vcvars64\.bat/);
+});
+
+test("issue 392 F152: ACL inspector succeeds after one timeout retry", () => {
+  let calls = 0;
+  const timedOut = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+  const success = { status: 0, stdout: "ROOTARK_GUARD:[]" };
+  const retry = addonBuild.retryTimedOutInspection(() => {
+    calls += 1;
+    return calls === 1 ? { error: timedOut, status: null } : success;
+  });
+  assert.equal(calls, 2);
+  assert.equal(retry.attempts, 2);
+  assert.equal(retry.result, success);
+});
+
+test("issue 392 F152: ACL inspector retries one timeout and reports a bounded timeout clearly", () => {
+  let calls = 0;
+  const timedOut = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+  const retry = addonBuild.retryTimedOutInspection(() => {
+    calls += 1;
+    return { error: timedOut, status: null };
+  });
+  assert.equal(calls, 2);
+  assert.equal(retry.attempts, 2);
+  assert.match(addonBuild.inspectorFailureMessage(retry.result, retry.attempts),
+    /reason=inspector-timeout, attempts=2, code=ETIMEDOUT/);
+});
+
+test("issue 392 F152: ACL inspector does not retry a non-timeout failure", () => {
+  let calls = 0;
+  const denied = { status: 10, stdout: "ROOTARK_GUARD:{}" };
+  const retry = addonBuild.retryTimedOutInspection(() => {
+    calls += 1;
+    return denied;
+  });
+  assert.equal(calls, 1);
+  assert.equal(retry.attempts, 1);
+  assert.equal(retry.result, denied);
 });
 
 test("issue 392 F152: Windows workspace ACL preparation establishes a trusted guard boundary", {

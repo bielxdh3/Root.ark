@@ -198,8 +198,9 @@ async function withDavServer(fn) {
   const dir = fs.mkdtempSync(path.join(base, "rootark-203-dav-"));
   fs.mkdirSync(path.join(dir, "data")); fs.mkdirSync(path.join(dir, "uploads"));
   const usersFile = path.join(dir, "data", "users.json");
-  const writeUsers = (patch = {}, password = "password", file = usersFile) => fs.writeFileSync(file, JSON.stringify([{ username: "agent", password: bcrypt.hashSync(password, 10), role: "admin", permissions: { upload: true }, sessionVersion: 0, ...patch }]));
-  writeUsers();
+  const password = randomTestPassword(14);
+  const writeUsers = (patch = {}, userPassword = password, file = usersFile) => fs.writeFileSync(file, JSON.stringify([{ username: "agent", password: bcrypt.hashSync(userPassword, 10), role: "admin", permissions: { upload: true }, sessionVersion: 0, ...patch }]));
+  writeUsers({}, password);
   try { fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction"); } catch {}
   const port = await freePort();
   const env = { ...process.env, NODE_ENV: "test", PORT: String(port), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", LOGIN_DELAY_BASE: "0", UPLOAD_SCAN_ENABLED: "false", CHUNK_UPLOAD_STORAGE_TOPOLOGY: "single-host-local-volume", ROOTARK_TEST_DAV_FIXTURE: dir, JWT_SECRET: crypto.randomBytes(48).toString("base64url") };
@@ -209,19 +210,19 @@ async function withDavServer(fn) {
     for (let i = 0; i < 150; i += 1) {
       try { await new Promise((res, rej) => { http.get({ host: "127.0.0.1", port, path: "/login.html", agent: false }, (r) => { r.resume(); r.on("end", res); }).once("error", rej); }); break; } catch { await new Promise((r) => setTimeout(r, 40)); }
     }
-    await fn({ port, writeUsers, localUsers: path.join(dir, "data", "users.local.json"), dir });
+    await fn({ port, writeUsers, localUsers: path.join(dir, "data", "users.local.json"), dir, password });
   } finally {
     await new Promise((resolve) => { if (child.exitCode !== null) return resolve(); child.once("exit", resolve); child.kill(); });
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
-test("20 concurrent WebDAV requests with the correct password all succeed; wrong passwords stay limited", { timeout: 60_000 }, async () => {
-  await withDavServer(async ({ port }) => {
-    const ok = await Promise.all(Array.from({ length: 20 }, () => dav(port, basic("agent", "password"))));
+test("20 concurrent WebDAV requests with the generated correct password all succeed; wrong passwords stay limited", { timeout: 60_000 }, async () => {
+  await withDavServer(async ({ port, password }) => {
+    const ok = await Promise.all(Array.from({ length: 20 }, () => dav(port, basic("agent", password))));
     assert.deepEqual(ok, Array(20).fill(207));
     // Cached now: still fine in parallel again.
-    assert.deepEqual(await Promise.all(Array.from({ length: 20 }, () => dav(port, basic("agent", "password")))), Array(20).fill(207));
+    assert.deepEqual(await Promise.all(Array.from({ length: 20 }, () => dav(port, basic("agent", password)))), Array(20).fill(207));
     // Distinct wrong passwords cannot all be checked: at most 5 get 401, the rest 429.
     const bad = await Promise.all(Array.from({ length: 20 }, (_, i) => dav(port, basic("agent", `wrong-${i}`))));
     assert.ok(bad.filter((c) => c === 401).length <= 5, JSON.stringify(bad));
@@ -230,13 +231,14 @@ test("20 concurrent WebDAV requests with the correct password all succeed; wrong
 });
 
 test("WebDAV credential cache is invalidated immediately by password change and by disabling the user", { timeout: 60_000 }, async () => {
-  await withDavServer(async ({ port, writeUsers, localUsers }) => {
-    assert.equal(await dav(port, basic("agent", "password")), 207);
-    writeUsers({}, "new-password-value", localUsers);
-    assert.equal(await dav(port, basic("agent", "password")), 401);
-    assert.equal(await dav(port, basic("agent", "new-password-value")), 207);
-    writeUsers({ disabled: true }, "new-password-value", localUsers);
-    assert.equal(await dav(port, basic("agent", "new-password-value")), 401);
+  await withDavServer(async ({ port, writeUsers, localUsers, password }) => {
+    const changedPassword = randomTestPassword(14);
+    assert.equal(await dav(port, basic("agent", password)), 207);
+    writeUsers({}, changedPassword, localUsers);
+    assert.equal(await dav(port, basic("agent", password)), 401);
+    assert.equal(await dav(port, basic("agent", changedPassword)), 207);
+    writeUsers({ disabled: true }, changedPassword, localUsers);
+    assert.equal(await dav(port, basic("agent", changedPassword)), 401);
   });
 });
 
@@ -297,16 +299,21 @@ test("2FA reset still succeeds when nothing changes during reauthentication", as
 });
 
 test("WebDAV: user disabled or password changed while bcrypt.compare is in flight is rejected and not cached", { timeout: 60_000 }, async () => {
-  await withDavServer(async ({ port, writeUsers, localUsers, dir }) => {
+  await withDavServer(async ({ port, writeUsers, localUsers, dir, password }) => {
     const trigger = path.join(dir, "mutate.json");
-    for (const mutated of [{ disabled: true }, { password: bcrypt.hashSync("changed-password", 4) }]) {
-      writeUsers({}, "password", localUsers);
-      fs.writeFileSync(trigger, JSON.stringify([{ username: "agent", role: "admin", permissions: { upload: true }, sessionVersion: 0, password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_2, 4), ...mutated }]));
-      assert.equal(await dav(port, basic("agent", "password")), 401);
+    const previousHash = bcrypt.hashSync(password, 4);
+    const mutations = [
+      { disabled: true, password: previousHash },
+      { password: bcrypt.hashSync(randomTestPassword(14), 4) },
+    ];
+    for (const mutated of mutations) {
+      writeUsers({}, password, localUsers);
+      fs.writeFileSync(trigger, JSON.stringify([{ username: "agent", role: "admin", permissions: { upload: true }, sessionVersion: 0, password: previousHash, ...mutated }]));
+      assert.equal(await dav(port, basic("agent", password)), 401);
       assert.equal(fs.existsSync(trigger), false, "mutation hook must have fired");
       // Not cached: with the original account restored the next request still needs (and passes) a fresh compare.
-      writeUsers({}, "password", localUsers);
-      assert.equal(await dav(port, basic("agent", "password")), 207);
+      writeUsers({}, password, localUsers);
+      assert.equal(await dav(port, basic("agent", password)), 207);
     }
   });
 });

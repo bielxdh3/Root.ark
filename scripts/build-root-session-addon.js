@@ -11,6 +11,42 @@ const OUT_DIR = path.join(ROOT, "native", "build");
 const OUTPUT = path.join(OUT_DIR, `rootark_root_session_${process.platform}_${process.arch}.node`);
 const NODE_GYP_VERSION = "11.5.0";
 
+function configuredWindowsToolchain(environment = process.env, fileExists = fs.existsSync) {
+  const overrideRoot = typeof environment.GYP_MSVS_OVERRIDE_PATH === "string"
+    ? environment.GYP_MSVS_OVERRIDE_PATH.trim()
+    : "";
+  const vcDirValue = typeof environment.VCINSTALLDIR === "string" ? environment.VCINSTALLDIR.trim() : "";
+  if (!overrideRoot && !vcDirValue) return null;
+
+  const root = overrideRoot ? path.resolve(overrideRoot) : path.resolve(vcDirValue, "..");
+  const vcDir = vcDirValue ? path.resolve(vcDirValue) : path.join(root, "VC");
+  if (path.resolve(root, "VC").toLowerCase() !== vcDir.toLowerCase()) {
+    throw new Error("inconsistent Visual Studio toolchain paths");
+  }
+  const vcvars = path.join(vcDir, "Auxiliary", "Build", "vcvars64.bat");
+  if (!fileExists(vcvars)) throw new Error("configured Visual Studio toolchain lacks vcvars64.bat");
+  return { root, vcDir, vcvars };
+}
+
+function retryTimedOutInspection(run) {
+  if (typeof run !== "function") throw new TypeError("Windows ACL inspector runner must be a function");
+  let result = run();
+  let attempts = 1;
+  if (result?.error?.code === "ETIMEDOUT") {
+    result = run();
+    attempts = 2;
+  }
+  return { result, attempts };
+}
+
+function inspectorFailureMessage(result, attempts) {
+  const processCode = result.error && /^[A-Z0-9_]+$/.test(String(result.error.code || ""))
+    ? result.error.code
+    : `exit-${Number.isInteger(result.status) ? result.status : "unknown"}`;
+  const reason = result.error?.code === "ETIMEDOUT" ? "inspector-timeout" : "inspector-process-error";
+  return `Windows addon build path inspection failed (reason=${reason}, attempts=${attempts}, code=${processCode})`;
+}
+
 function assertTrustedBuildDirectories(directories, labels = []) {
   if (process.platform !== "win32") return;
   if (!Array.isArray(directories) || !directories.length) {
@@ -88,11 +124,12 @@ function assertTrustedBuildDirectories(directories, labels = []) {
     "}",
   ].join("\r\n");
   const encodedCommand = Buffer.from(script, "utf16le").toString("base64");
-  const result = spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodedCommand], {
+  const inspection = retryTimedOutInspection(() => spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodedCommand], {
     encoding: "utf8",
     windowsHide: true,
     timeout: 20_000,
-  });
+  }));
+  const { result, attempts } = inspection;
   if (result.error || result.status !== 0) {
     const diagnosticLine = String(result.stdout || "").split(/\r?\n/).find((line) => line.startsWith("ROOTARK_GUARD:"));
     let diagnostic = null;
@@ -127,10 +164,7 @@ function assertTrustedBuildDirectories(directories, labels = []) {
       if (typeof diagnostic.errorId === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(diagnostic.errorId)) fields.push(`errorId=${diagnostic.errorId}`);
       message = `Windows addon build path rejected (${fields.join(", ")})`;
     } else {
-      const processCode = result.error && /^[A-Z0-9_]+$/.test(String(result.error.code || ""))
-        ? result.error.code
-        : `exit-${Number.isInteger(result.status) ? result.status : "unknown"}`;
-      message = `Windows addon build path inspection failed (reason=inspector-process-error, code=${processCode})`;
+      message = inspectorFailureMessage(result, attempts);
     }
     const error = new Error(message);
     error.code = "addon_build_path_untrusted";
@@ -154,15 +188,28 @@ function findWindowsNodeCache() {
 
 function buildWindows() {
   const vswhere = "C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe";
+  const configuredToolchain = configuredWindowsToolchain();
   const cacheRoot = path.join(process.env.LOCALAPPDATA || "", "node-gyp", "Cache");
+  const buildPaths = [ROOT, __filename, SOURCE, OUT_DIR, cacheRoot, os.tmpdir()];
+  const buildLabels = ["repository-root", "build-script", "native-source", "native-output", "node-gyp-cache", "system-temp"];
+  if (configuredToolchain) {
+    buildPaths.push(configuredToolchain.root, configuredToolchain.vcDir, configuredToolchain.vcvars);
+    buildLabels.push("visual-studio-install", "visual-studio-vc", "visual-studio-vcvars");
+  } else {
+    buildPaths.push(path.dirname(vswhere));
+    buildLabels.push("visual-studio-installer");
+  }
   assertTrustedBuildDirectories(
-    [ROOT, __filename, SOURCE, OUT_DIR, cacheRoot, os.tmpdir(), path.dirname(vswhere)],
-    ["repository-root", "build-script", "native-source", "native-output", "node-gyp-cache", "system-temp", "visual-studio-installer"]
+    buildPaths,
+    buildLabels
   );
-  if (!fs.existsSync(vswhere)) throw new Error("vswhere.exe not found");
-  const where = spawnSync(vswhere, ["-all", "-products", "*", "-prerelease", "-find", "VC\\Auxiliary\\Build\\vcvars64.bat"],
-    { encoding: "utf8", windowsHide: true });
-  const vcvars = where.status === 0 ? where.stdout.trim().split(/\r?\n/).find(Boolean) : null;
+  let vcvars = configuredToolchain?.vcvars;
+  if (!vcvars) {
+    if (!fs.existsSync(vswhere)) throw new Error("vswhere.exe not found");
+    const where = spawnSync(vswhere, ["-all", "-products", "*", "-prerelease", "-find", "VC\\Auxiliary\\Build\\vcvars64.bat"],
+      { encoding: "utf8", windowsHide: true });
+    vcvars = where.status === 0 ? where.stdout.trim().split(/\r?\n/).find(Boolean) : null;
+  }
   if (!vcvars) throw new Error("vcvars64.bat not found");
   let nodeCache = findWindowsNodeCache();
   if (!nodeCache) {
@@ -223,4 +270,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { buildAddon, OUTPUT, assertTrustedBuildDirectories };
+module.exports = { buildAddon, OUTPUT, assertTrustedBuildDirectories, configuredWindowsToolchain, retryTimedOutInspection, inspectorFailureMessage };
