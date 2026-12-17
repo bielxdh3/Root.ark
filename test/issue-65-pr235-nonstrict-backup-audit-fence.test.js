@@ -38,6 +38,7 @@ const context = vm.createContext({
   crypto, Date, AUDIT_EVENTS: {}, AUDIT_RETENTION_MS: 60_000,
   MAX_AUDIT_LOGS: 100, AUDIT_LOGS_FILE: "audit.json",
   shouldUseDatabase: () => true, auditRepository: repo,
+  shouldWriteLegacyJson: () => false,
   broadcastDataChanged() {}, sanitizeAuditValue: (value) => value,
   loadAuditLogs: () => repo.loadAuditLogs(),
   saveAuditLogs: (entries) => repo.saveAuditLogs(entries),
