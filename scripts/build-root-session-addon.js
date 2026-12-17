@@ -70,10 +70,46 @@ function inspectorFailureMessage(result, attempts) {
   return `Windows addon build path inspection failed (reason=${reason}, attempts=${attempts}, code=${processCode})`;
 }
 
-function assertTrustedBuildDirectories(directories, labels = []) {
+function isPathWithin(rootPath, candidatePath) {
+  const relative = path.relative(rootPath, candidatePath);
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+function runnerWorkspaceBoundaryError() {
+  return Object.assign(new Error("Windows addon build path rejected (path=runner-workspace, reason=invalid-runner-workspace-boundary)"), {
+    code: "addon_build_path_untrusted",
+  });
+}
+
+function resolveWindowsRunnerWorkspaceRoot(environment = process.env) {
+  const values = [environment?.GITHUB_WORKSPACE, environment?.RUNNER_WORKSPACE, environment?.RUNNER_TEMP]
+    .map((value) => typeof value === "string" ? value.trim() : "");
+  if (values.every((value) => !value)) return null;
+  if (values.some((value) => !value)) throw runnerWorkspaceBoundaryError();
+
+  const [githubWorkspace, runnerWorkspace, runnerTemp] = values.map((value) => path.resolve(value));
+  const runnerWorkRoot = path.dirname(runnerWorkspace);
+  const volumeRoot = path.parse(runnerWorkRoot).root;
+  if (runnerWorkRoot.toLowerCase() === volumeRoot.toLowerCase() ||
+    !isPathWithin(runnerWorkRoot, runnerWorkspace) || runnerWorkspace.toLowerCase() === runnerWorkRoot.toLowerCase() ||
+    !isPathWithin(runnerWorkRoot, runnerTemp) || runnerTemp.toLowerCase() === runnerWorkRoot.toLowerCase() ||
+    !isPathWithin(runnerWorkspace, githubWorkspace) || githubWorkspace.toLowerCase() === runnerWorkspace.toLowerCase()) {
+    throw runnerWorkspaceBoundaryError();
+  }
+  return runnerWorkRoot;
+}
+
+function assertTrustedBuildDirectories(directories, labels = [], validationRoot = null) {
   if (process.platform !== "win32") return;
   if (!Array.isArray(directories) || !directories.length) {
     throw Object.assign(new Error("Windows addon build paths are untrusted"), { code: "addon_build_path_untrusted" });
+  }
+
+  const resolvedValidationRoot = typeof validationRoot === "string" && validationRoot.trim()
+    ? path.resolve(validationRoot)
+    : null;
+  if (resolvedValidationRoot && path.parse(resolvedValidationRoot).root.toLowerCase() === resolvedValidationRoot.toLowerCase()) {
+    throw runnerWorkspaceBoundaryError();
   }
 
   const requestedPaths = [];
@@ -83,9 +119,16 @@ function assertTrustedBuildDirectories(directories, labels = []) {
     if (seenPaths.has(resolved)) continue;
     seenPaths.add(resolved);
     const label = Array.isArray(labels) ? labels[index] : null;
+    const safeLabel = typeof label === "string" && /^[a-z0-9-]{1,48}$/i.test(label) ? label : `requested-${index}`;
+    if (resolvedValidationRoot && !isPathWithin(resolvedValidationRoot, resolved)) {
+      throw Object.assign(new Error(`Windows addon build path rejected (path=${safeLabel}, reason=path-outside-validation-root)`), {
+        code: "addon_build_path_untrusted",
+      });
+    }
     requestedPaths.push({
-      label: typeof label === "string" && /^[a-z0-9-]{1,48}$/i.test(label) ? label : `requested-${index}`,
+      label: safeLabel,
       path: resolved,
+      validationRoot: resolvedValidationRoot,
     });
   }
   const encodedPaths = Buffer.from(JSON.stringify(requestedPaths), "utf8").toString("base64");
@@ -107,6 +150,8 @@ function assertTrustedBuildDirectories(directories, labels = []) {
     "  foreach ($request in $requests) {",
     "    $candidate = $null",
     "    $depth = 0",
+    "    $validationRoot = if ([string]::IsNullOrWhiteSpace([string]$request.validationRoot)) { $null } else { [System.IO.Path]::GetFullPath([string]$request.validationRoot) }",
+    "    $boundaryReached = $null -eq $validationRoot",
     "    try {",
     "      $candidate = [System.IO.Path]::GetFullPath([string]$request.path)",
     "      while ($candidate) {",
@@ -125,12 +170,19 @@ function assertTrustedBuildDirectories(directories, labels = []) {
     "            if (($sid -notin $trustedSids) -and ($unsafe -ne 0)) { & $writeDiagnostic ([string]$request.label) $depth 'acl-writable-by-untrusted-principal' 'trusted' 'untrusted' ('0x{0:X}' -f $unsafe) ([bool]$rule.IsInherited) '' '' ''; exit 10 }",
     "          }",
     "          # A protected DACL stops inheritance, not rights to alter this entry through its parent.",
+    "          if ($validationRoot -and $candidate.Equals($validationRoot, [System.StringComparison]::OrdinalIgnoreCase)) {",
+    "            if ($item -isnot [System.IO.DirectoryInfo]) { & $writeDiagnostic ([string]$request.label) $depth 'workspace-boundary-not-directory' 'trusted' 'not-checked' '' $false '' '' ''; exit 10 }",
+    "            if (-not $acl.AreAccessRulesProtected) { & $writeDiagnostic ([string]$request.label) $depth 'workspace-boundary-not-protected' 'trusted' 'not-checked' '' $false '' '' ''; exit 10 }",
+    "            $boundaryReached = $true",
+    "            break",
+    "          }",
     "        }",
     "        $parent = [System.IO.Path]::GetDirectoryName($candidate)",
     "        if (-not $parent -or $parent -eq $candidate) { break }",
     "        $candidate = $parent",
     "        $depth++",
     "      }",
+    "      if (-not $boundaryReached) { & $writeDiagnostic ([string]$request.label) $depth 'workspace-boundary-not-found' 'not-checked' 'not-checked' '' $false '' '' ''; exit 10 }",
     "    } catch {",
     "      $commandName = if ($_.Exception -is [System.Management.Automation.CommandNotFoundException]) { $_.Exception.CommandName } else { '' }",
     "      $errorId = [regex]::Replace([string]$_.FullyQualifiedErrorId, '[^A-Za-z0-9_.-]', '_')",
@@ -174,6 +226,9 @@ function assertTrustedBuildDirectories(directories, labels = []) {
         "reparse-point",
         "owner-not-trusted",
         "acl-writable-by-untrusted-principal",
+        "workspace-boundary-not-directory",
+        "workspace-boundary-not-protected",
+        "workspace-boundary-not-found",
         "path-inspection-error",
         "inspector-setup-error",
       ]);
@@ -213,9 +268,14 @@ function findWindowsNodeCache() {
 function buildWindows() {
   const vswhere = "C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe";
   const configuredToolchain = configuredWindowsToolchain();
+  const runnerWorkspaceRoot = resolveWindowsRunnerWorkspaceRoot();
   const cacheRoot = path.join(process.env.LOCALAPPDATA || "", "node-gyp", "Cache");
-  const buildPaths = [ROOT, __filename, SOURCE, OUT_DIR, cacheRoot, os.tmpdir()];
-  const buildLabels = ["repository-root", "build-script", "native-source", "native-output", "node-gyp-cache", "system-temp"];
+  const workspacePaths = [ROOT, __filename, SOURCE, OUT_DIR];
+  const workspaceLabels = ["repository-root", "build-script", "native-source", "native-output"];
+  assertTrustedBuildDirectories(workspacePaths, workspaceLabels, runnerWorkspaceRoot);
+
+  const buildPaths = [cacheRoot, os.tmpdir()];
+  const buildLabels = ["node-gyp-cache", "system-temp"];
   if (configuredToolchain) {
     buildPaths.push(configuredToolchain.root, configuredToolchain.vcDir, configuredToolchain.vcvars);
     buildLabels.push("visual-studio-install", "visual-studio-vc", "visual-studio-vcvars");
@@ -251,7 +311,7 @@ function buildWindows() {
   assertTrustedBuildDirectories([nodeCache.inc, nodeCache.lib], ["node-gyp-headers", "node-gyp-library"]);
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  assertTrustedBuildDirectories([OUT_DIR], ["native-output"]);
+  assertTrustedBuildDirectories([OUT_DIR], ["native-output"], runnerWorkspaceRoot);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-napi-"));
   try {
     assertTrustedBuildDirectories([scratch], ["native-scratch"]);
@@ -298,4 +358,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { buildAddon, OUTPUT, assertTrustedBuildDirectories, configuredWindowsToolchain, guardDiscoveredWindowsToolchain, nodeGypInstallCommand, retryTimedOutInspection, inspectorFailureMessage };
+module.exports = { buildAddon, OUTPUT, assertTrustedBuildDirectories, configuredWindowsToolchain, guardDiscoveredWindowsToolchain, nodeGypInstallCommand, retryTimedOutInspection, inspectorFailureMessage, resolveWindowsRunnerWorkspaceRoot };

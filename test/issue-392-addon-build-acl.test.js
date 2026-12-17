@@ -11,6 +11,7 @@ const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindows
 
 const addonBuild = require("../scripts/build-root-session-addon");
 const { assertTrustedBuildDirectories } = addonBuild;
+const { resolveWindowsRunnerWorkspaceRoot } = addonBuild;
 
 function addEveryoneModify(directory, inheritOnly = false) {
   const encodedPath = Buffer.from(path.resolve(directory), "utf16le").toString("base64");
@@ -191,6 +192,7 @@ test("issue 392 F152: a protected leaf still rejects unsafe parent child-entry r
   skip: process.platform !== "win32",
 }, (t) => {
   const root = createDisposableBuildAclDirectory(t, "rootark-protected-leaf-parent");
+  assert.equal(protectDirectoryDacl(root).status, 0, "disposable runner workspace boundary must be protected");
   const parent = path.join(root, "parent");
   const leaf = path.join(parent, "leaf");
   fs.mkdirSync(leaf, { recursive: true });
@@ -199,7 +201,7 @@ test("issue 392 F152: a protected leaf still rejects unsafe parent child-entry r
   assert.equal(protectDirectoryDacl(leaf).status, 0, "disposable leaf DACL must be protected from inheritance");
 
   let failure;
-  try { assertTrustedBuildDirectories([leaf], ["protected-leaf-parent"]); }
+  try { assertTrustedBuildDirectories([leaf], ["protected-leaf-parent"], root); }
   catch (error) { failure = error; }
 
   assert.ok(failure, "a protected leaf must not hide unsafe rights on its parent entry");
@@ -208,4 +210,61 @@ test("issue 392 F152: a protected leaf still rejects unsafe parent child-entry r
   assert.match(failure.message, /ancestorDepth=1/);
   assert.match(failure.message, /reason=acl-writable-by-untrusted-principal/);
   assert.match(failure.message, /rights=0x40\b/);
+});
+
+test("issue 392 F152: runner workspace boundary requires consistent runner paths", {
+  skip: process.platform !== "win32",
+}, () => {
+  const environment = {
+    RUNNER_WORKSPACE: "D:\\a\\Root.ark",
+    GITHUB_WORKSPACE: "D:\\a\\Root.ark\\Root.ark",
+    RUNNER_TEMP: "D:\\a\\_temp",
+  };
+  assert.equal(resolveWindowsRunnerWorkspaceRoot(environment), "D:\\a");
+  assert.throws(() => resolveWindowsRunnerWorkspaceRoot({
+    ...environment,
+    GITHUB_WORKSPACE: "D:\\outside\\Root.ark",
+  }), (error) => {
+    assert.equal(error.code, "addon_build_path_untrusted");
+    assert.match(error.message, /reason=invalid-runner-workspace-boundary/);
+    return true;
+  });
+});
+
+test("issue 392 F152: unsafe ACL above the hardened workspace boundary is not evaluated", {
+  skip: process.platform !== "win32",
+}, (t) => {
+  const fixtureRoot = createDisposableBuildAclDirectory(t, "rootark-workspace-boundary");
+  const boundary = path.join(fixtureRoot, "workspace");
+  const parent = path.join(boundary, "parent");
+  const leaf = path.join(parent, "leaf");
+  fs.mkdirSync(leaf, { recursive: true });
+  ensureWindowsChunkUploadRoot(boundary);
+  assert.equal(protectDirectoryDacl(boundary).status, 0, "disposable runner workspace boundary must be protected");
+  assert.equal(addEveryoneDeleteChild(fixtureRoot).status, 0, "disposable ACL above the runner boundary must be created");
+  assert.equal(protectDirectoryDacl(leaf).status, 0, "disposable leaf DACL must be protected from inheritance");
+
+  assert.doesNotThrow(() => assertTrustedBuildDirectories([leaf], ["boundary-leaf"], boundary),
+    "the guard must stop after validating the hardened runner workspace root");
+});
+
+test("issue 392 F152: a runner boundary cannot bless a path outside its root", {
+  skip: process.platform !== "win32",
+}, (t) => {
+  const fixtureRoot = createDisposableBuildAclDirectory(t, "rootark-outside-boundary");
+  const boundary = path.join(fixtureRoot, "workspace");
+  const outside = path.join(fixtureRoot, "outside");
+  fs.mkdirSync(boundary);
+  fs.mkdirSync(outside);
+  ensureWindowsChunkUploadRoot(boundary);
+  assert.equal(protectDirectoryDacl(boundary).status, 0, "disposable runner workspace boundary must be protected");
+  assert.equal(addEveryoneDeleteChild(fixtureRoot).status, 0, "disposable unsafe parent ACL must be created");
+
+  assert.throws(() => assertTrustedBuildDirectories([outside], ["outside-boundary"], boundary), (error) => {
+    assert.equal(error.code, "addon_build_path_untrusted");
+    assert.match(error.message, /path=outside-boundary/);
+    assert.match(error.message, /reason=path-outside-validation-root/);
+    assert.equal(error.message.includes(path.resolve(fixtureRoot)), false, "diagnostic must not include the absolute fixture path");
+    return true;
+  });
 });
