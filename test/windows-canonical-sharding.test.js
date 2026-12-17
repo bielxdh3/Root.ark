@@ -14,7 +14,8 @@ const { requireAllCanonicalShards } = require("../scripts/check-windows-ci-resul
 const ROOT = path.resolve(__dirname, "..");
 
 test("canonical runner defaults to full npm test and accepts only the two fixed shards", () => {
-  const full = ["test", "--", "--test-reporter=tap", "--test-concurrency=2", "--require=./scripts/windows-test-stdout-workaround.js"];
+  const full = ["test", "--", "--test-reporter=tap", "--test-concurrency=2",
+    `--require=${path.join(ROOT, "scripts", "windows-test-stdout-workaround.js")}`];
   assert.deepEqual(canonicalTestArgs([]), full);
   for (const shard of ["1/2", "2/2"]) {
     assert.deepEqual(canonicalTestArgs([`--shard=${shard}`]), [...full, `--test-shard=${shard}`]);
@@ -22,6 +23,30 @@ test("canonical runner defaults to full npm test and accepts only the two fixed 
   for (const args of [["--shard=1/3"], ["--shard=0/2"], ["--shard=1/2", "--shard=2/2"],
     ["--test-name-pattern=anything"], ["--shard=1/2", "other.test.js"]]) {
     assert.throws(() => canonicalTestArgs(args));
+  }
+});
+
+test("Windows console preload resolves in nested workers after a test changes cwd", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-preload-worker-cwd-"));
+  try {
+    const preload = canonicalTestArgs([]).find((arg) => arg.startsWith("--require="));
+    const fixture = path.join(dir, "worker-parent.js");
+    fs.writeFileSync(fixture, [
+      `process.chdir(${JSON.stringify(dir)});`,
+      "const { Worker } = require('node:worker_threads');",
+      "const worker = new Worker(\"require('node:worker_threads').parentPort.postMessage('ready')\", { eval: true });",
+      "worker.once('message', () => worker.terminate().then(() => process.exit(0)));",
+      "worker.once('error', (error) => { process.stderr.write(`NESTED_WORKER_ERROR=${error.code || error.name}`); process.exit(1); });",
+    ].join("\n"));
+    const env = { ...process.env, NODE_TEST_CONTEXT: "child-v8" };
+    const result = spawnSync(process.execPath, [preload, fixture], {
+      cwd: ROOT, env, encoding: "utf8", timeout: 10_000,
+    });
+    assert.equal(result.error, undefined, "nested worker must start before the bounded timeout");
+    const workerError = /NESTED_WORKER_ERROR=([A-Z_]+)/.exec(result.stderr || "")?.[1] || "none";
+    assert.equal(result.status, 0, `nested worker exit=${String(result.status)}; workerError=${workerError}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -175,8 +200,7 @@ test("Node's fixed shards partition the same discovered test files without omiss
   const run = (args) => {
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
-    const runnerArgs = canonicalTestArgs(args).slice(2).map((arg) => arg === "--require=./scripts/windows-test-stdout-workaround.js"
-      ? `--require=${path.join(ROOT, "scripts", "windows-test-stdout-workaround.js")}` : arg);
+    const runnerArgs = canonicalTestArgs(args).slice(2);
     const result = spawnSync(process.execPath, ["--test", ...runnerArgs],
       { cwd: dir, env, encoding: "utf8", timeout: 30_000 });
     assert.equal(result.error, undefined);

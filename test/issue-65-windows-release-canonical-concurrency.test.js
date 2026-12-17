@@ -12,11 +12,17 @@ function npmTestArgs(file, variable) {
   const pattern = new RegExp(`const ${variable} = getNpmInvocation\\((\\[[^\\]]+\\])\\);`);
   const match = pattern.exec(source);
   assert.ok(match, `${file} must invoke the shared npm test entrypoint`);
-  return JSON.parse(match[1]);
+  return Array.from(vm.runInNewContext(match[1], {
+    require: { resolve: (request) => {
+      assert.equal(request, "./windows-test-stdout-workaround.js");
+      return path.resolve(ROOT, "scripts", "windows-test-stdout-workaround.js");
+    } },
+  }));
 }
 
 test("Windows mandatory release gate runs the same full canonical test suite with bounded file concurrency", () => {
-  const expected = ["test", "--", "--test-reporter=tap", "--test-concurrency=2", "--require=./scripts/windows-test-stdout-workaround.js"];
+  const expected = ["test", "--", "--test-reporter=tap", "--test-concurrency=2",
+    `--require=${path.join(ROOT, "scripts", "windows-test-stdout-workaround.js")}`];
   assert.deepEqual(require("../scripts/run-windows-canonical-tests").canonicalTestArgs([]), expected,
     "existing canonical Windows runner must retain its complete two-worker suite");
   assert.deepEqual(npmTestArgs("validate-release-gate.js", "npmTest"), expected,

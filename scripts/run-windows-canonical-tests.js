@@ -509,7 +509,9 @@ function createCanonicalTapLineAcceptor(tracker, fromStderr) {
 }
 
 function canonicalTestArgs(argv) {
-  const args = ["test", "--", "--test-reporter=tap", "--test-concurrency=2", "--require=./scripts/windows-test-stdout-workaround.js"];
+  // Test code may chdir before creating a Worker, which inherits this preload.
+  const args = ["test", "--", "--test-reporter=tap", "--test-concurrency=2",
+    `--require=${path.resolve(__dirname, "windows-test-stdout-workaround.js")}`];
   if (argv.length === 0) return args;
   if (argv.length !== 1 || !["--shard=1/2", "--shard=2/2"].includes(argv[0])) {
     throw new Error("Invalid canonical test shard");
