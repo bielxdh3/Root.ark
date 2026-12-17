@@ -44,7 +44,7 @@ test("issue 392 F152: Windows addon build rejects unsafe ancestors with sanitize
     assert.equal(profileFailure.code, "addon_build_path_untrusted");
     assert.match(profileFailure.message, /path=user-profile/);
     assert.match(profileFailure.message, /ancestorDepth=\d+/);
-    assert.match(profileFailure.message, /reason=(owner-not-trusted|acl-writable-by-untrusted-principal|reparse-point|path-inspection-error|inspector-setup-error|inspector-process-error)/);
+    assert.match(profileFailure.message, /reason=(owner-not-trusted|acl-writable-by-untrusted-principal|reparse-point)/);
     assert.equal(profileFailure.message.includes(path.resolve(profileRoot)), false, "diagnostic must not include the absolute profile path");
     assert.equal(/(?:[A-Za-z]:\\|\\\\)/.test(profileFailure.stack), false, "guard stack must not expose absolute paths");
     return;

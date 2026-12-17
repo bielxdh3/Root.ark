@@ -34,6 +34,7 @@ function assertTrustedBuildDirectories(directories, labels = []) {
     "$ErrorActionPreference = 'Stop'",
     "$writeDiagnostic = { param($pathLabel, $depth, $reason, $owner, $principal, $rightsMask, $inherited, $errorType, $commandName) $record = [ordered]@{path=$pathLabel;ancestorDepth=[int]$depth;reason=$reason;owner=$owner;principal=$principal;rightsMask=$rightsMask;inherited=[bool]$inherited;errorType=$errorType;commandName=$commandName}; [Console]::Out.WriteLine('ROOTARK_GUARD:' + ($record | ConvertTo-Json -Compress)) }",
     "try {",
+    "  Import-Module Microsoft.PowerShell.Security -ErrorAction Stop",
     "  $requests = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('" + encodedPaths + "')) | ConvertFrom-Json",
     "  $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
     "  $systemSid = 'S-1-5-18'",
