@@ -128,7 +128,7 @@ test("legacy public-share management revokes a SQLite-backed link transactionall
   assert.equal((await request(port, `/share/${legacyToken}`)).status, 404);
 });
 
-test("legacy fallback revocation writes only fallback JSON when database mirroring is disabled", {
+test("legacy fallback revocation preserves JSON and hides the tombstoned link", {
   timeout: 60_000,
 }, async (t) => {
   const { authed, getAuthed, dataDir } = await startFixture(t, "sqlite");
@@ -163,6 +163,7 @@ test("legacy fallback revocation writes only fallback JSON when database mirrori
     createdBy: "admin", views: 0, maxViews: 0, downloads: 0, maxDownloads: 0,
   };
   fs.writeFileSync(linksPath, JSON.stringify(fallbackLinks));
+  const fallbackJsonBeforeRevoke = fs.readFileSync(linksPath, "utf8");
 
   const listed = await getAuthed("/share/manage");
   assert.equal(listed.status, 200, listed.body);
@@ -172,11 +173,17 @@ test("legacy fallback revocation writes only fallback JSON when database mirrori
   const revoked = await authed(`/share/manage/${fallbackDigest}`, {}, "DELETE");
   assert.equal(revoked.status, 204, revoked.body);
 
+  assert.equal(fs.readFileSync(linksPath, "utf8"), fallbackJsonBeforeRevoke,
+    "a durable SQLite tombstone must not depend on rewriting the fallback JSON");
   const persisted = JSON.parse(fs.readFileSync(linksPath, "utf8"));
-  assert.equal(Object.hasOwn(persisted, fallbackDigest), false,
-    "revocation removes the selected fallback record");
+  assert.equal(Object.hasOwn(persisted, fallbackDigest), true,
+    "the stale fallback copy is retained because SQLite tombstones are authoritative");
   assert.equal(Object.hasOwn(persisted, foreignDigest), false,
     "SQLite-only records from another owner are never copied into fallback JSON");
+  const relisted = await getAuthed("/share/manage");
+  assert.equal(relisted.status, 200, relisted.body);
+  assert.equal(JSON.parse(relisted.body).shares.some((share) => share.id === fallbackDigest), false,
+    "a revoked stale fallback copy must not reappear in owner management");
   const check = new Database(path.join(dataDir, "rootark.sqlite"), { readonly: true });
   try {
     assert.equal(check.prepare("SELECT revoked_at FROM public_links WHERE token = ?")
