@@ -1,4 +1,14 @@
 const fs = require("fs");
+const { loadEnvFile } = require("node:process");
+
+if (require.main === module) {
+  try {
+    loadEnvFile();
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+}
+
 const { getDatabasePath, getDb, isDbEnabled, nowIso } = require("./index");
 const { backupDatabase } = require("./backup");
 const { CAPABILITY_TOKEN_PATTERN, capabilityStorageKey } = require("./capabilityTokenStorage");

@@ -118,6 +118,8 @@ Copy `.env.example` to `.env`, then replace every placeholder with private value
 
 ### 3. Prepare the database
 
+Set `DB_ENABLED=true` in `.env` to explicitly enable SQLite for this setup.
+
 ```bash
 npm run db:migrate
 ```

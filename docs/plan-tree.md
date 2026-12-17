@@ -957,3 +957,9 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 - **[IMPLEMENTED / RED-GREEN]** Audit saves and archival now reserve the primary writer before consulting or updating the sidecar. A disposable cross-process regression pauses a stale snapshot after its archive lookup, overlaps an archive attempt, and verifies the archived ID remains out of the primary table and present in the durable sidecar. It failed on the prior implementation and passes with the fix.
 - **[LOCAL VALIDATION]** The issue #392 audit regression file passed **3/3**. The related strict audit, collision, backup, restore, and migrated-pending cleanup files passed **31/31** sequentially. An earlier parallel run timed out two 50-second restore subprocesses; both tests passed individually and in the sequential run.
 - **[LIMITS]** This checkpoint changes no UI and does not close Issue #392 or authorize merge, deployment, or release.
+
+## 2026-12-17 Issue #392 PR #433 migration CLI configuration
+
+- **[CONFIRMED P3 / RED-GREEN]** `db:migrate` now loads the local `.env` before importing database modules and enforcing `DB_ENABLED`. The README setup step explicitly enables SQLite with `DB_ENABLED=true`; a disposable CLI regression failed before the fix with `DATABASE_DISABLED` and passes afterward.
+- **[LOCAL VALIDATION]** The migration CLI regression and existing disabled-storage/import guards passed **3/3**; `npm run validate:syntax` checked **995** JavaScript files with **0 failures**; `git diff --check` passed. A full `npm test` run did not complete: after 20 reported failing tests it produced no new output for over seven minutes and was stopped without a final summary. Exact-head hosted CI remains the complete-suite gate.
+- **[LIMITS]** No UI or user data was changed. Issue #392 remains open; this work does not authorize PR merge, deployment, or release.
