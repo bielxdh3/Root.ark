@@ -712,12 +712,13 @@ function persistTerminalRestoreAudit(coordinator) {
   if (!isDbEnabled()) {
     return persistJsonTerminalRestoreAudit(log, filename, original);
   }
-  ensureAuditHmacChain(getDb());
+  const mainDb = getDb();
+  const mainProjection = mainAuditProjectionForRestore(mainDb);
+  if (auditHmacChainTables(mainDb)) ensureAuditHmacChain(mainDb);
   // Verify the authoritative main table before accepting an ID into the
-  // sidecar. Never loosen the main SQLite write reservation for this event.
-  const main = getDb().prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
-    target_type, target_id, action, result, timestamp, details_json, seq, prev_hash, hmac
-    FROM audit_logs WHERE id=?`).get(log.id);
+  // sidecar. Pre-v12 primaries have no chain to verify; their durable restore
+  // outcome stays in the FULL sidecar until startup applies migration 12.
+  const main = mainDb.prepare(`SELECT ${mainProjection} FROM audit_logs WHERE id=?`).get(log.id);
   if (main && !sameAuditEvidence(rowToLog(main), log, true)) {
     throw new Error("Strict restore audit identity collision");
   }
@@ -892,6 +893,50 @@ function auditHmacChainTables(db) {
     throw new Error("Audit integrity chain schema is incomplete");
   }
   return true;
+}
+
+function mainAuditProjectionForRestore(db) {
+  const required = [
+    "id", "event_type", "severity", "actor_username", "actor_ip", "target_type",
+    "target_id", "action", "result", "timestamp", "details_json",
+  ];
+  const chain = ["seq", "prev_hash", "hmac"];
+  const auditTable = db.prepare("SELECT type FROM sqlite_master WHERE name='audit_logs'").get();
+  if (auditTable?.type !== "table") throw Error("SQLite audit database has an invalid audit schema");
+  const columns = new Set(db.prepare("PRAGMA table_info(audit_logs)").all().map(({ name }) => name));
+  if (required.some((column) => !columns.has(column))) {
+    throw Error("SQLite audit database has an invalid audit schema");
+  }
+  const chainColumns = chain.filter((column) => columns.has(column)).length;
+  if (chainColumns !== 0 && chainColumns !== chain.length) {
+    throw Error("SQLite audit database has an incomplete audit chain schema");
+  }
+  const hasChainTables = auditHmacChainTables(db);
+  const migrationsTable = db.prepare("SELECT type FROM sqlite_master WHERE name='schema_migrations'").get();
+  if (migrationsTable && migrationsTable.type !== "table") {
+    throw Error("SQLite audit database has an invalid migration schema");
+  }
+  const auditChainMigration = migrationsTable
+    ? db.prepare("SELECT 1 FROM schema_migrations WHERE version=12").get()
+    : null;
+  const strictMarker = db.prepare("SELECT type FROM sqlite_master WHERE name='rootark_strict_sync_audit_mode'").get();
+  if (strictMarker && strictMarker.type !== "table") {
+    throw Error("SQLite audit database has an invalid strict audit marker");
+  }
+  if (chainColumns === 0 && hasChainTables) {
+    throw Error("SQLite audit database has an incomplete audit chain schema");
+  }
+  if (chainColumns === 0 && strictMarker) {
+    throw Error("Strict SQLite restore is missing its audit chain schema");
+  }
+  if (chainColumns === 0 && auditChainMigration) {
+    throw Error("Audit integrity chain schema is missing after migration 12");
+  }
+  if (chainColumns === chain.length && !hasChainTables) {
+    throw Error("SQLite audit database has an incomplete audit chain schema");
+  }
+  // Migration 12 adds these fields; valid older backups project them as NULL.
+  return [...required, ...chain.map((column) => columns.has(column) ? column : "NULL AS " + column)].join(", ");
 }
 
 function writeAuditChainState(db, state, key) {
@@ -1743,7 +1788,8 @@ function saveAuditLogs(entries = {}) {
 
 module.exports = { loadAuditLogs, saveAuditLogs, appendAuditLogs, deferAuditLog, deferIfStrictSyncWriter,
   preparePendingAuditJournal, ensurePendingAuditDatabase, archiveAuditLogs, loadArchivedAuditLogs,
-  normalizeMainAuditLog, hasMainAuditTableForRestore, loadAllAuditEvidenceForRestore, persistTerminalRestoreAudit,
+  normalizeMainAuditLog, hasMainAuditTableForRestore, mainAuditProjectionForRestore,
+  loadAllAuditEvidenceForRestore, persistTerminalRestoreAudit,
   appendJsonArchiveLogs, writeJsonArchiveBackupSnapshot: jsonArchiveStore.writeJsonArchiveBackupSnapshot,
   rowToLog, withJsonAuditLock, readJsonAuditHistory, persistJsonAuditFile, MAX_DEFERRED_AUDITS,
   hasMigratedJsonArchive, forEachMigratedJsonArchivedAudit, migratedJsonArchiveEvent,

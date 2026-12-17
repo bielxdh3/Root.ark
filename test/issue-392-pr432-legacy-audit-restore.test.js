@@ -29,12 +29,9 @@ test("restore accepts a valid SQLite backup whose audit schema predates migratio
     const backup = require(${JSON.stringify(path.join(project, "services", "backupService"))});
     const backupRepository = require(${JSON.stringify(path.join(project, "repositories", "backupRepository"))});
     const restore = require(${JSON.stringify(path.join(project, "services", "restoreService"))});
-    const { createSyncSqliteAccountWriteFence } =
-      require(${JSON.stringify(path.join(project, "src", "services", "syncSqliteAccountWriteFence"))});
 
     (async () => {
       runMigrations({ backup: false });
-      createSyncSqliteAccountWriteFence();
       const saved = await backup.createBackup({ createdBy: "fixture" });
       const legacyPath = path.join(process.cwd(), "legacy-pre-v12.sqlite");
       await getDb().backup(legacyPath);
@@ -100,6 +97,7 @@ test("restore accepts a valid SQLite backup whose audit schema predates migratio
 
       const outcome = await restore.restoreBackup(saved.id, { confirmation: "RESTORE" });
       assert.equal(outcome.restartRecommended, true);
+      assert.equal(outcome.restoreOutcomeRecorded, true, "restore outcome must reach the durable audit sidecar");
       const restored = new Database(process.env.DATABASE_URL, { readonly: true, fileMustExist: true });
       try {
         const row = restored.prepare("SELECT id,event_type FROM audit_logs WHERE id=?").get("pre-v12-audit-row");
@@ -109,6 +107,20 @@ test("restore accepts a valid SQLite backup whose audit schema predates migratio
       } finally {
         restored.close();
       }
+      const coordinatorPath = path.join(process.cwd(), "data", ".rootark-restore-coordinator.json");
+      const coordinator = JSON.parse(fs.readFileSync(coordinatorPath, "utf8"));
+      assert.equal(coordinator.phase, "restart_required");
+      assert.equal(auditRepository.persistTerminalRestoreAudit(coordinator),
+        "restore-outcome-" + coordinator.transactionId, "terminal audit persistence must be idempotent");
+      getDb().prepare("INSERT INTO schema_migrations (version,name,applied_at) VALUES (?,?,?)")
+        .run(12, "audit_event_hmac_chain", "2026-12-17T00:00:00.000Z");
+      assert.throws(() => auditRepository.persistTerminalRestoreAudit(coordinator),
+        /Audit integrity chain schema is missing after migration 12/);
+      getDb().prepare("DELETE FROM schema_migrations WHERE version=12").run();
+      getDb().exec("CREATE TABLE rootark_strict_sync_audit_mode (id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode='append_only'));"
+        + "INSERT INTO rootark_strict_sync_audit_mode VALUES (1,'append_only')");
+      assert.throws(() => auditRepository.persistTerminalRestoreAudit(coordinator),
+        /Strict SQLite restore is missing its audit chain schema/);
       console.log("PRE_V12_AUDIT_RESTORE_OK");
     })().catch((error) => { console.error(error); process.exitCode = 1; });
   `;

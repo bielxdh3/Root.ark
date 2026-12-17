@@ -186,10 +186,9 @@ function persistWholeRestoreTerminalAudit(coordinator) {
       }
     } finally { probe.close(); }
   }
-  // JSON mode persists the same deterministic outcome atomically in the
-  // restored JSON audit history, before coordinator removal.
-  auditRepository.persistTerminalRestoreAudit(coordinator);
-  return true;
+  // Persist the deterministic outcome to SQLite's FULL sidecar or the JSON
+  // audit history before allowing coordinator cleanup.
+  return auditRepository.persistTerminalRestoreAudit(coordinator) !== false;
 }
 
 function requiresProviderOrphanPolicyAtStartup(startupState) {
@@ -2449,24 +2448,6 @@ function sameAuditEvidence(left, right, mainStructured = false) {
   return auditRepository.sameAuditEvidence(left, right, mainStructured);
 }
 
-function mainAuditProjectionForRestore(db) {
-  const required = [
-    "id", "event_type", "severity", "actor_username", "actor_ip", "target_type",
-    "target_id", "action", "result", "timestamp", "details_json",
-  ];
-  const chain = ["seq", "prev_hash", "hmac"];
-  const columns = new Set(db.prepare("PRAGMA table_info(audit_logs)").all().map(({ name }) => name));
-  if (required.some((column) => !columns.has(column))) {
-    throw Error("Selected SQLite backup has an invalid audit schema");
-  }
-  const chainColumns = chain.filter((column) => columns.has(column)).length;
-  if (chainColumns !== 0 && chainColumns !== chain.length) {
-    throw Error("Selected SQLite backup has an incomplete audit chain schema");
-  }
-  // Migration 12 adds these fields; older valid backups project them as NULL.
-  return [...required, ...chain.map((column) => columns.has(column) ? column : "NULL AS " + column)].join(", ");
-}
-
 function collectCurrentSqliteAuditEvidence() {
   // Both enrolled and older unmarked SQLite journals hold acknowledged
   // evidence. Include pending, active and historical records before restore.
@@ -2738,7 +2719,7 @@ function restoreStrictAuditSidecar(archive, currentEvidence, transactionId) {
       const exists = db.prepare("SELECT event FROM archived_audit WHERE id=?");
       const pending = db.prepare("SELECT event FROM pending_audit WHERE id=?");
       const main = auditRepository.hasMainAuditTableForRestore(primary)
-        ? primary.prepare("SELECT " + mainAuditProjectionForRestore(primary) + " FROM audit_logs WHERE id=?")
+        ? primary.prepare("SELECT " + auditRepository.mainAuditProjectionForRestore(primary) + " FROM audit_logs WHERE id=?")
         : null;
       const put = db.prepare("INSERT INTO archived_audit (id,event) VALUES (?,?) ON CONFLICT(id) DO NOTHING");
       const putPending = db.prepare("INSERT INTO pending_audit (id,event) VALUES (?,?) ON CONFLICT(id) DO NOTHING");
