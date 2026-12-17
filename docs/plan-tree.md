@@ -950,3 +950,10 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 - [NOT A CLOSURE] Issue #68 remains open and partial. This candidate does not add folder/object sets, `list`/`add`/`upload`, cloud or encrypted-file bearer links, anonymous protected-ZK links, or recipient-bound local links. Independent custody, physical-device acceptance, and production proxy/log behavior were not validated in this task and are not treated as barriers to this code change.
 
 **NEXT:** confirm the candidate route tests on the PR's hosted checks and review the remaining unsupported scopes and policy boundaries before any issue-closure decision.
+
+## 2026-12-17 Issue #392 PR #433 F169 audit-retention race
+
+- **[CONFIRMED P2]** The PR review found that saveAuditLogsImpl read archived IDs from the sidecar before obtaining the primary SQLite writer reservation. An overlapping archive could commit and prune that ID before the stale snapshot wrote it back.
+- **[IMPLEMENTED / RED-GREEN]** Audit saves and archival now reserve the primary writer before consulting or updating the sidecar. A disposable cross-process regression pauses a stale snapshot after its archive lookup, overlaps an archive attempt, and verifies the archived ID remains out of the primary table and present in the durable sidecar. It failed on the prior implementation and passes with the fix.
+- **[LOCAL VALIDATION]** The issue #392 audit regression file passed **3/3**. The related strict audit, collision, backup, restore, and migrated-pending cleanup files passed **31/31** sequentially. An earlier parallel run timed out two 50-second restore subprocesses; both tests passed individually and in the sequential run.
+- **[LIMITS]** This checkpoint changes no UI and does not close Issue #392 or authorize merge, deployment, or release.

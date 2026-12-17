@@ -12,7 +12,7 @@ const { resolveRuntimePath } = require("../src/runtime-paths");
 const { renameSyncWithWindowsEpermRetry } = require("../src/fs-atomic-rename");
 const { findArchivedRestoreAuditMatches } = require("./jsonAuditArchiveScanner");
 const jsonArchiveStore = require("./jsonAuditArchiveStore");
-const { jsonStringify, runWrite, safeJsonParse } = require("./repositoryUtils");
+const { jsonStringify, safeJsonParse } = require("./repositoryUtils");
 const { withJsonAuditLock } = require("./jsonAuditLock");
 const MAX_DEFERRED_AUDITS = 4096;
 // The archival record is deliberately retained, but its capacity is finite.
@@ -230,69 +230,69 @@ function ensurePendingAuditDatabase() {
 function archiveAuditLogs(logs) {
   if (!Array.isArray(logs) || !logs.length) return;
   try {
-    assertNoStrictAuditRestore();
-    const mainDb = getDb();
-    const toArchive = [];
-    for (const log of logs) {
-      const migrated = migratedJsonArchiveEvent(mainDb, log?.id);
-      if (migrated) {
-        if (!sameAuditEvidence(migrated, log)) {
+    const primary = getDb();
+    primary.transaction(() => {
+      assertNoStrictAuditRestore();
+      const toArchive = [];
+      for (const log of logs) {
+        const migrated = migratedJsonArchiveEvent(primary, log?.id);
+        if (migrated) {
+          if (!sameAuditEvidence(migrated, log)) {
+            throw Error("Migrated JSON audit identity collision");
+          }
+        } else toArchive.push(log);
+      }
+      if (!toArchive.length) return;
+      // Reserve the primary writer before consulting the sidecar so audit
+      // retention and snapshot saves observe one serialized archive state.
+      const existing = primary.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
+        target_type, target_id, action, result, timestamp, details_json FROM audit_logs WHERE id=?`);
+      for (const log of toArchive) {
+        const prior = migratedJsonArchiveEvent(primary, log?.id);
+        if (prior && !sameAuditEvidence(prior, log)) {
           throw Error("Migrated JSON audit identity collision");
         }
-      } else toArchive.push(log);
-    }
-    if (!toArchive.length) return;
-    // Reject a conflicting main-table ID BEFORE making the candidate archive
-    // event durable in the independent sidecar. The post-archive prune repeats
-    // this check against any concurrent main-table changes.
-    const primary = getDb();
-    const existing = primary.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
-      target_type, target_id, action, result, timestamp, details_json FROM audit_logs WHERE id=?`);
-    for (const log of toArchive) {
-      const prior = migratedJsonArchiveEvent(primary, log?.id);
-      if (prior && !sameAuditEvidence(prior, log)) {
-        throw Error("Migrated JSON audit identity collision");
-      }
-      const main = existing.get(log?.id);
-      if (main && !sameAuditEvidence(rowToLog(main), log, true)) {
-        throw Error("Audit archive collision has divergent evidence");
-      }
-    }
-    withPendingAuditDb((db) => {
-      const insert = db.prepare("INSERT INTO archived_audit(id,event) VALUES (?,?) ON CONFLICT(id) DO NOTHING");
-      const clear = db.prepare("DELETE FROM pending_audit WHERE id=?");
-      db.transaction(() => {
-        assertNoStrictAuditRestore();
-        const size = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(event AS BLOB))),0) AS bytes FROM archived_audit").get();
-        let count = size.n;
-        let bytes = size.bytes;
-        const exists = db.prepare("SELECT event FROM archived_audit WHERE id=?");
-        const pending = db.prepare("SELECT event FROM pending_audit WHERE id=?");
-        for (const log of toArchive) {
-          if (typeof log?.id !== "string" || !log.id || log.id.length > 128) {
-            throw new TypeError("Invalid archived audit ID");
-          }
-          const serialized = JSON.stringify(log);
-          if (Buffer.byteLength(serialized) > 64 * 1024) throw new Error("Archived audit too large");
-          const archivedEvent = exists.get(log.id);
-          const pendingEvent = pending.get(log.id);
-          if ((archivedEvent && !sameAuditEvidence(JSON.parse(archivedEvent.event), log))
-            || (pendingEvent && !sameAuditEvidence(JSON.parse(pendingEvent.event), log))) {
-            throw Error("Strict audit collision has divergent evidence");
-          }
-          if (!archivedEvent) {
-            if (++count > MAX_ARCHIVED_AUDITS || (bytes += Buffer.byteLength(serialized)) > MAX_ARCHIVED_BYTES) {
-              throw Object.assign(new Error("Durable audit archive capacity reached: operator action required"), {
-                code: "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
-              });
-            }
-          }
-          insert.run(log.id, serialized);
-          clear.run(log.id);
+        const main = existing.get(log?.id);
+        if (main && !sameAuditEvidence(rowToLog(main), log, true)) {
+          throw Error("Audit archive collision has divergent evidence");
         }
-      })();
-    });
-    pruneArchivedAuditRows(toArchive);
+      }
+      withPendingAuditDb((db) => {
+        const insert = db.prepare("INSERT INTO archived_audit(id,event) VALUES (?,?) ON CONFLICT(id) DO NOTHING");
+        const clear = db.prepare("DELETE FROM pending_audit WHERE id=?");
+        db.transaction(() => {
+          assertNoStrictAuditRestore();
+          const size = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(event AS BLOB))),0) AS bytes FROM archived_audit").get();
+          let count = size.n;
+          let bytes = size.bytes;
+          const exists = db.prepare("SELECT event FROM archived_audit WHERE id=?");
+          const pending = db.prepare("SELECT event FROM pending_audit WHERE id=?");
+          for (const log of toArchive) {
+            if (typeof log?.id !== "string" || !log.id || log.id.length > 128) {
+              throw new TypeError("Invalid archived audit ID");
+            }
+            const serialized = JSON.stringify(log);
+            if (Buffer.byteLength(serialized) > 64 * 1024) throw new Error("Archived audit too large");
+            const archivedEvent = exists.get(log.id);
+            const pendingEvent = pending.get(log.id);
+            if ((archivedEvent && !sameAuditEvidence(JSON.parse(archivedEvent.event), log))
+              || (pendingEvent && !sameAuditEvidence(JSON.parse(pendingEvent.event), log))) {
+              throw Error("Strict audit collision has divergent evidence");
+            }
+            if (!archivedEvent) {
+              if (++count > MAX_ARCHIVED_AUDITS || (bytes += Buffer.byteLength(serialized)) > MAX_ARCHIVED_BYTES) {
+                throw Object.assign(new Error("Durable audit archive capacity reached: operator action required"), {
+                  code: "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
+                });
+              }
+            }
+            insert.run(log.id, serialized);
+            clear.run(log.id);
+          }
+        })();
+      });
+      pruneArchivedAuditRows(toArchive);
+    }).immediate();
   } catch (error) {
     if (["SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_BUSY_SNAPSHOT"].includes(error?.code)) {
       throw Object.assign(new Error("Durable audit archive busy", { cause: error }), {
@@ -864,13 +864,13 @@ function saveAuditLogsImpl(entries = {}) {
       code: "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
     });
   }
-  // Probe only IDs relevant to the current main table/snapshot. Avoid
-  // scanning 100k archive tombstones and issuing 100k DELETEs per request.
-  const candidates = [...db.prepare("SELECT id FROM audit_logs").all().map(({ id }) => id),
-    ...logs.map(({ id }) => id)];
-  const archived = archivedAuditIds(candidates);
-  runWrite(db, () => {
+  db.transaction(() => {
     assertNoStrictAuditRestore();
+    // Reserve the primary writer before consulting the sidecar. Otherwise an
+    // overlapping archive can prune after this snapshot check and be reinserted.
+    const candidates = [...db.prepare("SELECT id FROM audit_logs").all().map(({ id }) => id),
+      ...logs.map(({ id }) => id)];
+    const archived = archivedAuditIds(candidates);
     // Physical retention: every archive ID is already durably held on the
     // separate FULL journal, so the primary table need not grow forever.
     const archivedEvents = archived.size
@@ -943,7 +943,7 @@ function saveAuditLogsImpl(entries = {}) {
         row.detailsJson
       );
     }
-  });
+  }).immediate();
   // A crash after main commit but before sidecar removal is safe: load
   // deduplicates by id, and the next successful save can retry deletion.
   if (fs.existsSync(auditJournalPath())) {
