@@ -963,3 +963,10 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 - **[CONFIRMED P3 / RED-GREEN]** `db:migrate` now loads the local `.env` before importing database modules and enforcing `DB_ENABLED`. The README setup step explicitly enables SQLite with `DB_ENABLED=true`; a disposable CLI regression failed before the fix with `DATABASE_DISABLED` and passes afterward.
 - **[LOCAL VALIDATION]** The migration CLI regression and existing disabled-storage/import guards passed **3/3**; `npm run validate:syntax` checked **995** JavaScript files with **0 failures**; `git diff --check` passed. A full `npm test` run did not complete: after 20 reported failing tests it produced no new output for over seven minutes and was stopped without a final summary. Exact-head hosted CI remains the complete-suite gate.
 - **[LIMITS]** No UI or user data was changed. Issue #392 remains open; this work does not authorize PR merge, deployment, or release.
+
+## 2026-12-17 Issue #392 PR #433 master-key readiness parity
+
+- **[CONFIRMED P2 / RED-GREEN]** `/ready` accepted a legacy persisted master key with POSIX mode `0644`, an invalid environment value when a valid file existed, and a non-canonical Base64 value that runtime rejects.
+- **[IMPLEMENTED]** Readiness now uses the runtime key reader with `createIfMissing: false`, sharing environment precedence, key formats, canonical Base64 validation, persisted-file validation, and POSIX `0600` enforcement without creating a key. README documents changing an existing key's permissions in place while preserving its bytes.
+- **[LOCAL VALIDATION]** `node --test test/phase14-deployment-resilience.test.js test/server-master-key.test.js` passed **18/18** with **1 Windows-only skip**; `npm run validate:syntax` checked **995** files with **0 failures**; `git diff --check` passed. The readiness mode regression uses a disposable file and a controlled POSIX platform value on Windows.
+- **[LIMITS]** Native POSIX CI remains the check for platform file-mode behavior. No UI, user data, deployment, or issue state was changed.
