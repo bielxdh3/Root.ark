@@ -1688,8 +1688,8 @@ function appendAuditLogUnlocked(log, sqliteAudit) {
     entries.logs = retained;
   }
 
-  archiveAuditLogs(expired, !sqliteAudit);
   try {
+    archiveAuditLogs(expired, !sqliteAudit);
     saveAuditLogs(entries);
   } catch (error) {
     // The backup can acquire BEGIN IMMEDIATE after our initial writer probe.
