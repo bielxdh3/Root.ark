@@ -128,6 +128,65 @@ test("legacy public-share management revokes a SQLite-backed link transactionall
   assert.equal((await request(port, `/share/${legacyToken}`)).status, 404);
 });
 
+test("legacy fallback revocation writes only fallback JSON when database mirroring is disabled", {
+  timeout: 60_000,
+}, async (t) => {
+  const { authed, getAuthed, dataDir } = await startFixture(t, "sqlite");
+  const Database = require("better-sqlite3");
+  const foreignToken = crypto.randomBytes(24).toString("hex");
+  const foreignDigest = publicShareId(foreignToken);
+  const fallbackDigest = "d".repeat(64);
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+  const database = new Database(path.join(dataDir, "rootark.sqlite"));
+  try {
+    database.prepare(`INSERT OR IGNORE INTO folders
+      (id, name, created_by, created_at, updated_at, allowed_users_json, is_root)
+      VALUES ('root', 'Root', 'system', ?, ?, '[]', 1)`)
+      .run(createdAt, createdAt);
+    database.prepare(`INSERT INTO public_links
+      (token, folder_id, file_name, created_by, created_at, expires_at,
+       max_views, views, metadata_json, permissions_json, revoked_at)
+      VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, NULL, NULL)`)
+      .run(foreignToken, "root", FILE_NAME, "other", createdAt, expiresAt,
+        JSON.stringify({ createdBy: "other", folderId: "root", fileName: FILE_NAME,
+          createdAt, expiresAt, downloads: 0, maxDownloads: 0 }));
+  } finally {
+    database.close();
+  }
+
+  const linksPath = path.join(dataDir, "public-links.json");
+  const fallbackLinks = JSON.parse(fs.readFileSync(linksPath, "utf8"));
+  fallbackLinks[fallbackDigest] = {
+    folderId: "root", fileName: FILE_NAME, createdAt, expiresAt,
+    createdBy: "admin", views: 0, maxViews: 0, downloads: 0, maxDownloads: 0,
+  };
+  fs.writeFileSync(linksPath, JSON.stringify(fallbackLinks));
+
+  const listed = await getAuthed("/share/manage");
+  assert.equal(listed.status, 200, listed.body);
+  assert.ok(JSON.parse(listed.body).shares.some((share) => share.id === fallbackDigest),
+    "the selected hashed link is present only in the JSON fallback");
+
+  const revoked = await authed(`/share/manage/${fallbackDigest}`, {}, "DELETE");
+  assert.equal(revoked.status, 204, revoked.body);
+
+  const persisted = JSON.parse(fs.readFileSync(linksPath, "utf8"));
+  assert.equal(Object.hasOwn(persisted, fallbackDigest), false,
+    "revocation removes the selected fallback record");
+  assert.equal(Object.hasOwn(persisted, foreignDigest), false,
+    "SQLite-only records from another owner are never copied into fallback JSON");
+  const check = new Database(path.join(dataDir, "rootark.sqlite"), { readonly: true });
+  try {
+    assert.equal(check.prepare("SELECT revoked_at FROM public_links WHERE token = ?")
+      .get(foreignToken)?.revoked_at, null,
+    "revoking the selected JSON fallback does not change another owner's SQLite link");
+  } finally {
+    check.close();
+  }
+});
+
 test("legacy public-share access stops when its creator loses current file access", {
   timeout: 60_000,
 }, async (t) => {
@@ -190,6 +249,29 @@ test("public-share rate limits use separate operation buckets", {
   });
   assert.equal(throttledExchange.status, 429,
     "the same operation bucket still enforces its limit");
+});
+
+test("public-share capability aliases and legacy links have independent HTTP view budgets", {
+  timeout: 60_000,
+}, async (t) => {
+  const { authed, legacyToken, port, origin, publicPost } = await startFixture(t, "json", {
+    ROUTE_RATE_LIMIT_MAX: "1",
+  });
+  const created = await authed("/share/capabilities", {
+    name: FILE_NAME, folderId: "root", expiresInMinutes: 60,
+    permissions: ["view"], maxViews: 0,
+  });
+  assert.equal(created.status, 201, created.body);
+  const capabilityToken = JSON.parse(created.body).token;
+  const capabilityView = await publicPost(capabilityToken, "view");
+  assert.equal(capabilityView.status, 200, capabilityView.body);
+
+  const legacyView = await request(port, `/share/${legacyToken}/view`, {
+    method: "POST",
+    headers: { origin },
+  });
+  assert.equal(legacyView.status, 200, legacyView.body,
+    "a capability alias request must not consume the legacy link's view budget");
 });
 
 for (const mode of ["json", "sqlite"]) {

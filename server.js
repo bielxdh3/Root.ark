@@ -6597,7 +6597,8 @@ function shareRateLimitOperation(req) {
   if (routePath === "/share/capabilities/:token") return "capability-revoke";
   const legacyRoute = /^\/share\/:token(?:\/(password|status|view|download|preview|file|qr))?$/.exec(routePath);
   if (legacyRoute) {
-    const namespace = req.capabilityAlias ? "capability" : "legacy";
+    const namespace = /^[a-f0-9]{32}$/.test(String(req.params?.token || ""))
+      ? "capability" : "legacy";
     return `${namespace}-${legacyRoute[1] || "open"}`;
   }
   return `other-${String(req.method || "get").toLowerCase()}`;
@@ -13408,17 +13409,33 @@ app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission(
     const revoked = publicLinksRepository.revokePublicLink(tokenOrDigest, req.user.username, link);
     if (revoked.status !== "ok") return res.status(404).json({ error: "Link indisponivel." });
     broadcastDataChanged("shares");
+  } else if (shouldUseDatabase()) {
+    // A digest-only fallback cannot produce a SQLite tombstone; persist only its JSON document.
+    if (!shouldReadJsonFallback() || !fs.existsSync(PUBLIC_LINKS_FILE)) {
+      return res.status(404).json({ error: "Link indisponivel." });
+    }
+    let fallbackEntries;
+    try {
+      fallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
+    } catch {
+      return res.status(404).json({ error: "Link indisponivel." });
+    }
+    if (!fallbackEntries || typeof fallbackEntries !== "object" || Array.isArray(fallbackEntries)) {
+      return res.status(404).json({ error: "Link indisponivel." });
+    }
+    const fallbackKey = publicLinkEntryKey(fallbackEntries, tokenOrDigest);
+    const fallbackLink = fallbackKey ? fallbackEntries[fallbackKey] : null;
+    if (!fallbackLink || fallbackLink.shareKind === "capability-v1"
+      || fallbackLink.createdBy !== req.user.username
+      || publicShareManagementId(fallbackKey) !== shareId) {
+      return res.status(404).json({ error: "Link indisponivel." });
+    }
+    delete fallbackEntries[fallbackKey];
+    writePublicLinksJson(fallbackEntries);
+    broadcastDataChanged("shares");
   } else {
     delete entries[tokenOrDigest];
-    if (shouldUseDatabase()) {
-      // A hashed JSON fallback has no recoverable bearer with which to create
-      // a SQLite tombstone. Persist this exact owner-authorized removal even
-      // when routine database-to-JSON mirroring is disabled.
-      writePublicLinksJson(entries);
-      broadcastDataChanged("shares");
-    } else {
-      savePublicLinks(entries);
-    }
+    savePublicLinks(entries);
   }
   auditLog("share.revoked", getAuditActor(req),
     { type: "public_link", id: shareId }, "revoked", "success", { scope: "legacy_link" });

@@ -58,7 +58,7 @@ test("public-share delivery rejects a creator who no longer has listFiles", () =
   assert.equal(access.aclChecks, 0, "the issuer permission is checked before the file ACL");
 });
 
-test("share rate-limit categories follow Express's matched route", () => {
+test("share rate-limit categories follow Express's matched route and alias format", () => {
   const classify = vm.runInNewContext(`(${extractFunction(
     serverSource,
     "function shareRateLimitOperation(req) {",
@@ -78,7 +78,7 @@ test("share rate-limit categories follow Express's matched route", () => {
   assert.equal(classify({
     path: "/share/opaque-handle/file/",
     route: { path: "/share/:token/file" },
-    capabilityAlias: true,
+    params: { token: "0123456789abcdef0123456789abcdef" },
     method: "POST",
   }), "capability-file");
 });
