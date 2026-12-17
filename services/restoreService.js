@@ -2441,6 +2441,28 @@ function validateStrictAuditRestoreArchive(extractedRoot, manifest) {
       () => strictAudit.verifyAuditDatabase(source), "Strict audit sidecar is invalid"
     );
   }
+  const restoredPrimary = new Database(primary, { readonly: true, fileMustExist: true });
+  let restoredSidecar;
+  try {
+    if (included) restoredSidecar = new Database(source, { readonly: true, fileMustExist: true });
+    const sidecarEvents = (table) => restoredSidecar
+      ? (function* readSidecarEvents() {
+        for (const { id, event } of restoredSidecar.prepare(`SELECT id,event FROM ${table} ORDER BY rowid`).iterate()) {
+          const log = JSON.parse(event);
+          if (log?.id !== id) throw Error("Strict audit sidecar identity mismatch");
+          yield log;
+        }
+      })()
+      : [];
+    validateExtractedArchiveData(
+      () => auditRepository.verifyAuditHmacChainForRestore(
+        restoredPrimary, sidecarEvents("archived_audit"), sidecarEvents("pending_audit")),
+      "Strict audit chain state is invalid"
+    );
+  } finally {
+    try { restoredSidecar?.close(); }
+    finally { restoredPrimary.close(); }
+  }
   return { source: included ? source : null, primary, strict: archiveStrict, liveStrict };
 }
 
@@ -2798,7 +2820,11 @@ function restoreStrictAuditSidecar(archive, currentEvidence, transactionId) {
           // The chain state lives in the selected primary SQLite file. The
           // staged sidecar carries signed events that must be included in the
           // restored primary's verified head before either file is installed.
-          auditRepository.reconcileAuditHmacChainState(primary, archivedLogs, pendingLogs());
+          auditRepository.reconcileAuditHmacChainState(primary, archivedLogs, pendingLogs(), {
+            // The selected archive's exact state/history pair was verified
+            // before pre-images; current evidence now extends that head.
+            allowVerifiedExtension: true,
+          });
         }
       }
     } finally {

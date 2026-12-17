@@ -916,8 +916,8 @@ function mainAuditProjectionForRestore(db) {
   if (migrationsTable && migrationsTable.type !== "table") {
     throw Error("SQLite audit database has an invalid migration schema");
   }
-  const auditChainMigration = migrationsTable
-    ? db.prepare("SELECT 1 FROM schema_migrations WHERE version=12").get()
+  const schemaVersion = migrationsTable
+    ? db.prepare("SELECT MAX(version) AS version FROM schema_migrations").get()?.version
     : null;
   const strictMarker = db.prepare("SELECT type FROM sqlite_master WHERE name='rootark_strict_sync_audit_mode'").get();
   if (strictMarker && strictMarker.type !== "table") {
@@ -926,11 +926,12 @@ function mainAuditProjectionForRestore(db) {
   if (chainColumns === 0 && hasChainTables) {
     throw Error("SQLite audit database has an incomplete audit chain schema");
   }
-  if (chainColumns === 0 && strictMarker) {
-    throw Error("Strict SQLite restore is missing its audit chain schema");
-  }
-  if (chainColumns === 0 && auditChainMigration) {
+  if (chainColumns === 0 && Number.isSafeInteger(schemaVersion) && schemaVersion >= 12) {
     throw Error("Audit integrity chain schema is missing after migration 12");
+  }
+  if (chainColumns === 0 && strictMarker
+    && (!Number.isSafeInteger(schemaVersion) || schemaVersion < 1 || schemaVersion >= 12)) {
+    throw Error("Strict SQLite restore is missing its audit chain schema");
   }
   if (chainColumns === chain.length && !hasChainTables) {
     throw Error("SQLite audit database has an incomplete audit chain schema");
@@ -1104,24 +1105,33 @@ function ensureAuditHmacChainForAppend(db) {
   }
 }
 
-function verifyAuditHmacChain(db, key = getAuditHmacKey()) {
+function verifyAuditHmacChainSnapshot(db, key = getAuditHmacKey(), historyOptions = {}) {
   try {
     const state = readAuditChainState(db);
     if (!state) throw new Error("Audit integrity chain state missing");
     verifyAuditChainEnrollment(readAuditChainEnrollment(db), key);
     verifyAuditChainState(state, key);
-    const history = collectAuditChainEntries(db);
+    const history = collectAuditChainEntries(db, historyOptions);
     const head = verifyAuditChain(history.map(({ log }) => log), key);
     if (head.seq !== state.seq || head.headHash !== state.headHash || head.headId !== state.headId) {
       throw new Error("Audit integrity chain state does not match the persisted event history");
     }
-    return state;
+    return { state, head, history };
   } catch (error) {
     if (error?.code === "AUDIT_INTEGRITY_FAILED") throw error;
     throw Object.assign(new Error("Audit integrity verification failed", { cause: error }), {
       code: "AUDIT_INTEGRITY_FAILED",
     });
   }
+}
+
+function verifyAuditHmacChain(db, key = getAuditHmacKey()) {
+  return verifyAuditHmacChainSnapshot(db, key).state;
+}
+
+function verifyAuditHmacChainForRestore(db, archivedLogs = [], pendingLogs = []) {
+  if (!auditHmacChainTables(db)) return null;
+  return verifyAuditHmacChainSnapshot(db, getAuditHmacKey(), { archivedLogs, pendingLogs }).state;
 }
 
 function initializeAuditHmacChain(db, key) {
@@ -1208,11 +1218,26 @@ function validateAuditHmacChainAtStartup() {
   return ensureAuditHmacChain(getDb());
 }
 
-function reconcileAuditHmacChainState(db, archivedLogs, pendingLogs) {
+function reconcileAuditHmacChainState(db, archivedLogs, pendingLogs, { allowVerifiedExtension = false } = {}) {
   const key = getAuditHmacKey();
-  verifyAuditChainEnrollment(readAuditChainEnrollment(db), key);
-  const history = collectAuditChainEntries(db, { archivedLogs, pendingLogs });
-  const head = verifyAuditChain(history.map(({ log }) => log), key);
+  let history;
+  let head;
+  if (allowVerifiedExtension) {
+    const state = readAuditChainState(db);
+    verifyAuditChainEnrollment(readAuditChainEnrollment(db), key);
+    verifyAuditChainState(state, key);
+    history = collectAuditChainEntries(db, { archivedLogs, pendingLogs });
+    const sourceHistory = history.filter(({ log }) => log.seq <= state.seq);
+    const sourceHead = verifyAuditChain(sourceHistory.map(({ log }) => log), key);
+    if (sourceHead.seq !== state.seq || sourceHead.headHash !== state.headHash || sourceHead.headId !== state.headId) {
+      throw Object.assign(new Error("Audit integrity verification failed"), { code: "AUDIT_INTEGRITY_FAILED" });
+    }
+    head = verifyAuditChain(history.map(({ log }) => log), key);
+  } else {
+    const verified = verifyAuditHmacChainSnapshot(db, key, { archivedLogs, pendingLogs });
+    history = verified.history;
+    head = verified.head;
+  }
   const update = () => writeAuditChainState(db, head, key);
   if (db.inTransaction) return update();
   return db.transaction(update).immediate();
@@ -1793,5 +1818,6 @@ module.exports = { loadAuditLogs, saveAuditLogs, appendAuditLogs, deferAuditLog,
   appendJsonArchiveLogs, writeJsonArchiveBackupSnapshot: jsonArchiveStore.writeJsonArchiveBackupSnapshot,
   rowToLog, withJsonAuditLock, readJsonAuditHistory, persistJsonAuditFile, MAX_DEFERRED_AUDITS,
   hasMigratedJsonArchive, forEachMigratedJsonArchivedAudit, migratedJsonArchiveEvent,
-  reconcileAuditHmacChainState, signAuditRestoreEvidence, appendMigratedJsonArchiveEventsToChain,
+  reconcileAuditHmacChainState, verifyAuditHmacChainForRestore, signAuditRestoreEvidence,
+  appendMigratedJsonArchiveEventsToChain,
   sameAuditEvidence, validateAuditHmacChainAtStartup };
