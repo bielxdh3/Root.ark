@@ -28,8 +28,8 @@ try {
     throw 'The checkout parent must remain inside RUNNER_WORKSPACE.'
   }
 
-  # Restrict only the checkout and its direct container; the native guard checks higher ancestors.
-  $targets = @($workspaceParent.FullName, $workspace)
+  # Restrict only RUNNER_WORKSPACE and the checkout path below it; the native guard checks higher ancestors.
+  $targets = @($runnerWorkspace, $workspaceParent.FullName, $workspace)
   $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
   $trustedSids = @(
     $currentSid,

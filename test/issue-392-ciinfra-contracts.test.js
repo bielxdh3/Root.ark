@@ -227,5 +227,5 @@ test("issue 392 F152: Windows workspace ACL preparation confines grants to trust
   ], { encoding: "utf8", windowsHide: true, timeout: 20_000, maxBuffer: 32 * 1024 });
   assert.equal(result.error?.code, undefined, "PowerShell ACL preparation must launch");
   assert.equal(result.status, 0, "PowerShell ACL preparation must succeed");
-  assert.equal(result.stdout.trim(), "WORKSPACE_ACL_PREPARED:2");
+  assert.equal(result.stdout.trim(), "WORKSPACE_ACL_PREPARED:3");
 });
