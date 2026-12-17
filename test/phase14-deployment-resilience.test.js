@@ -78,10 +78,12 @@ test("/ready rejects a legacy persisted master key with POSIX mode 0644", () => 
   const masterKeyFile = path.join(directory, "server-master.key");
   const keyBytes = "c".repeat(64);
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  let keyDescriptor = null;
   try {
     fs.writeFileSync(masterKeyFile, keyBytes, { mode: 0o600 });
     fs.chmodSync(masterKeyFile, 0o644);
-    const modeBeforeProbe = fs.statSync(masterKeyFile).mode & 0o777;
+    keyDescriptor = fs.openSync(masterKeyFile, "r");
+    const modeBeforeProbe = fs.fstatSync(keyDescriptor).mode & 0o777;
     assert.notEqual(modeBeforeProbe, 0o600);
 
     Object.defineProperty(process, "platform", { ...platformDescriptor, value: "linux" });
@@ -89,9 +91,10 @@ test("/ready rejects a legacy persisted master key with POSIX mode 0644", () => 
 
     assert.equal(response.statusCode, 503);
     assert.equal(response.value.checks.masterKey, "missing_or_invalid");
-    assert.equal(fs.readFileSync(masterKeyFile, "utf8"), keyBytes);
-    assert.equal(fs.statSync(masterKeyFile).mode & 0o777, modeBeforeProbe);
+    assert.equal(fs.readFileSync(keyDescriptor, "utf8"), keyBytes);
+    assert.equal(fs.fstatSync(keyDescriptor).mode & 0o777, modeBeforeProbe);
   } finally {
+    if (keyDescriptor !== null) fs.closeSync(keyDescriptor);
     Object.defineProperty(process, "platform", platformDescriptor);
     fs.rmSync(directory, { recursive: true, force: true });
   }
