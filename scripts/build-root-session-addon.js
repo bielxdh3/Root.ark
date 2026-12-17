@@ -28,6 +28,21 @@ function configuredWindowsToolchain(environment = process.env, fileExists = fs.e
   return { root, vcDir, vcvars };
 }
 
+function guardDiscoveredWindowsToolchain(vcvarsValue) {
+  const vcvars = path.resolve(vcvarsValue);
+  const vcDir = path.resolve(path.dirname(vcvars), "..", "..");
+  const root = path.dirname(vcDir);
+  const expectedVcvars = path.join(vcDir, "Auxiliary", "Build", "vcvars64.bat");
+  if (vcvars.toLowerCase() !== expectedVcvars.toLowerCase()) {
+    throw new Error("vswhere returned an unexpected Visual Studio toolchain path");
+  }
+  assertTrustedBuildDirectories(
+    [root, vcDir, vcvars],
+    ["visual-studio-install", "visual-studio-vc", "visual-studio-vcvars"]
+  );
+  return { root, vcDir, vcvars };
+}
+
 function retryTimedOutInspection(run) {
   if (typeof run !== "function") throw new TypeError("Windows ACL inspector runner must be a function");
   let result = run();
@@ -77,7 +92,8 @@ function assertTrustedBuildDirectories(directories, labels = []) {
     "  $systemSid = 'S-1-5-18'",
     "  $adminsSid = 'S-1-5-32-544'",
     "  $installerSid = (New-Object Security.Principal.NTAccount('NT SERVICE', 'TrustedInstaller')).Translate([Security.Principal.SecurityIdentifier]).Value",
-    "  $trustedSids = @($currentSid, $systemSid, $adminsSid)",
+    "  # Windows servicing may update OS-managed toolchains and is also an accepted owner.",
+    "  $trustedSids = @($currentSid, $systemSid, $adminsSid, $installerSid)",
     "  $trustedOwners = @($currentSid, $systemSid, $adminsSid, $installerSid)",
     "  $unsafeRights = [long]0x500D0152",
     "  foreach ($request in $requests) {",
@@ -211,6 +227,9 @@ function buildWindows() {
     vcvars = where.status === 0 ? where.stdout.trim().split(/\r?\n/).find(Boolean) : null;
   }
   if (!vcvars) throw new Error("vcvars64.bat not found");
+  if (!configuredToolchain) {
+    vcvars = guardDiscoveredWindowsToolchain(vcvars).vcvars;
+  }
   let nodeCache = findWindowsNodeCache();
   if (!nodeCache) {
     // Pin the header/lib helper: never resolve an unpinned compiler helper at build time.
@@ -270,4 +289,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { buildAddon, OUTPUT, assertTrustedBuildDirectories, configuredWindowsToolchain, retryTimedOutInspection, inspectorFailureMessage };
+module.exports = { buildAddon, OUTPUT, assertTrustedBuildDirectories, configuredWindowsToolchain, guardDiscoveredWindowsToolchain, retryTimedOutInspection, inspectorFailureMessage };

@@ -9,7 +9,8 @@ const path = require("node:path");
 const test = require("node:test");
 const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
 
-const { assertTrustedBuildDirectories } = require("../scripts/build-root-session-addon");
+const addonBuild = require("../scripts/build-root-session-addon");
+const { assertTrustedBuildDirectories } = addonBuild;
 
 function addEveryoneModify(directory, inheritOnly = false) {
   const encodedPath = Buffer.from(path.resolve(directory), "utf16le").toString("base64");
@@ -30,6 +31,75 @@ function addEveryoneModify(directory, inheritOnly = false) {
     timeout: 20_000,
   });
 }
+
+function addTrustedInstallerModify(directory) {
+  const encodedPath = Buffer.from(path.resolve(directory), "utf16le").toString("base64");
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$target = [System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('" + encodedPath + "'))",
+    "$acl = [System.IO.Directory]::GetAccessControl($target)",
+    "$installer = [System.Security.Principal.NTAccount]::new('NT SERVICE', 'TrustedInstaller').Translate([System.Security.Principal.SecurityIdentifier])",
+    "$rule = [System.Security.AccessControl.FileSystemAccessRule]::new($installer, [System.Security.AccessControl.FileSystemRights]::Modify, [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit', [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)",
+    "$acl.AddAccessRule($rule)",
+    "[System.IO.Directory]::SetAccessControl($target, $acl)",
+  ].join("; ");
+  const encodedCommand = Buffer.from(script, "utf16le").toString("base64");
+  return spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodedCommand], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 20_000,
+  });
+}
+
+function createDisposableBuildAclDirectory(t, prefix) {
+  const profileRoot = fs.realpathSync(os.homedir());
+  const directory = path.resolve(profileRoot, `${prefix}-${crypto.randomUUID()}`);
+  assert.ok(directory.toLowerCase().startsWith(`${profileRoot.toLowerCase()}${path.sep}`));
+  assert.ok(path.basename(directory).startsWith(`${prefix}-`));
+  assert.equal(fs.existsSync(directory), false, "disposable ACL fixture path must be new");
+  t.after(() => {
+    if (!fs.existsSync(directory)) return;
+    const resolvedDirectory = fs.realpathSync(directory);
+    assert.ok(resolvedDirectory.toLowerCase().startsWith(`${profileRoot.toLowerCase()}${path.sep}`),
+      "cleanup target must remain under the task-owned profile fixture root");
+    assert.ok(path.basename(resolvedDirectory).startsWith(`${prefix}-`), "cleanup target must keep the task-owned prefix");
+    fs.rmSync(resolvedDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  ensureWindowsChunkUploadRoot(directory);
+  return directory;
+}
+
+test("issue 392 F152: Windows servicing ACL is trusted on a disposable toolchain file", {
+  skip: process.platform !== "win32",
+}, (t) => {
+  const directory = createDisposableBuildAclDirectory(t, "rootark-addon-acl");
+  const toolchainFile = path.join(directory, "toolchain-probe.exe");
+  fs.writeFileSync(toolchainFile, "disposable toolchain ACL probe\n", "utf8");
+  assert.equal(addTrustedInstallerModify(directory).status, 0, "TrustedInstaller ACL fixture must be created");
+  assert.doesNotThrow(() => assertTrustedBuildDirectories([toolchainFile], ["trusted-installer-toolchain-file"]),
+    "TrustedInstaller may service the Windows toolchain without making it writable by ordinary principals");
+});
+
+test("issue 392 F152: a vswhere-selected toolchain path is accepted or rejected by ACL", {
+  skip: process.platform !== "win32",
+}, (t) => {
+  const directory = createDisposableBuildAclDirectory(t, "rootark-discovered-vs");
+  const vcvars = path.join(directory, "VC", "Auxiliary", "Build", "vcvars64.bat");
+  fs.mkdirSync(path.dirname(vcvars), { recursive: true });
+  fs.writeFileSync(vcvars, "@echo off\r\n", "utf8");
+  assert.deepEqual(addonBuild.guardDiscoveredWindowsToolchain(vcvars), {
+    root: path.resolve(directory),
+    vcDir: path.resolve(directory, "VC"),
+    vcvars: path.resolve(vcvars),
+  }, "a protected disposable toolchain path must pass the same guard");
+  assert.equal(addEveryoneModify(directory).status, 0, "disposable untrusted toolchain ACL fixture must be created");
+  assert.throws(() => addonBuild.guardDiscoveredWindowsToolchain(vcvars), (error) => {
+    assert.equal(error.code, "addon_build_path_untrusted");
+    assert.match(error.message, /path=visual-studio-install/);
+    assert.match(error.message, /reason=acl-writable-by-untrusted-principal/);
+    return true;
+  });
+});
 
 test("issue 392 F152: Windows addon build rejects unsafe ancestors with sanitized diagnostics", {
   skip: process.platform !== "win32",

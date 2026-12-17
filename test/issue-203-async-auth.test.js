@@ -199,7 +199,7 @@ async function withDavServer(fn) {
   fs.mkdirSync(path.join(dir, "data")); fs.mkdirSync(path.join(dir, "uploads"));
   const usersFile = path.join(dir, "data", "users.json");
   const password = randomTestPassword(14);
-  const writeUsers = (patch = {}, userPassword = password, file = usersFile) => fs.writeFileSync(file, JSON.stringify([{ username: "agent", password: bcrypt.hashSync(userPassword, 10), role: "admin", permissions: { upload: true }, sessionVersion: 0, ...patch }]));
+  const writeUsers = (patch = {}, userPassword = password, file = usersFile, passwordHash = bcrypt.hashSync(userPassword, 10)) => fs.writeFileSync(file, JSON.stringify([{ username: "agent", password: passwordHash, role: "admin", permissions: { upload: true }, sessionVersion: 0, ...patch }]));
   writeUsers({}, password);
   try { fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction"); } catch {}
   const port = await freePort();
@@ -302,13 +302,19 @@ test("WebDAV: user disabled or password changed while bcrypt.compare is in fligh
   await withDavServer(async ({ port, writeUsers, localUsers, dir, password }) => {
     const trigger = path.join(dir, "mutate.json");
     const previousHash = bcrypt.hashSync(password, 4);
+    const passwordChangeHash = bcrypt.hashSync(randomTestPassword(14), 4);
     const mutations = [
-      { disabled: true, password: previousHash },
-      { password: bcrypt.hashSync(randomTestPassword(14), 4) },
+      { disabled: true },
+      { password: passwordChangeHash },
     ];
     for (const mutated of mutations) {
-      writeUsers({}, password, localUsers);
+      writeUsers({}, password, localUsers, previousHash);
+      const seededHash = JSON.parse(fs.readFileSync(localUsers, "utf8"))[0].password;
+      assert.equal(seededHash, previousHash, "the seed hash must be the same hash used by the in-flight mutation");
       fs.writeFileSync(trigger, JSON.stringify([{ username: "agent", role: "admin", permissions: { upload: true }, sessionVersion: 0, password: previousHash, ...mutated }]));
+      assert.equal(JSON.parse(fs.readFileSync(trigger, "utf8"))[0].password,
+        mutated.disabled ? seededHash : passwordChangeHash,
+        "only the password-change case may replace the seeded hash");
       assert.equal(await dav(port, basic("agent", password)), 401);
       assert.equal(fs.existsSync(trigger), false, "mutation hook must have fired");
       // Not cached: with the original account restored the next request still needs (and passes) a fresh compare.
