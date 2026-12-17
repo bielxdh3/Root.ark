@@ -187,6 +187,16 @@ function validatePauseEvidenceSummary(summary) {
   };
 }
 
+function pauseEvidenceSummaryFitsEventCount(summary) {
+  if (summary === null) return true;
+  let reviewedEventCount = 0;
+  for (const entry of summary.affectedObjects) {
+    if (entry.count > summary.destructiveEvents - reviewedEventCount) return false;
+    reviewedEventCount += entry.count;
+  }
+  return true;
+}
+
 function parseHistoryCursor(value) {
   if (typeof value !== "string" || !value || value.length > HISTORY_MAX_CURSOR_CHARS
     || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
@@ -1126,9 +1136,14 @@ class SyncObjectStore {
       throw new Error("Invalid persisted sync pause review state");
     }
     const bucket = ownRecord(ownRecord(user, "burstCounters"), pausedKey(deviceId));
-    const summary = validatePauseEvidenceSummary(Object.hasOwn(pause, "reviewSummary")
+    const candidateSummary = validatePauseEvidenceSummary(Object.hasOwn(pause, "reviewSummary")
       ? pause.reviewSummary
       : summarizePauseEvidence(bucket, pausedAt, pause.windowMs));
+    // Older stores could clip the device-wide event list independently of the
+    // per-object arrays after a threshold was lowered. Keep the pause
+    // reviewable, but mark contradictory evidence unavailable instead of
+    // returning a count set the CLI adapter must reject.
+    const summary = pauseEvidenceSummaryFitsEventCount(candidateSummary) ? candidateSummary : null;
     return {
       protocolVersion: PROTOCOL_VERSION, deviceId, paused: true,
       reason: typeof pause.reason === "string" ? pause.reason.slice(0, 64) : "unknown",

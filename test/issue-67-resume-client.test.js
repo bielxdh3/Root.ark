@@ -203,7 +203,7 @@ test("#67: real burst pause can be reviewed and resumed by other device through 
     /Unsupported pause review option/i);
 });
 
-test("#67 P3: pause review stays consistent after reopening with a lower device limit", async (t) => {
+test("#67 P3: pause review handles current and legacy evidence after reopening with a lower device limit", async (t) => {
   const root = createPrivateAuthorityFixture("rootark-67-lowered-burst-limit-");
   const storagePath = path.join(root, "objects.json");
   const token = crypto.randomBytes(32).toString("base64url");
@@ -277,6 +277,31 @@ test("#67 P3: pause review stays consistent after reopening with a lower device 
     .sort((left, right) => left.objectId.localeCompare(right.objectId)),
   [1, 2, 3, 4, 5].map((index) => ({ objectId: `object-${index}`, count: 1 })));
   assert.doesNotMatch(review.stdout + review.stderr, /file-[1-5]\.txt|owner data|token|authorization/i);
+
+  // Model a pause persisted by the old implementation: its device-wide event
+  // list was clipped to the lowered threshold, while per-object evidence was
+  // retained independently and no durable review summary existed yet.
+  const legacyState = JSON.parse(fs.readFileSync(storagePath, "utf8"));
+  const legacyUser = legacyState.users.alice;
+  delete legacyUser.pausedDevices["d:device-a"].reviewSummary;
+  legacyUser.burstCounters["d:device-a"].events =
+    legacyUser.burstCounters["d:device-a"].events.slice(-3);
+  fs.writeFileSync(storagePath, JSON.stringify(legacyState));
+  await new Promise((resolve, reject) => reopened.server.close((error) => error ? reject(error) : resolve()));
+
+  const legacyReopened = await startServer(2);
+  await writePrivateSyncConfig(config, JSON.stringify({ serverUrl: legacyReopened.baseUrl,
+    username: "alice", token, deviceId: "device-b" }));
+  const legacyReview = await runPauseReview(config, "device-a");
+  assert.equal(legacyReview.status, 0, legacyReview.stderr);
+  assert.deepEqual(JSON.parse(legacyReview.stdout), {
+    protocolVersion: 2, deviceId: "device-a", paused: true,
+    reason: "destructive_burst", limit: 2, windowMs: 600000,
+    evidenceAvailable: false, destructiveEvents: 0, affectedObjectCount: 0,
+    affectedObjects: [], truncated: false,
+  });
+  assert.doesNotMatch(legacyReview.stdout + legacyReview.stderr,
+    /file-[1-5]\.txt|owner data|token|authorization/i);
 });
 
 test("#67: resume adapter refuses self-resume, unsafe ids, missing password and forged success", async () => {
