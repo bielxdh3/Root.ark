@@ -173,6 +173,20 @@ test("local protected index persists encrypted names; reload uses verified CAS a
   await assert.rejects(search.search(f.input(key, "secret")), /ZK_LOCAL_SEARCH_DENIED/);
 });
 
+test("advanced search study documents v1 literal NFC substring matching", async () => {
+  const filename = "prefix Re\u0301sume\u0301 [2026].txt";
+  const f = fixture(indexedDBMemory(), [filename]);
+  const result = await search.search(f.input(crypto.randomBytes(32), "RÉSUMÉ"));
+  assert.equal(result.totalMatches, 1);
+  assert.equal(result.entries[0].name, filename,
+    "a normalized query inside the filename must match as a substring");
+
+  const study = fs.readFileSync(path.join(__dirname,
+    "../docs/architecture/protected-search-advanced-modes-study.md"), "utf8");
+  assert.match(study, /case-insensitive literal substring match/i);
+  assert.match(study, /not whole-filename equality/i);
+});
+
 test("a cancelled rebuild keeps the prior complete generation and publishes no partial names", async () => {
   const database = indexedDBMemory();
   const f = fixture(database);
