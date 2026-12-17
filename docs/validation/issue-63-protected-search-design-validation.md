@@ -19,12 +19,10 @@ The approved p95 filename-query target is below 500 ms on the minimum supported 
 
 ### Local validation
 
-All commands ran against the unchanged application code at `2676775af084f62aac2b3aa17774e2a3c92b289c`; this follow-up changes documentation only.
+Product behavior checks use the unchanged application code at `2676775af084f62aac2b3aa17774e2a3c92b289c`; this follow-up updates documentation and adds a regression test for the v1 literal substring contract. No product runtime code changed.
 
-- `node --test test/issue-63-protected-local-search.test.js` — **19 passed, 0 failed**.
-- `node --test --test-name-pattern='local filename filter caps display|cached local search requires fresh signed catalog' test/issue-65-opaque-device-delta-sync.test.js` — **2 passed, 0 failed**.
-- `node --test test/issue-63-ordinary-search-http.test.js` — **1 passed, 0 failed**.
-- `node --test test/issue-63-browser-result-select.test.js` — **1 passed, 0 failed** in real Edge with the test's loopback CSP fixture.
+- `node --test test/issue-63-protected-local-search.test.js` — **20 passed, 0 failed**. The new decomposed-Unicode substring and documentation-contract regression was **RED (19 passed, 1 failed)** before the wording correction, then GREEN after it.
+- Previously recorded on `c7dd5deb`: `node --test --test-name-pattern='local filename filter caps display|cached local search requires fresh signed catalog' test/issue-65-opaque-device-delta-sync.test.js` — **2 passed, 0 failed**; `node --test test/issue-63-ordinary-search-http.test.js` — **1 passed, 0 failed**; `node --test test/issue-63-browser-result-select.test.js` — **1 passed, 0 failed** in real Edge with the test's loopback CSP fixture. These three checks were not rerun for this documentation-and-test follow-up.
 - The HTTP fixture used disposable directories and credentials and cleaned them on completion.
 
 The full project test suite, a full authenticated live-server UI journey, physical-device acceptance, and the p95 measurement were not run in this local checkpoint. Hosted checks for the follow-up PR are reported against that PR's exact head separately; these local results do not substitute for hosted CI.
