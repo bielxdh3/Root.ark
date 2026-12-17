@@ -8470,6 +8470,10 @@ app.get("/open-file/:token/:name", openFileRedemptionRateLimit, (req, res, next)
     if (newBrowserSessionCookie) entry.redemptionInProgress = false;
     throw error;
   }
+  if (req.aborted || res.destroyed || res.writableEnded) {
+    if (newBrowserSessionCookie) entry.redemptionInProgress = false;
+    return;
+  }
   if (!canRedeemManagerReviewToken()) {
     if (res.headersSent) {
       openFileTokens.delete(openToken);
