@@ -5,7 +5,13 @@ function refreshRealtimeUser(socket, loadCurrentUser, now = Date.now) {
     socket.close(1008, "Sessao expirada");
     return false;
   }
-  const user = loadCurrentUser(socket.user?.username);
+  let user;
+  try {
+    user = loadCurrentUser(socket.user?.username);
+  } catch {
+    socket.close(1011, "Falha ao validar sessao");
+    return false;
+  }
   if (user && !user.disabled && (user.sessionVersion || 0) === socket.user?.sessionVersion) return true;
   socket.close(1008, "Sessao revogada");
   return false;
