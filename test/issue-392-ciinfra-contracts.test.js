@@ -1,7 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const YAML = require("yaml");
@@ -184,9 +186,7 @@ test("issue 392 F152: Windows native jobs run the checkout through the addon ACL
     assert.ok(aclPreparationIndex > checkoutIndex && aclPreparationIndex < steps.indexOf(build),
       `${jobName} must protect the checked-out workspace before the native build`);
     const aclPreparation = steps[aclPreparationIndex];
-    assert.match(aclPreparation.run || "", /SetAccessRuleProtection/);
-    assert.match(aclPreparation.run || "", /S-1-5-18/);
-    assert.match(aclPreparation.run || "", /S-1-5-32-544/);
+    assert.match(aclPreparation.run || "", /scripts[\/\\]+prepare-windows-workspace-acl\.ps1/i);
     assert.ok(build, `${jobName} must keep building the native addon`);
     assert.equal(build["working-directory"], undefined, `${jobName} must build from the action's checked-out workspace`);
     assert.equal(steps.some((step) => /private runner workspace/i.test(step.name || "")), false,
@@ -194,4 +194,38 @@ test("issue 392 F152: Windows native jobs run the checkout through the addon ACL
     assert.equal(steps.some((step) => /ROOTARK_CI_WORKSPACE/.test(step.run || "")), false,
       `${jobName} must not override the runner workspace validated by the addon guard`);
   }
+});
+
+test("issue 392 F152: Windows workspace ACL preparation confines grants to trusted principals", {
+  skip: process.platform !== "win32",
+}, (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-f152-workspace-"));
+  const tempBase = fs.realpathSync(os.tmpdir());
+  const resolvedRoot = fs.realpathSync(tempRoot);
+  assert.ok(resolvedRoot.toLowerCase().startsWith(`${tempBase.toLowerCase()}${path.sep}`), "fixture must remain under the temporary directory");
+  assert.ok(path.basename(resolvedRoot).startsWith("rootark-f152-workspace-"), "fixture must use the task-owned prefix");
+  t.after(() => {
+    if (!fs.existsSync(resolvedRoot)) return;
+    assert.ok(resolvedRoot.toLowerCase().startsWith(`${tempBase.toLowerCase()}${path.sep}`), "cleanup target must remain under the temporary directory");
+    assert.ok(path.basename(resolvedRoot).startsWith("rootark-f152-workspace-"), "cleanup target must keep the task-owned prefix");
+    try { fs.rmSync(resolvedRoot, { recursive: true, force: true }); }
+    catch (error) { assert.fail(`disposable ACL fixture cleanup failed (code=${error.code || "unknown"})`); }
+  });
+
+  const workspace = path.join(tempRoot, "repo", "repo");
+  fs.mkdirSync(workspace, { recursive: true });
+  const script = path.join(ROOT, "scripts", "prepare-windows-workspace-acl.ps1");
+  const quotePowerShell = (value) => `'${String(value).replaceAll("'", "''")}'`;
+  const command = [
+    "Import-Module Microsoft.PowerShell.Security -RequiredVersion 3.0.0.0 -ErrorAction Stop;",
+    `& ${quotePowerShell(script)} -WorkspacePath ${quotePowerShell(workspace)} -RunnerWorkspacePath ${quotePowerShell(tempRoot)}`,
+  ].join(" ");
+  const encodedCommand = Buffer.from(command, "utf16le").toString("base64");
+  const result = spawnSync("powershell.exe", [
+    "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+    "-EncodedCommand", encodedCommand,
+  ], { encoding: "utf8", windowsHide: true, timeout: 20_000, maxBuffer: 32 * 1024 });
+  assert.equal(result.error?.code, undefined, "PowerShell ACL preparation must launch");
+  assert.equal(result.status, 0, "PowerShell ACL preparation must succeed");
+  assert.equal(result.stdout.trim(), "WORKSPACE_ACL_PREPARED:2");
 });
