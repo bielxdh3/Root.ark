@@ -203,6 +203,82 @@ test("#67: real burst pause can be reviewed and resumed by other device through 
     /Unsupported pause review option/i);
 });
 
+test("#67 P3: pause review stays consistent after reopening with a lower device limit", async (t) => {
+  const root = createPrivateAuthorityFixture("rootark-67-lowered-burst-limit-");
+  const storagePath = path.join(root, "objects.json");
+  const token = crypto.randomBytes(32).toString("base64url");
+  const unusedReauthSecret = crypto.randomBytes(32).toString("base64url");
+  const user = { username: "alice", password: bcrypt.hashSync(unusedReauthSecret, 4), sessionVersion: 0 };
+  const authenticate = (req, res, next) => {
+    if (req.get("authorization") !== `Bearer ${token}`) return res.status(401).json({ error: "Denied" });
+    req.user = { username: "alice", permissions: { upload: true, delete: true, listFiles: true } };
+    next();
+  };
+  const servers = [];
+  t.after(async () => {
+    for (const server of servers) {
+      if (server.listening) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const startServer = async (maxDestructive) => {
+    const app = express();
+    app.use("/sync/v1", express.json());
+    const routes = registerSyncRoutes({ app, storagePath, authenticate,
+      requirePermission: () => (_req, _res, next) => next(), bcrypt,
+      loadUsers: () => [{ ...user }], saveUsers: () => {}, auditLog: () => {},
+      burstGuard: createSyncBurstGuard({ maxDestructive, maxPerObject: 10, windowMs: 600000, env: {} }),
+    });
+    await routes.ready;
+    const server = await new Promise((resolve, reject) => {
+      const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+      listening.once("error", reject);
+    });
+    servers.push(server);
+    return { server, routes, baseUrl: `http://127.0.0.1:${server.address().port}` };
+  };
+  const adapterFor = (baseUrl) => createOpaqueSyncAdapter({ baseUrl,
+    fetchImpl: (url, options) => fetch(url, { ...options,
+      headers: { ...options.headers, Authorization: `Bearer ${token}` },
+    }),
+  });
+
+  const initial = await startServer(8);
+  const initialAdapter = adapterFor(initial.baseUrl);
+  const key = crypto.randomBytes(32);
+  for (let index = 1; index <= 4; index += 1) {
+    const created = operation(index, "create", null, key);
+    assert.equal((await initialAdapter.push(created)).protocolVersion, 2);
+    assert.equal((await initialAdapter.push(operation(index, "delete", created, key))).protocolVersion, 2);
+  }
+  await new Promise((resolve, reject) => initial.server.close((error) => error ? reject(error) : resolve()));
+
+  const reopened = await startServer(2);
+  const adapter = adapterFor(reopened.baseUrl);
+  const created = operation(5, "create", null, key);
+  assert.equal((await adapter.push(created)).protocolVersion, 2);
+  await assert.rejects(adapter.push(operation(5, "delete", created, key)), (error) => error.status === 423);
+
+  const config = path.join(root, "sync-config.json");
+  await writePrivateSyncConfig(config, JSON.stringify({ serverUrl: reopened.baseUrl,
+    username: "alice", token, deviceId: "device-b" }));
+  const review = await runPauseReview(config, "device-a");
+  assert.equal(review.status, 0, review.stderr);
+  const pauseReview = JSON.parse(review.stdout);
+  assert.deepEqual({ ...pauseReview, affectedObjects: undefined }, {
+    protocolVersion: 2, deviceId: "device-a", paused: true,
+    reason: "destructive_burst", limit: 2, windowMs: 600000,
+    evidenceAvailable: true, destructiveEvents: 5, affectedObjectCount: 5,
+    affectedObjects: undefined, truncated: false,
+  });
+  assert.deepEqual(pauseReview.affectedObjects
+    .map((entry) => ({ objectId: entry.objectId, count: entry.count }))
+    .sort((left, right) => left.objectId.localeCompare(right.objectId)),
+  [1, 2, 3, 4, 5].map((index) => ({ objectId: `object-${index}`, count: 1 })));
+  assert.doesNotMatch(review.stdout + review.stderr, /file-[1-5]\.txt|owner data|token|authorization/i);
+});
+
 test("#67: resume adapter refuses self-resume, unsafe ids, missing password and forged success", async () => {
   const requests = [];
   const adapter = createOpaqueSyncAdapter({ baseUrl: "https://example.invalid",

@@ -697,7 +697,10 @@ class SyncObjectStore {
       || Array.isArray(bucket.objects)) throw new Error("Invalid persisted sync burst state");
     const events = live(bucket.events);
     events.push(at);
-    bucket.events = events.slice(-(maxDestructive + 1));
+    // Keep the full persisted live window if the process reopened with a lower
+    // device threshold. Clipping to the new limit here would make the pause's
+    // device total smaller than the per-object evidence still in the window.
+    bucket.events = events;
     const objectKey = `o:${String(objectId)}`;
     let objectEvents = ownRecord(bucket.objects, objectKey);
     if (!objectEvents) {
