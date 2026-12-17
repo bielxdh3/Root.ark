@@ -4074,8 +4074,15 @@ test("#262 P2: genuine 409 restore conflict recovers verified remote winner inst
       assert.equal(f.engine.journal.state.admitted[pendingOp.operationId], undefined,
         "rejected restore must never be fabricated as admitted");
       assert.equal(await fsp.readFile(path.join(f.local, "document.txt"), "utf8"), "device-b winner");
-      assert.equal(await fsp.readFile(path.join(f.local, ".rootark-conflicts", `${pendingOp.operationId}.conflict`), "utf8"),
-        "original authenticated bytes");
+      await st.test("issue 392 stores signed conflict recovery as encrypted protocol data", async () => {
+        const conflict = JSON.parse(await fsp.readFile(
+          path.join(f.local, ".rootark-conflicts", `${pendingOp.operationId}.conflict`), "utf8"));
+        assert.equal(conflict.type, "rootark-sync-encrypted-conflict-v1");
+        assert.equal(conflict.operation.operationId, pendingOp.operationId);
+        assert.doesNotMatch(JSON.stringify(conflict), /original authenticated bytes/);
+        assert.equal(protocol.decryptPayload(conflict.operation, f.privateFileKey).toString("utf8"),
+          "original authenticated bytes");
+      });
     });
   }
 });
