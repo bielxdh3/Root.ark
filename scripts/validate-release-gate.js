@@ -162,10 +162,7 @@ for (const [name, files] of [
 // npm forwards args after `--` to the unchanged `node --test` script. Match
 // the Windows canonical runner's concurrency and worker-output preload without
 // filtering, skipping or weakening any mandatory test cases.
-const npmTest = getNpmInvocation([
-  "test", "--", "--test-reporter=tap", "--test-concurrency=2",
-  `--require=${require.resolve("./windows-test-stdout-workaround.js")}`,
-]);
+const npmTest = getNpmInvocation(["test", "--", "--test-reporter=tap", "--test-concurrency=2"]);
 if (results.some((result) => result.status === "FAIL")) {
   record("final-head canonical npm test", "SKIPPED", "earlier mandatory gate failed; run after correction");
 } else {

@@ -9,13 +9,12 @@ const path = require("node:path");
 const test = require("node:test");
 const { canonicalTestArgs, createTapProgressRecorder, parseIssue394AccountRecreateDiagnostic,
   parseIssue394AccountRecreateChildDiagnostic, classifyIssue394StartupStderr,
-  issue394StartupStderrDetails } = require("../scripts/run-windows-canonical-tests");
+  issue394StartupStderrDetails, canonicalWindowsTestEnvironment } = require("../scripts/run-windows-canonical-tests");
 const { requireAllCanonicalShards } = require("../scripts/check-windows-ci-results");
 const ROOT = path.resolve(__dirname, "..");
 
 test("canonical runner defaults to full npm test and accepts only the two fixed shards", () => {
-  const full = ["test", "--", "--test-reporter=tap", "--test-concurrency=2",
-    `--require=${path.join(ROOT, "scripts", "windows-test-stdout-workaround.js")}`];
+  const full = ["test", "--", "--test-reporter=tap", "--test-concurrency=2"];
   assert.deepEqual(canonicalTestArgs([]), full);
   for (const shard of ["1/2", "2/2"]) {
     assert.deepEqual(canonicalTestArgs([`--shard=${shard}`]), [...full, `--test-shard=${shard}`]);
@@ -26,25 +25,35 @@ test("canonical runner defaults to full npm test and accepts only the two fixed 
   }
 });
 
-test("Windows console preload resolves in nested workers after a test changes cwd", () => {
+test("Windows console preload remains resolvable in nested workers after a test changes cwd", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("exercises the Windows test-worker startup environment");
+    return;
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-preload-worker-cwd-"));
   try {
-    const preload = canonicalTestArgs([]).find((arg) => arg.startsWith("--require="));
+    const baseEnvironment = { ...process.env, NODE_TEST_CONTEXT: "child-v8" };
+    delete baseEnvironment.NODE_OPTIONS;
+    const env = canonicalWindowsTestEnvironment(baseEnvironment, process.platform, dir);
+    const preloadPath = path.resolve(ROOT, "scripts", "windows-test-stdout-workaround.js").replaceAll("\\", "/");
+    assert.ok(env.NODE_OPTIONS?.includes(preloadPath), "canonical Windows environment must carry an absolute preload for worker startup");
     const fixture = path.join(dir, "worker-parent.js");
     fs.writeFileSync(fixture, [
       `process.chdir(${JSON.stringify(dir)});`,
       "const { Worker } = require('node:worker_threads');",
       "const worker = new Worker(\"require('node:worker_threads').parentPort.postMessage('ready')\", { eval: true });",
       "worker.once('message', () => worker.terminate().then(() => process.exit(0)));",
-      "worker.once('error', (error) => { process.stderr.write(`NESTED_WORKER_ERROR=${error.code || error.name}`); process.exit(1); });",
+      "worker.once('error', (error) => { const missing = String(error.message).includes('windows-test-stdout-workaround.js') ? 'preload' : 'other'; process.stderr.write(`NESTED_WORKER_ERROR=${error.code || error.name}; MISSING=${missing}`); process.exit(1); });",
     ].join("\n"));
-    const env = { ...process.env, NODE_TEST_CONTEXT: "child-v8" };
-    const result = spawnSync(process.execPath, [preload, fixture], {
+    const result = spawnSync(process.execPath, [fixture], {
       cwd: ROOT, env, encoding: "utf8", timeout: 10_000,
     });
     assert.equal(result.error, undefined, "nested worker must start before the bounded timeout");
     const workerError = /NESTED_WORKER_ERROR=([A-Z_]+)/.exec(result.stderr || "")?.[1] || "none";
-    assert.equal(result.status, 0, `nested worker exit=${String(result.status)}; workerError=${workerError}`);
+    const missing = /MISSING=(preload|other)/.exec(result.stderr || "")?.[1] || "unknown";
+    const stderrFailure = String(result.stderr || "").includes("Cannot find module") ? "missing-module"
+      : String(result.stderr || "").length ? "other" : "none";
+    assert.equal(result.status, 0, `nested worker exit=${String(result.status)}; workerError=${workerError}; missing=${missing}; stderr=${stderrFailure}`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -67,7 +76,7 @@ test("Windows canonical tests keep non-ASCII child console output out of TAP fra
   ].join("\n");
   const fixturePath = path.join(dir, "unicode-stdout.test.js");
   fs.writeFileSync(fixturePath, fixture);
-  const env = { ...process.env };
+  const env = canonicalWindowsTestEnvironment({ ...process.env }, process.platform, dir);
   delete env.NODE_TEST_CONTEXT;
   const args = ["--test", ...canonicalTestArgs([]).slice(2), fixturePath];
   const result = spawnSync(process.execPath, args, { cwd: ROOT, env, encoding: "utf8", timeout: 30_000 });
