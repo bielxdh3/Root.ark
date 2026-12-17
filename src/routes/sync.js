@@ -725,7 +725,8 @@ class SyncObjectStore {
     }
     objectEvents = live(objectEvents);
     objectEvents.push(at);
-    setOwnRecord(bucket.objects, objectKey, objectEvents.slice(-(maxPerObject + 1)));
+    // Preserve the live window for the pause summary when a reopened store has a lower limit.
+    setOwnRecord(bucket.objects, objectKey, objectEvents);
     const deviceExceeded = bucket.events.length > maxDestructive;
     const objectExceeded = objectEvents.length > maxPerObject;
     return { exceeded: deviceExceeded || objectExceeded,

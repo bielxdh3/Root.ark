@@ -397,3 +397,86 @@ test("#67: private credential stdin rejects oversize, unexpected keys and malfor
   assert.deepEqual(await readResumeCredentials(Readable.from(['{"password":"ok","code":"123456"}'])),
     { password: "ok", code: "123456" });
 });
+
+test("#67 P3: pause review preserves the active per-object window after reopening with a lower limit", async (t) => {
+  const root = createPrivateAuthorityFixture("rootark-67-lowered-object-limit-");
+  const storagePath = path.join(root, "objects.json");
+  const token = crypto.randomBytes(32).toString("base64url");
+  const user = { username: "alice", password: bcrypt.hashSync("unused-review-password", 4), sessionVersion: 0 };
+  const authenticate = (req, res, next) => {
+    if (req.get("authorization") !== `Bearer ${token}`) return res.status(401).json({ error: "Denied" });
+    req.user = { username: "alice", permissions: { upload: true, delete: true, listFiles: true } };
+    next();
+  };
+  const servers = [];
+  t.after(async () => {
+    for (const server of servers) {
+      if (server.listening) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const startServer = async (maxPerObject) => {
+    const app = express();
+    app.use("/sync/v1", express.json());
+    const routes = registerSyncRoutes({ app, storagePath, authenticate,
+      requirePermission: () => (_req, _res, next) => next(), bcrypt,
+      loadUsers: () => [{ ...user }], saveUsers: () => {}, auditLog: () => {},
+      burstGuard: createSyncBurstGuard({ maxDestructive: 20, maxPerObject, windowMs: 600000, env: {} }),
+    });
+    await routes.ready;
+    const server = await new Promise((resolve, reject) => {
+      const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+      listening.once("error", reject);
+    });
+    servers.push(server);
+    return { server, baseUrl: `http://127.0.0.1:${server.address().port}` };
+  };
+  const adapterFor = (baseUrl) => createOpaqueSyncAdapter({ baseUrl,
+    fetchImpl: (url, options) => fetch(url, { ...options,
+      headers: { ...options.headers, Authorization: `Bearer ${token}` },
+    }),
+  });
+
+  const initial = await startServer(10);
+  const initialAdapter = adapterFor(initial.baseUrl);
+  const key = crypto.randomBytes(32);
+  let previous = operation(1, "create", null, key);
+  assert.equal((await initialAdapter.push(previous)).protocolVersion, 2);
+  for (let counter = 2; counter <= 5; counter += 1) {
+    const update = protocol.createOperation({
+      operation: "update", objectId: "object-1", fileId: "file-1",
+      versionId: `lowered-object-limit-${counter}`, operationId: `lowered-object-limit-op-${counter}`,
+      deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision: previous.revision,
+      metadata: { path: "file-1.txt" }, plaintext: Buffer.from("owner update"), fileKey: key,
+    });
+    assert.equal((await initialAdapter.push(update)).protocolVersion, 2);
+    previous = update;
+  }
+  await new Promise((resolve, reject) => initial.server.close((error) => error ? reject(error) : resolve()));
+
+  const reopened = await startServer(2);
+  const adapter = adapterFor(reopened.baseUrl);
+  const update = protocol.createOperation({
+    operation: "update", objectId: "object-1", fileId: "file-1",
+    versionId: "lowered-object-limit-6", operationId: "lowered-object-limit-op-6",
+    deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 6, deviceId: "device-a" }, baseRevision: previous.revision,
+    metadata: { path: "file-1.txt" }, plaintext: Buffer.from("owner update"), fileKey: key,
+  });
+  await assert.rejects(adapter.push(update), (error) => error.status === 423);
+
+  const config = path.join(root, "sync-config.json");
+  await writePrivateSyncConfig(config, JSON.stringify({ serverUrl: reopened.baseUrl,
+    username: "alice", token, deviceId: "device-b" }));
+  const review = await runPauseReview(config, "device-a");
+  assert.equal(review.status, 0, review.stderr);
+  assert.deepEqual(JSON.parse(review.stdout), {
+    protocolVersion: 2, deviceId: "device-a", paused: true,
+    reason: "object_burst", limit: 2, windowMs: 600000,
+    evidenceAvailable: true, destructiveEvents: 5, affectedObjectCount: 1,
+    affectedObjects: [{ objectId: "object-1", count: 5 }], truncated: false,
+  });
+  assert.doesNotMatch(review.stdout + review.stderr, /file-1\.txt|owner update|token|authorization/i);
+});
