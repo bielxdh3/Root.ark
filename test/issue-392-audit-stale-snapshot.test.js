@@ -21,8 +21,9 @@ test("issue 392 F169 stale audit snapshots preserve concurrent committed events"
     const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
     const stale = audit.loadAuditLogs();
     const db = database.getDb();
-    db.prepare("INSERT INTO audit_logs (id,event_type,severity,actor_username,actor_ip,target_type,target_id,action,result,timestamp,details_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-      .run("concurrent-event", "auth.login.success", "info", "fixture-user", null, "auth", "login", "attempted", "success", "2026-12-16T00:00:00.000Z", "{}");
+    audit.appendAuditLogs([{ id: "concurrent-event", eventType: "auth.login.success", severity: "info",
+      actor: { username: "fixture-user" }, target: { type: "auth", id: "login" }, action: "attempted",
+      result: "success", timestamp: "2026-12-16T00:00:00.000Z", details: {} }]);
     audit.saveAuditLogs(stale);
     assert.ok(db.prepare("SELECT id FROM audit_logs WHERE id=?").get("concurrent-event"),
       "persisting an older audit snapshot must not delete a newer committed event");
@@ -65,8 +66,9 @@ test("issue 392 non-strict audit retention prunes archived rows and preserves co
     audit.saveAuditLogs({ logs: [expired] });
     const stale = audit.loadAuditLogs();
     assert.equal(stale.logs.length, 1);
-    db.prepare("INSERT INTO audit_logs (id,event_type,severity,actor_username,actor_ip,target_type,target_id,action,result,timestamp,details_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-      .run("concurrent-event", "auth.login.success", "info", "fixture-user", null, "auth", "login", "attempted", "success", "2026-12-17T00:00:00.000Z", "{}");
+    audit.appendAuditLogs([{ id: "concurrent-event", eventType: "auth.login.success", severity: "info",
+      actor: { username: "fixture-user" }, target: { type: "auth", id: "login" }, action: "attempted",
+      result: "success", timestamp: "2026-12-17T00:00:00.000Z", details: {} }]);
     audit.archiveAuditLogs(stale.logs);
     assert.equal(db.prepare("SELECT id FROM audit_logs WHERE id=?").get("expired-event"), undefined,
       "non-strict retention must prune the primary row after its durable archive commit");
