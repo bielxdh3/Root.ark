@@ -184,8 +184,16 @@ test("issue 392 F152: Windows native jobs use a private verified workspace", () 
     const buildIndex = steps.findIndex((step) => /npm run build:native/.test(step.run || ""));
     const cleanupIndex = steps.findIndex((step) => step.name === "Clean private runner workspace");
     assert.ok(stageIndex >= 0, `${jobName} must stage the checkout under the runner user's private profile`);
-    assert.match(steps[stageIndex].run, /\$env:USERPROFILE/, `${jobName} must stage under the runner user's profile root`);
-    assert.match(steps[stageIndex].run, /assertTrustedBuildDirectories/, `${jobName} must verify the staged root with the production ACL guard`);
+    const stageScript = steps[stageIndex].run;
+    assert.match(stageScript, /assertTrustedBuildDirectories/, `${jobName} must verify the staging root with the production ACL guard`);
+    assert.match(stageScript, /ProgramData/, `${jobName} must consider the protected ProgramData root when the profile path is unsafe`);
+    assert.match(stageScript, /ProgramFiles/, `${jobName} must consider a system-protected runner root`);
+    assert.ok(stageScript.indexOf("assertTrustedBuildDirectories") < stageScript.indexOf("robocopy.exe"),
+      `${jobName} must verify a candidate root before copying the checkout`);
+    assert.match(stageScript, /SetAccessRuleProtection/, `${jobName} must give the staged workspace a private protected ACL`);
+    assert.match(stageScript, /S-1-5-18/, `${jobName} must retain SYSTEM access to the protected workspace`);
+    assert.match(stageScript, /S-1-5-32-544/, `${jobName} must retain Administrators access to the protected workspace`);
+    assert.match(stageScript, /ROOTARK_CI_WORKSPACE_PARENT/, `${jobName} must record which verified root owns the staged checkout`);
     assert.ok(installIndex > stageIndex, `${jobName} must install dependencies in the staged checkout`);
     assert.ok(buildIndex > installIndex, `${jobName} must build the addon after staging and install`);
     assert.equal(steps[installIndex]["working-directory"], workspace);
@@ -196,6 +204,14 @@ test("issue 392 F152: Windows native jobs use a private verified workspace", () 
     assert.match(steps[buildIndex].run, /npm_config_cache/);
     assert.ok(cleanupIndex > buildIndex, `${jobName} must clean the staged checkout after its validation`);
     assert.equal(steps[cleanupIndex].if, "always()");
-    assert.match(steps[cleanupIndex].run, /\$env:USERPROFILE/);
+    const cleanupScript = steps[cleanupIndex].run;
+    assert.match(cleanupScript, /ROOTARK_CI_WORKSPACE_PARENT/);
+    assert.match(cleanupScript, /GetFullPath/);
+    assert.match(cleanupScript, /GetDirectoryName/);
+    assert.match(cleanupScript, /ProgramData/);
+    assert.match(cleanupScript, /ProgramFiles/);
+    assert.match(cleanupScript, /\[0-9a-f\]\{32\}/, `${jobName} must constrain cleanup to this run's unique workspace directory`);
+    assert.ok(cleanupScript.indexOf("Remove-Item") > cleanupScript.indexOf("refusing unexpected private workspace cleanup path"),
+      `${jobName} must validate the workspace path before recursive cleanup`);
   }
 });
