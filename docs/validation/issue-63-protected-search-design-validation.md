@@ -25,7 +25,7 @@ Product behavior checks use the unchanged application code at `2676775af084f62aa
 - Previously recorded on `c7dd5deb`: `node --test --test-name-pattern='local filename filter caps display|cached local search requires fresh signed catalog' test/issue-65-opaque-device-delta-sync.test.js` — **2 passed, 0 failed**; `node --test test/issue-63-ordinary-search-http.test.js` — **1 passed, 0 failed**; `node --test test/issue-63-browser-result-select.test.js` — **1 passed, 0 failed** in real Edge with the test's loopback CSP fixture. These three checks were not rerun for this documentation-and-test follow-up.
 - The HTTP fixture used disposable directories and credentials and cleaned them on completion.
 
-The full project test suite, a full authenticated live-server UI journey, physical-device acceptance, and the p95 measurement were not run in this local checkpoint. Hosted checks for the follow-up PR are reported against that PR's exact head separately; these local results do not substitute for hosted CI.
+The full project test suite, a full authenticated live-server UI journey, physical-device acceptance, and the p95 measurement were not run locally. Hosted CI for PR #430 passed its mandatory Ubuntu and Windows checks, CodeQL, and dependency review; workflow-conditional P2P jobs were skipped. The final OrcAuditor review found no remaining in-scope finding, and both original inline threads remain unresolved with replies. These hosted results do not substitute for the unrun local device and live-server checks.
 
 The earlier dated sections below remain useful only for their named historical baselines and validation gaps.
 
