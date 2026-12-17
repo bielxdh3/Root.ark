@@ -184,11 +184,18 @@ test("issue 392 F152: Windows native jobs use a private verified workspace", () 
     const buildIndex = steps.findIndex((step) => /npm run build:native/.test(step.run || ""));
     const cleanupIndex = steps.findIndex((step) => step.name === "Clean private runner workspace");
     assert.ok(stageIndex >= 0, `${jobName} must stage the checkout under the runner user's private profile`);
+    assert.match(steps[stageIndex].run, /\$env:USERPROFILE/, `${jobName} must stage under the runner user's profile root`);
+    assert.match(steps[stageIndex].run, /assertTrustedBuildDirectories/, `${jobName} must verify the staged root with the production ACL guard`);
     assert.ok(installIndex > stageIndex, `${jobName} must install dependencies in the staged checkout`);
     assert.ok(buildIndex > installIndex, `${jobName} must build the addon after staging and install`);
     assert.equal(steps[installIndex]["working-directory"], workspace);
     assert.equal(steps[buildIndex]["working-directory"], workspace);
+    assert.match(steps[buildIndex].run, /\$env:LOCALAPPDATA/);
+    assert.match(steps[buildIndex].run, /\$env:TEMP/);
+    assert.match(steps[buildIndex].run, /\$env:USERPROFILE/);
+    assert.match(steps[buildIndex].run, /npm_config_cache/);
     assert.ok(cleanupIndex > buildIndex, `${jobName} must clean the staged checkout after its validation`);
     assert.equal(steps[cleanupIndex].if, "always()");
+    assert.match(steps[cleanupIndex].run, /\$env:USERPROFILE/);
   }
 });
