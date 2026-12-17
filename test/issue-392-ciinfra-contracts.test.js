@@ -188,6 +188,7 @@ test("issue 392 F152: Windows native jobs use a private verified workspace", () 
     assert.match(stageScript, /assertTrustedBuildDirectories/, `${jobName} must verify the staging root with the production ACL guard`);
     assert.match(stageScript, /ProgramData/, `${jobName} must consider the protected ProgramData root when the profile path is unsafe`);
     assert.match(stageScript, /ProgramFiles/, `${jobName} must consider a system-protected runner root`);
+    assert.match(stageScript, /RUNNER_TOOL_CACHE/, `${jobName} must consider the runner's protected tool cache`);
     assert.match(stageScript, /RUNNER_WORKSPACE/, `${jobName} must consider the runner-owned workspace parent`);
     assert.match(stageScript, /SystemDrive/);
     assert.match(stageScript, /GetPathRoot/);
@@ -213,6 +214,7 @@ test("issue 392 F152: Windows native jobs use a private verified workspace", () 
     assert.match(cleanupScript, /GetDirectoryName/);
     assert.match(cleanupScript, /ProgramData/);
     assert.match(cleanupScript, /ProgramFiles/);
+    assert.match(cleanupScript, /RUNNER_TOOL_CACHE/);
     assert.match(cleanupScript, /RUNNER_WORKSPACE/);
     assert.match(cleanupScript, /SystemDrive/);
     assert.match(cleanupScript, /GetPathRoot/);
