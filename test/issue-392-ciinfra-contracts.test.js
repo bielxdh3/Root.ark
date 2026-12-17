@@ -171,55 +171,19 @@ test("issue 392 F136: disposable PostgreSQL workflow pulls an image by digest", 
   assert.ok(runner.includes(`const image = "${pinnedImage}";`), "lab must inspect and run the exact image pulled by CI");
 });
 
-test("issue 392 F152: Windows native jobs use a private verified workspace", () => {
+test("issue 392 F152: Windows native jobs run the checkout through the addon ACL guard", () => {
   const source = fs.readFileSync(path.join(WORKFLOWS, "security-regression.yml"), "utf8");
   const document = YAML.parseDocument(source);
   assert.equal(document.errors.length, 0, "security regression workflow must parse as YAML");
   const jobs = document.toJS().jobs;
-  const workspace = "${{ env.ROOTARK_CI_WORKSPACE }}";
   for (const jobName of ["windows-release-gate", "windows-canonical-shards"]) {
     const steps = jobs[jobName].steps;
-    const stageIndex = steps.findIndex((step) => step.name === "Prepare private runner workspace");
-    const installIndex = steps.findIndex((step) => /\bnpm ci\b/.test(step.run || ""));
-    const buildIndex = steps.findIndex((step) => /npm run build:native/.test(step.run || ""));
-    const cleanupIndex = steps.findIndex((step) => step.name === "Clean private runner workspace");
-    assert.ok(stageIndex >= 0, `${jobName} must stage the checkout under the runner user's private profile`);
-    const stageScript = steps[stageIndex].run;
-    assert.match(stageScript, /assertTrustedBuildDirectories/, `${jobName} must verify the staging root with the production ACL guard`);
-    assert.match(stageScript, /ProgramData/, `${jobName} must consider the protected ProgramData root when the profile path is unsafe`);
-    assert.match(stageScript, /ProgramFiles/, `${jobName} must consider a system-protected runner root`);
-    assert.match(stageScript, /RUNNER_TOOL_CACHE/, `${jobName} must consider the runner's protected tool cache`);
-    assert.match(stageScript, /RUNNER_WORKSPACE/, `${jobName} must consider the runner-owned workspace parent`);
-    assert.match(stageScript, /SystemDrive/);
-    assert.match(stageScript, /GetPathRoot/);
-    assert.ok(stageScript.indexOf("assertTrustedBuildDirectories") < stageScript.indexOf("robocopy.exe"),
-      `${jobName} must verify a candidate root before copying the checkout`);
-    assert.match(stageScript, /SetAccessRuleProtection/, `${jobName} must give the staged workspace a private protected ACL`);
-    assert.match(stageScript, /S-1-5-18/, `${jobName} must retain SYSTEM access to the protected workspace`);
-    assert.match(stageScript, /S-1-5-32-544/, `${jobName} must retain Administrators access to the protected workspace`);
-    assert.match(stageScript, /ROOTARK_CI_WORKSPACE_PARENT/, `${jobName} must record which verified root owns the staged checkout`);
-    assert.ok(installIndex > stageIndex, `${jobName} must install dependencies in the staged checkout`);
-    assert.ok(buildIndex > installIndex, `${jobName} must build the addon after staging and install`);
-    assert.equal(steps[installIndex]["working-directory"], workspace);
-    assert.equal(steps[buildIndex]["working-directory"], workspace);
-    assert.match(steps[buildIndex].run, /\$env:LOCALAPPDATA/);
-    assert.match(steps[buildIndex].run, /\$env:TEMP/);
-    assert.match(steps[buildIndex].run, /\$env:USERPROFILE/);
-    assert.match(steps[buildIndex].run, /npm_config_cache/);
-    assert.ok(cleanupIndex > buildIndex, `${jobName} must clean the staged checkout after its validation`);
-    assert.equal(steps[cleanupIndex].if, "always()");
-    const cleanupScript = steps[cleanupIndex].run;
-    assert.match(cleanupScript, /ROOTARK_CI_WORKSPACE_PARENT/);
-    assert.match(cleanupScript, /GetFullPath/);
-    assert.match(cleanupScript, /GetDirectoryName/);
-    assert.match(cleanupScript, /ProgramData/);
-    assert.match(cleanupScript, /ProgramFiles/);
-    assert.match(cleanupScript, /RUNNER_TOOL_CACHE/);
-    assert.match(cleanupScript, /RUNNER_WORKSPACE/);
-    assert.match(cleanupScript, /SystemDrive/);
-    assert.match(cleanupScript, /GetPathRoot/);
-    assert.match(cleanupScript, /\[0-9a-f\]\{32\}/, `${jobName} must constrain cleanup to this run's unique workspace directory`);
-    assert.ok(cleanupScript.indexOf("Remove-Item") > cleanupScript.indexOf("refusing unexpected private workspace cleanup path"),
-      `${jobName} must validate the workspace path before recursive cleanup`);
+    const build = steps.find((step) => /npm run build:native/.test(step.run || ""));
+    assert.ok(build, `${jobName} must keep building the native addon`);
+    assert.equal(build["working-directory"], undefined, `${jobName} must build from the action's checked-out workspace`);
+    assert.equal(steps.some((step) => /private runner workspace/i.test(step.name || "")), false,
+      `${jobName} must not relocate the checkout to another ACL candidate`);
+    assert.equal(steps.some((step) => /ROOTARK_CI_WORKSPACE/.test(step.run || "")), false,
+      `${jobName} must not override the runner workspace validated by the addon guard`);
   }
 });

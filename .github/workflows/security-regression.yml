@@ -172,148 +172,29 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Prepare private runner workspace
-        shell: pwsh
-        run: |
-          $workspace = $null
-          $workspaceParent = $null
-          $candidateRoots = @($env:ProgramData, $env:ProgramFiles, $env:RUNNER_TOOL_CACHE, $env:RUNNER_WORKSPACE, $env:LOCALAPPDATA, $env:APPDATA, $env:RUNNER_TEMP, $env:TEMP, $env:USERPROFILE, $env:SystemDrive, [System.IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) |
-            Where-Object { ![string]::IsNullOrWhiteSpace($_) } |
-            Select-Object -Unique
-          foreach ($root in $candidateRoots) {
-            $candidate = $null
-            $created = $false
-            try {
-              $parent = [System.IO.Path]::GetFullPath($root)
-              if (!(Test-Path -LiteralPath $parent -PathType Container)) { continue }
-              $leaf = "rootark-ci-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT)-$([guid]::NewGuid().ToString('N'))"
-              $candidate = [System.IO.Path]::GetFullPath((Join-Path $parent $leaf))
-              if (![string]::Equals([System.IO.Path]::GetDirectoryName($candidate), $parent, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-              if (Test-Path -LiteralPath $candidate) { continue }
-              $env:ROOTARK_CI_CANDIDATE = $candidate
-              Push-Location -LiteralPath $env:GITHUB_WORKSPACE
-              try {
-                node -e "require('./scripts/build-root-session-addon').assertTrustedBuildDirectories([process.env.ROOTARK_CI_CANDIDATE])" 1>$null 2>$null
-                $precheck = $LASTEXITCODE
-              } finally { Pop-Location }
-              if ($precheck -ne 0) { continue }
-              New-Item -ItemType Directory -Path $candidate -ErrorAction Stop | Out-Null
-              $created = $true
-              $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
-              $trustedSids = @($identity, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'), [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
-              $workspaceAcl = Get-Acl -LiteralPath $candidate
-              $workspaceAcl.SetAccessRuleProtection($true, $false)
-              $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
-              foreach ($sid in $trustedSids) {
-                $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritance, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)
-                $workspaceAcl.AddAccessRule($rule)
-              }
-              Set-Acl -LiteralPath $candidate -AclObject $workspaceAcl
-              Push-Location -LiteralPath $env:GITHUB_WORKSPACE
-              try {
-                node -e "require('./scripts/build-root-session-addon').assertTrustedBuildDirectories([process.env.ROOTARK_CI_CANDIDATE])" 1>$null 2>$null
-                $postcheck = $LASTEXITCODE
-              } finally { Pop-Location }
-              if ($postcheck -ne 0) { throw 'private CI workspace trust check failed' }
-              $workspace = $candidate
-              $workspaceParent = $parent
-              $created = $false
-              break
-            } catch {
-              if ($created -and $candidate -and (Test-Path -LiteralPath $candidate)) {
-                $candidateFull = [System.IO.Path]::GetFullPath($candidate)
-                $candidateParent = [System.IO.Path]::GetDirectoryName($candidateFull)
-                $candidateLeaf = [System.IO.Path]::GetFileName($candidateFull)
-                $expectedLeaf = '^rootark-ci-' + [regex]::Escape($env:GITHUB_RUN_ID) + '-' + [regex]::Escape($env:GITHUB_RUN_ATTEMPT) + '-[0-9a-f]{32}$'
-                if (![string]::Equals($candidateParent, $parent, [System.StringComparison]::OrdinalIgnoreCase) -or $candidateLeaf -notmatch $expectedLeaf) {
-                  throw 'refusing unexpected candidate cleanup path'
-                }
-                Remove-Item -LiteralPath $candidateFull -Recurse -Force
-              }
-              continue
-            } finally {
-              Remove-Item Env:ROOTARK_CI_CANDIDATE -ErrorAction SilentlyContinue
-            }
-          }
-          if (!$workspace) { throw 'no trusted private CI workspace root is available' }
-          "ROOTARK_CI_WORKSPACE_PARENT=$workspaceParent" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "ROOTARK_CI_WORKSPACE=$workspace" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          $copyArgs = @($env:GITHUB_WORKSPACE, $workspace, '/E', '/COPY:DAT', '/DCOPY:DAT', '/R:1', '/W:1', '/XJ', '/NFL', '/NDL', '/NP', '/NJH', '/NJS')
-          & robocopy.exe @copyArgs 1>$null 2>$null
-          if ($LASTEXITCODE -ge 8) { throw 'private CI workspace copy failed' }
-
       - name: Install dependencies
         run: npm ci --ignore-scripts
-        working-directory: ${{ env.ROOTARK_CI_WORKSPACE }}
 
       - name: Build native RootSession addon
-        shell: pwsh
-        run: |
-          $appData = Join-Path $env:ROOTARK_CI_WORKSPACE '.runner-appdata'
-          $temp = Join-Path $env:ROOTARK_CI_WORKSPACE '.runner-temp'
-          $npmCache = Join-Path $env:ROOTARK_CI_WORKSPACE '.npm-cache'
-          New-Item -ItemType Directory -Path $appData, $temp, $npmCache | Out-Null
-          $env:LOCALAPPDATA = $appData
-          $env:TEMP = $temp
-          $env:TMP = $temp
-          $env:npm_config_cache = $npmCache
-          $buildOutput = & npm run build:native 2>&1
-          $buildExitCode = $LASTEXITCODE
-          if ($buildExitCode -eq 0) {
-            Write-Output 'Native addon build passed.'
-          } else {
-            foreach ($line in $buildOutput) {
-              $safeLine = [string]$line
-              foreach ($privatePath in @($env:ROOTARK_CI_WORKSPACE, $env:USERPROFILE, $appData, $temp, $npmCache)) {
-                $safeLine = [regex]::Replace($safeLine, [regex]::Escape($privatePath), '[private workspace]', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-              }
-              Write-Output $safeLine
-            }
-            throw 'Native addon build failed'
-          }
-        working-directory: ${{ env.ROOTARK_CI_WORKSPACE }}
+        run: npm run build:native
 
       - name: Set deterministic locale and timezone
         shell: pwsh
         run: "'TZ=UTC' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append; 'LC_ALL=C' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append"
-        working-directory: ${{ env.ROOTARK_CI_WORKSPACE }}
 
       - name: Require working Microsoft Edge (headless DOM probe)
         run: node scripts/validate-edge-e2e.js --probe
-        working-directory: ${{ env.ROOTARK_CI_WORKSPACE }}
 
       - name: Require six real Windows Edge E2E cases (no skips)
         run: node scripts/validate-edge-e2e.js --run
-        working-directory: ${{ env.ROOTARK_CI_WORKSPACE }}
 
       - name: Run repository release gate
         run: npm run validate:release-gate
-        working-directory: ${{ env.ROOTARK_CI_WORKSPACE }}
 
       - name: Confirm clean checkout
         shell: pwsh
         run: |
-          if (git -C $env:GITHUB_WORKSPACE status --porcelain) { throw 'checkout contains generated artifacts' }
-          if (git status --porcelain) { throw 'private test workspace contains generated artifacts' }
-        working-directory: ${{ env.ROOTARK_CI_WORKSPACE }}
-
-      - name: Clean private runner workspace
-        if: always()
-        shell: pwsh
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:ROOTARK_CI_WORKSPACE)) { return }
-          if ([string]::IsNullOrWhiteSpace($env:ROOTARK_CI_WORKSPACE_PARENT)) { throw 'private workspace parent is missing' }
-          $target = [System.IO.Path]::GetFullPath($env:ROOTARK_CI_WORKSPACE)
-          $parent = [System.IO.Path]::GetFullPath($env:ROOTARK_CI_WORKSPACE_PARENT)
-          $allowedParents = @($env:ProgramData, $env:ProgramFiles, $env:RUNNER_TOOL_CACHE, $env:RUNNER_WORKSPACE, $env:LOCALAPPDATA, $env:APPDATA, $env:RUNNER_TEMP, $env:TEMP, $env:USERPROFILE, $env:SystemDrive, [System.IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) |
-            Where-Object { ![string]::IsNullOrWhiteSpace($_) } |
-            ForEach-Object { [System.IO.Path]::GetFullPath($_) }
-          if ($parent -notin $allowedParents) { throw 'refusing unexpected private workspace parent' }
-          if (![string]::Equals([System.IO.Path]::GetDirectoryName($target), $parent, [System.StringComparison]::OrdinalIgnoreCase)) { throw 'refusing unexpected private workspace cleanup path' }
-          $leaf = [System.IO.Path]::GetFileName($target)
-          $expectedLeaf = '^rootark-ci-' + [regex]::Escape($env:GITHUB_RUN_ID) + '-' + [regex]::Escape($env:GITHUB_RUN_ATTEMPT) + '-[0-9a-f]{32}$'
-          if ($leaf -notmatch $expectedLeaf) { throw 'refusing unexpected private workspace cleanup path' }
-          if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+          if (git status --porcelain) { throw 'checkout contains generated artifacts' }
 
   windows-canonical-shards:
     name: Windows Node 22 - canonical shard ${{ matrix.shard }}
@@ -339,142 +220,25 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Prepare private runner workspace
-        shell: pwsh
-        run: |
-          $workspace = $null
-          $workspaceParent = $null
-          $candidateRoots = @($env:ProgramData, $env:ProgramFiles, $env:RUNNER_TOOL_CACHE, $env:RUNNER_WORKSPACE, $env:LOCALAPPDATA, $env:APPDATA, $env:RUNNER_TEMP, $env:TEMP, $env:USERPROFILE, $env:SystemDrive, [System.IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) |
-            Where-Object { ![string]::IsNullOrWhiteSpace($_) } |
-            Select-Object -Unique
-          foreach ($root in $candidateRoots) {
-            $candidate = $null
-            $created = $false
-            try {
-              $parent = [System.IO.Path]::GetFullPath($root)
-              if (!(Test-Path -LiteralPath $parent -PathType Container)) { continue }
-              $leaf = "rootark-ci-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT)-$([guid]::NewGuid().ToString('N'))"
-              $candidate = [System.IO.Path]::GetFullPath((Join-Path $parent $leaf))
-              if (![string]::Equals([System.IO.Path]::GetDirectoryName($candidate), $parent, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-              if (Test-Path -LiteralPath $candidate) { continue }
-              $env:ROOTARK_CI_CANDIDATE = $candidate
-              Push-Location -LiteralPath $env:GITHUB_WORKSPACE
-              try {
-                node -e "require('./scripts/build-root-session-addon').assertTrustedBuildDirectories([process.env.ROOTARK_CI_CANDIDATE])" 1>$null 2>$null
-                $precheck = $LASTEXITCODE
-              } finally { Pop-Location }
-              if ($precheck -ne 0) { continue }
-              New-Item -ItemType Directory -Path $candidate -ErrorAction Stop | Out-Null
-              $created = $true
-              $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
-              $trustedSids = @($identity, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'), [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
-              $workspaceAcl = Get-Acl -LiteralPath $candidate
-              $workspaceAcl.SetAccessRuleProtection($true, $false)
-              $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
-              foreach ($sid in $trustedSids) {
-                $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritance, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)
-                $workspaceAcl.AddAccessRule($rule)
-              }
-              Set-Acl -LiteralPath $candidate -AclObject $workspaceAcl
-              Push-Location -LiteralPath $env:GITHUB_WORKSPACE
-              try {
-                node -e "require('./scripts/build-root-session-addon').assertTrustedBuildDirectories([process.env.ROOTARK_CI_CANDIDATE])" 1>$null 2>$null
-                $postcheck = $LASTEXITCODE
-              } finally { Pop-Location }
-              if ($postcheck -ne 0) { throw 'private CI workspace trust check failed' }
-              $workspace = $candidate
-              $workspaceParent = $parent
-              $created = $false
-              break
-            } catch {
-              if ($created -and $candidate -and (Test-Path -LiteralPath $candidate)) {
-                $candidateFull = [System.IO.Path]::GetFullPath($candidate)
-                $candidateParent = [System.IO.Path]::GetDirectoryName($candidateFull)
-                $candidateLeaf = [System.IO.Path]::GetFileName($candidateFull)
-                $expectedLeaf = '^rootark-ci-' + [regex]::Escape($env:GITHUB_RUN_ID) + '-' + [regex]::Escape($env:GITHUB_RUN_ATTEMPT) + '-[0-9a-f]{32}$'
-                if (![string]::Equals($candidateParent, $parent, [System.StringComparison]::OrdinalIgnoreCase) -or $candidateLeaf -notmatch $expectedLeaf) {
-                  throw 'refusing unexpected candidate cleanup path'
-                }
-                Remove-Item -LiteralPath $candidateFull -Recurse -Force
-              }
-              continue
-            } finally {
-              Remove-Item Env:ROOTARK_CI_CANDIDATE -ErrorAction SilentlyContinue
-            }
-          }
-          if (!$workspace) { throw 'no trusted private CI workspace root is available' }
-          "ROOTARK_CI_WORKSPACE_PARENT=$workspaceParent" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "ROOTARK_CI_WORKSPACE=$workspace" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          $copyArgs = @($env:GITHUB_WORKSPACE, $workspace, '/E', '/COPY:DAT', '/DCOPY:DAT', '/R:1', '/W:1', '/XJ', '/NFL', '/NDL', '/NP', '/NJH', '/NJS')
-          & robocopy.exe @copyArgs 1>$null 2>$null
-          if ($LASTEXITCODE -ge 8) { throw 'private CI workspace copy failed' }
-
       - name: Install dependencies
         run: npm ci --ignore-scripts
-        working-directory: ${{ env.ROOTARK_CI_WORKSPACE }}
 
       - name: Build native RootSession addon
-        shell: pwsh
-        run: |
-          $appData = Join-Path $env:ROOTARK_CI_WORKSPACE '.runner-appdata'
-          $temp = Join-Path $env:ROOTARK_CI_WORKSPACE '.runner-temp'
-          $npmCache = Join-Path $env:ROOTARK_CI_WORKSPACE '.npm-cache'
-          New-Item -ItemType Directory -Path $appData, $temp, $npmCache | Out-Null
-          $env:LOCALAPPDATA = $appData
-          $env:TEMP = $temp
-          $env:TMP = $temp
-          $env:npm_config_cache = $npmCache
-          $buildOutput = & npm run build:native 2>&1
-          $buildExitCode = $LASTEXITCODE
-          if ($buildExitCode -eq 0) {
-            Write-Output 'Native addon build passed.'
-          } else {
-            foreach ($line in $buildOutput) {
-              $safeLine = [string]$line
-              foreach ($privatePath in @($env:ROOTARK_CI_WORKSPACE, $env:USERPROFILE, $appData, $temp, $npmCache)) {
-                $safeLine = [regex]::Replace($safeLine, [regex]::Escape($privatePath), '[private workspace]', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-              }
-              Write-Output $safeLine
-            }
-            throw 'Native addon build failed'
-          }
-        working-directory: ${{ env.ROOTARK_CI_WORKSPACE }}
+        run: npm run build:native
 
       - name: Set deterministic locale and timezone
         shell: pwsh
         run: "'TZ=UTC' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append; 'LC_ALL=C' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append"
-        working-directory: ${{ env.ROOTARK_CI_WORKSPACE }}
 
       - name: Run canonical test shard
         # Both shards together cover the unfiltered canonical npm test.
         # The mandatory release job independently retains the full suite.
         run: node scripts/run-windows-canonical-tests.js --shard=${{ matrix.shard }}
-        working-directory: ${{ env.ROOTARK_CI_WORKSPACE }}
 
       - name: Confirm clean checkout
         shell: pwsh
         run: |
-          if (git -C $env:GITHUB_WORKSPACE status --porcelain) { throw 'checkout contains generated artifacts' }
-          if (git status --porcelain) { throw 'private test workspace contains generated artifacts' }
-        working-directory: ${{ env.ROOTARK_CI_WORKSPACE }}
-
-      - name: Clean private runner workspace
-        if: always()
-        shell: pwsh
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:ROOTARK_CI_WORKSPACE)) { return }
-          if ([string]::IsNullOrWhiteSpace($env:ROOTARK_CI_WORKSPACE_PARENT)) { throw 'private workspace parent is missing' }
-          $target = [System.IO.Path]::GetFullPath($env:ROOTARK_CI_WORKSPACE)
-          $parent = [System.IO.Path]::GetFullPath($env:ROOTARK_CI_WORKSPACE_PARENT)
-          $allowedParents = @($env:ProgramData, $env:ProgramFiles, $env:RUNNER_TOOL_CACHE, $env:RUNNER_WORKSPACE, $env:LOCALAPPDATA, $env:APPDATA, $env:RUNNER_TEMP, $env:TEMP, $env:USERPROFILE, $env:SystemDrive, [System.IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) |
-            Where-Object { ![string]::IsNullOrWhiteSpace($_) } |
-            ForEach-Object { [System.IO.Path]::GetFullPath($_) }
-          if ($parent -notin $allowedParents) { throw 'refusing unexpected private workspace parent' }
-          if (![string]::Equals([System.IO.Path]::GetDirectoryName($target), $parent, [System.StringComparison]::OrdinalIgnoreCase)) { throw 'refusing unexpected private workspace cleanup path' }
-          $leaf = [System.IO.Path]::GetFileName($target)
-          $expectedLeaf = '^rootark-ci-' + [regex]::Escape($env:GITHUB_RUN_ID) + '-' + [regex]::Escape($env:GITHUB_RUN_ATTEMPT) + '-[0-9a-f]{32}$'
-          if ($leaf -notmatch $expectedLeaf) { throw 'refusing unexpected private workspace cleanup path' }
-          if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+          if (git status --porcelain) { throw 'checkout contains generated artifacts' }
 
   windows-canonical-suite:
     name: Windows Node 22 - complete canonical tests
