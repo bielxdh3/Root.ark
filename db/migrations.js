@@ -1,5 +1,15 @@
 const fs = require("fs");
-const { getDatabasePath, getDb, nowIso } = require("./index");
+const { loadEnvFile } = require("node:process");
+
+if (require.main === module) {
+  try {
+    loadEnvFile();
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+}
+
+const { getDatabasePath, getDb, isDbEnabled, nowIso } = require("./index");
 const { backupDatabase } = require("./backup");
 const {
   CAPABILITY_TOKEN_PATTERN,
@@ -382,12 +392,17 @@ function ensureMigrationTable(db) {
 function runMigrations(options = {}) {
   const databasePath = getDatabasePath();
   const databaseExists = fs.existsSync(databasePath);
+  const allowWhenDisabled = options.allowWhenDisabled === true;
+
+  // Keep pre-migration backups first when enabled, but reject disabled runs
+  // before backup retention can prune older snapshots.
+  if (!allowWhenDisabled && !isDbEnabled()) getDb();
 
   if (databaseExists && options.backup !== false) {
     backupDatabase({ databasePath });
   }
 
-  const db = getDb();
+  const db = getDb({ allowWhenDisabled });
   ensureMigrationTable(db);
   const applied = new Set(db.prepare("SELECT version FROM schema_migrations").all().map((row) => row.version));
   const pending = MIGRATIONS.filter((migration) => !applied.has(migration.version));

@@ -116,7 +116,9 @@ test("issue 67 SQLite recovery spend survives schema migration and restart with 
   const databasePath = path.join(directory, "rootark.sqlite");
   const storagePath = path.join(directory, "objects.json");
   const priorDatabaseUrl = process.env.DATABASE_URL;
+  const priorDbEnabled = process.env.DB_ENABLED;
   process.env.DATABASE_URL = databasePath;
+  process.env.DB_ENABLED = "true";
 
   const { closeDb, getDb } = require("../db");
   const { MIGRATIONS, runMigrations } = require("../db/migrations");
@@ -126,6 +128,8 @@ test("issue 67 SQLite recovery spend survives schema migration and restart with 
     closeDb();
     if (priorDatabaseUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = priorDatabaseUrl;
+    if (priorDbEnabled === undefined) delete process.env.DB_ENABLED;
+    else process.env.DB_ENABLED = priorDbEnabled;
     return fs.rm(directory, { recursive: true, force: true });
   });
 
