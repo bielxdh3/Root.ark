@@ -178,7 +178,15 @@ test("issue 392 F152: Windows native jobs run the checkout through the addon ACL
   const jobs = document.toJS().jobs;
   for (const jobName of ["windows-release-gate", "windows-canonical-shards"]) {
     const steps = jobs[jobName].steps;
+    const checkoutIndex = steps.findIndex((step) => typeof step.uses === "string" && step.uses.startsWith("actions/checkout@"));
+    const aclPreparationIndex = steps.findIndex((step) => /Protect Windows workspace ACL/i.test(step.name || ""));
     const build = steps.find((step) => /npm run build:native/.test(step.run || ""));
+    assert.ok(aclPreparationIndex > checkoutIndex && aclPreparationIndex < steps.indexOf(build),
+      `${jobName} must protect the checked-out workspace before the native build`);
+    const aclPreparation = steps[aclPreparationIndex];
+    assert.match(aclPreparation.run || "", /SetAccessRuleProtection/);
+    assert.match(aclPreparation.run || "", /S-1-5-18/);
+    assert.match(aclPreparation.run || "", /S-1-5-32-544/);
     assert.ok(build, `${jobName} must keep building the native addon`);
     assert.equal(build["working-directory"], undefined, `${jobName} must build from the action's checked-out workspace`);
     assert.equal(steps.some((step) => /private runner workspace/i.test(step.name || "")), false,

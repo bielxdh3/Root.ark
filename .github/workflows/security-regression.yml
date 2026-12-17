@@ -166,6 +166,38 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
+      - name: Protect Windows workspace ACL before native build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            $workspace = $env:GITHUB_WORKSPACE
+            $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+            $trustedSids = @(
+              $currentSid,
+              [Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+              [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+            )
+            $inheritance = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
+            $acl = Get-Acl -LiteralPath $workspace
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleAll($rule) }
+            foreach ($sid in $trustedSids) {
+              $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+                $sid,
+                [Security.AccessControl.FileSystemRights]::FullControl,
+                $inheritance,
+                [Security.AccessControl.PropagationFlags]::None,
+                [Security.AccessControl.AccessControlType]::Allow
+              )
+              [void]$acl.AddAccessRule($rule)
+            }
+            Set-Acl -LiteralPath $workspace -AclObject $acl
+          } catch {
+            $errorType = $_.Exception.GetType().Name
+            throw "Windows workspace ACL preparation failed (errorType=$errorType)"
+          }
+
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -213,6 +245,38 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+
+      - name: Protect Windows workspace ACL before native build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            $workspace = $env:GITHUB_WORKSPACE
+            $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+            $trustedSids = @(
+              $currentSid,
+              [Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+              [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+            )
+            $inheritance = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
+            $acl = Get-Acl -LiteralPath $workspace
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleAll($rule) }
+            foreach ($sid in $trustedSids) {
+              $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+                $sid,
+                [Security.AccessControl.FileSystemRights]::FullControl,
+                $inheritance,
+                [Security.AccessControl.PropagationFlags]::None,
+                [Security.AccessControl.AccessControlType]::Allow
+              )
+              [void]$acl.AddAccessRule($rule)
+            }
+            Set-Acl -LiteralPath $workspace -AclObject $acl
+          } catch {
+            $errorType = $_.Exception.GetType().Name
+            throw "Windows workspace ACL preparation failed (errorType=$errorType)"
+          }
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
