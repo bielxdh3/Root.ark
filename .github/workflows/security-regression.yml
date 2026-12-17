@@ -177,7 +177,7 @@ jobs:
         run: |
           $workspace = $null
           $workspaceParent = $null
-          $candidateRoots = @($env:ProgramData, $env:ProgramFiles, $env:LOCALAPPDATA, $env:APPDATA, $env:RUNNER_TEMP, $env:TEMP, $env:USERPROFILE) |
+          $candidateRoots = @($env:ProgramData, $env:ProgramFiles, $env:RUNNER_WORKSPACE, $env:LOCALAPPDATA, $env:APPDATA, $env:RUNNER_TEMP, $env:TEMP, $env:USERPROFILE, $env:SystemDrive, [System.IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) |
             Where-Object { ![string]::IsNullOrWhiteSpace($_) } |
             Select-Object -Unique
           foreach ($root in $candidateRoots) {
@@ -305,7 +305,7 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:ROOTARK_CI_WORKSPACE_PARENT)) { throw 'private workspace parent is missing' }
           $target = [System.IO.Path]::GetFullPath($env:ROOTARK_CI_WORKSPACE)
           $parent = [System.IO.Path]::GetFullPath($env:ROOTARK_CI_WORKSPACE_PARENT)
-          $allowedParents = @($env:ProgramData, $env:ProgramFiles, $env:LOCALAPPDATA, $env:APPDATA, $env:RUNNER_TEMP, $env:TEMP, $env:USERPROFILE) |
+          $allowedParents = @($env:ProgramData, $env:ProgramFiles, $env:RUNNER_WORKSPACE, $env:LOCALAPPDATA, $env:APPDATA, $env:RUNNER_TEMP, $env:TEMP, $env:USERPROFILE, $env:SystemDrive, [System.IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) |
             Where-Object { ![string]::IsNullOrWhiteSpace($_) } |
             ForEach-Object { [System.IO.Path]::GetFullPath($_) }
           if ($parent -notin $allowedParents) { throw 'refusing unexpected private workspace parent' }
@@ -344,7 +344,7 @@ jobs:
         run: |
           $workspace = $null
           $workspaceParent = $null
-          $candidateRoots = @($env:ProgramData, $env:ProgramFiles, $env:LOCALAPPDATA, $env:APPDATA, $env:RUNNER_TEMP, $env:TEMP, $env:USERPROFILE) |
+          $candidateRoots = @($env:ProgramData, $env:ProgramFiles, $env:RUNNER_WORKSPACE, $env:LOCALAPPDATA, $env:APPDATA, $env:RUNNER_TEMP, $env:TEMP, $env:USERPROFILE, $env:SystemDrive, [System.IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) |
             Where-Object { ![string]::IsNullOrWhiteSpace($_) } |
             Select-Object -Unique
           foreach ($root in $candidateRoots) {
@@ -466,7 +466,7 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:ROOTARK_CI_WORKSPACE_PARENT)) { throw 'private workspace parent is missing' }
           $target = [System.IO.Path]::GetFullPath($env:ROOTARK_CI_WORKSPACE)
           $parent = [System.IO.Path]::GetFullPath($env:ROOTARK_CI_WORKSPACE_PARENT)
-          $allowedParents = @($env:ProgramData, $env:ProgramFiles, $env:LOCALAPPDATA, $env:APPDATA, $env:RUNNER_TEMP, $env:TEMP, $env:USERPROFILE) |
+          $allowedParents = @($env:ProgramData, $env:ProgramFiles, $env:RUNNER_WORKSPACE, $env:LOCALAPPDATA, $env:APPDATA, $env:RUNNER_TEMP, $env:TEMP, $env:USERPROFILE, $env:SystemDrive, [System.IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)) |
             Where-Object { ![string]::IsNullOrWhiteSpace($_) } |
             ForEach-Object { [System.IO.Path]::GetFullPath($_) }
           if ($parent -notin $allowedParents) { throw 'refusing unexpected private workspace parent' }

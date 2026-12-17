@@ -188,6 +188,9 @@ test("issue 392 F152: Windows native jobs use a private verified workspace", () 
     assert.match(stageScript, /assertTrustedBuildDirectories/, `${jobName} must verify the staging root with the production ACL guard`);
     assert.match(stageScript, /ProgramData/, `${jobName} must consider the protected ProgramData root when the profile path is unsafe`);
     assert.match(stageScript, /ProgramFiles/, `${jobName} must consider a system-protected runner root`);
+    assert.match(stageScript, /RUNNER_WORKSPACE/, `${jobName} must consider the runner-owned workspace parent`);
+    assert.match(stageScript, /SystemDrive/);
+    assert.match(stageScript, /GetPathRoot/);
     assert.ok(stageScript.indexOf("assertTrustedBuildDirectories") < stageScript.indexOf("robocopy.exe"),
       `${jobName} must verify a candidate root before copying the checkout`);
     assert.match(stageScript, /SetAccessRuleProtection/, `${jobName} must give the staged workspace a private protected ACL`);
@@ -210,6 +213,9 @@ test("issue 392 F152: Windows native jobs use a private verified workspace", () 
     assert.match(cleanupScript, /GetDirectoryName/);
     assert.match(cleanupScript, /ProgramData/);
     assert.match(cleanupScript, /ProgramFiles/);
+    assert.match(cleanupScript, /RUNNER_WORKSPACE/);
+    assert.match(cleanupScript, /SystemDrive/);
+    assert.match(cleanupScript, /GetPathRoot/);
     assert.match(cleanupScript, /\[0-9a-f\]\{32\}/, `${jobName} must constrain cleanup to this run's unique workspace directory`);
     assert.ok(cleanupScript.indexOf("Remove-Item") > cleanupScript.indexOf("refusing unexpected private workspace cleanup path"),
       `${jobName} must validate the workspace path before recursive cleanup`);
