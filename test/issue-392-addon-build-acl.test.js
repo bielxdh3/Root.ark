@@ -30,34 +30,40 @@ function addEveryoneModify(directory) {
   });
 }
 
-test("issue 392 F152: Windows addon build rejects an ancestor writable by Everyone", {
+test("issue 392 F152: Windows addon build rejects unsafe ancestors with sanitized diagnostics", {
   skip: process.platform !== "win32",
 }, (t) => {
   const profileRoot = os.homedir();
+  let profileFailure;
   try {
-    assertTrustedBuildDirectories([profileRoot]);
+    assertTrustedBuildDirectories([profileRoot], ["user-profile"]);
   } catch (error) {
-    if (error.code === "addon_build_path_untrusted") {
-      t.skip("host profile ancestors are writable by an untrusted principal");
-      return;
-    }
-    throw error;
+    profileFailure = error;
+  }
+  if (profileFailure) {
+    assert.equal(profileFailure.code, "addon_build_path_untrusted");
+    assert.match(profileFailure.message, /path=user-profile/);
+    assert.match(profileFailure.message, /ancestorDepth=\d+/);
+    assert.match(profileFailure.message, /reason=(owner-not-trusted|acl-writable-by-untrusted-principal|reparse-point|path-inspection-error|inspector-setup-error|inspector-process-error)/);
+    assert.equal(profileFailure.message.includes(path.resolve(profileRoot)), false, "diagnostic must not include the absolute profile path");
+    assert.equal(/(?:[A-Za-z]:\\|\\\\)/.test(profileFailure.stack), false, "guard stack must not expose absolute paths");
+    return;
   }
 
   const directory = path.join(profileRoot, `rootark-addon-acl-${crypto.randomUUID()}`);
   t.after(() => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   ensureWindowsChunkUploadRoot(directory);
-  assert.doesNotThrow(() => assertTrustedBuildDirectories([directory]), "the hardened disposable parent should be accepted");
+  assert.doesNotThrow(() => assertTrustedBuildDirectories([directory], ["protected-fixture"]), "the hardened disposable parent should be accepted");
   assert.equal(addEveryoneModify(directory).status, 0, "disposable ACL fixture must be created");
 
-  let outcome = "missing-check";
-  if (typeof assertTrustedBuildDirectories === "function") {
-    try {
-      assertTrustedBuildDirectories([directory]);
-      outcome = "accepted";
-    } catch (error) {
-      outcome = error.code || "rejected";
-    }
-  }
-  assert.equal(outcome, "addon_build_path_untrusted", "native addon output must fail closed on an unsafe ancestor");
+  const failure = assert.throws(
+    () => assertTrustedBuildDirectories([directory], ["everyone-acl-fixture"]),
+    "native addon output must fail closed on an unsafe ancestor"
+  );
+  assert.equal(failure.code, "addon_build_path_untrusted");
+  assert.match(failure.message, /path=everyone-acl-fixture/);
+  assert.match(failure.message, /ancestorDepth=0/);
+  assert.match(failure.message, /reason=acl-writable-by-untrusted-principal/);
+  assert.equal(failure.message.includes(path.resolve(directory)), false, "diagnostic must not include the absolute fixture path");
+  assert.equal(/(?:[A-Za-z]:\\|\\\\)/.test(failure.stack), false, "guard stack must not expose absolute paths");
 });

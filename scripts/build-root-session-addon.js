@@ -11,44 +11,70 @@ const OUT_DIR = path.join(ROOT, "native", "build");
 const OUTPUT = path.join(OUT_DIR, `rootark_root_session_${process.platform}_${process.arch}.node`);
 const NODE_GYP_VERSION = "11.5.0";
 
-function assertTrustedBuildDirectories(directories) {
+function assertTrustedBuildDirectories(directories, labels = []) {
   if (process.platform !== "win32") return;
   if (!Array.isArray(directories) || !directories.length) {
     throw Object.assign(new Error("Windows addon build paths are untrusted"), { code: "addon_build_path_untrusted" });
   }
 
-  const requestedPaths = [...new Set(directories.map((directory) => path.resolve(directory)))];
+  const requestedPaths = [];
+  const seenPaths = new Set();
+  for (const [index, directory] of directories.entries()) {
+    const resolved = path.resolve(directory);
+    if (seenPaths.has(resolved)) continue;
+    seenPaths.add(resolved);
+    const label = Array.isArray(labels) ? labels[index] : null;
+    requestedPaths.push({
+      label: typeof label === "string" && /^[a-z0-9-]{1,48}$/i.test(label) ? label : `requested-${index}`,
+      path: resolved,
+    });
+  }
   const encodedPaths = Buffer.from(JSON.stringify(requestedPaths), "utf8").toString("base64");
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    "$paths = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('" + encodedPaths + "')) | ConvertFrom-Json",
-    "$currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-    "$systemSid = 'S-1-5-18'",
-    "$adminsSid = 'S-1-5-32-544'",
-    "$installerSid = (New-Object Security.Principal.NTAccount('NT SERVICE', 'TrustedInstaller')).Translate([Security.Principal.SecurityIdentifier]).Value",
-    "$trustedSids = @($currentSid, $systemSid, $adminsSid)",
-    "$trustedOwners = @($currentSid, $systemSid, $adminsSid, $installerSid)",
-    "$unsafeRights = [long]0x500D0152",
-    "foreach ($requested in $paths) {",
-    "  $candidate = [System.IO.Path]::GetFullPath([string]$requested)",
-    "  while ($candidate) {",
-    "    $exists = [System.IO.Directory]::Exists($candidate) -or [System.IO.File]::Exists($candidate)",
-    "    if ($exists) {",
-    "      $item = Get-Item -LiteralPath $candidate -Force",
-    "      if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Untrusted path' }",
-    "      $acl = Get-Acl -LiteralPath $candidate",
-    "      $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value",
-    "      if ($owner -notin $trustedOwners) { throw 'Untrusted path owner' }",
-    "      foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {",
-    "        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }",
-    "        $sid = $rule.IdentityReference.Value",
-    "        if (($sid -notin $trustedSids) -and (([long]$rule.FileSystemRights -band $unsafeRights) -ne 0)) { throw 'Untrusted path access' }",
+    "$writeDiagnostic = { param($pathLabel, $depth, $reason, $owner, $principal, $rightsMask, $inherited, $errorType) $record = [ordered]@{path=$pathLabel;ancestorDepth=[int]$depth;reason=$reason;owner=$owner;principal=$principal;rightsMask=$rightsMask;inherited=[bool]$inherited;errorType=$errorType}; [Console]::Out.WriteLine('ROOTARK_GUARD:' + ($record | ConvertTo-Json -Compress)) }",
+    "try {",
+    "  $requests = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('" + encodedPaths + "')) | ConvertFrom-Json",
+    "  $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+    "  $systemSid = 'S-1-5-18'",
+    "  $adminsSid = 'S-1-5-32-544'",
+    "  $installerSid = (New-Object Security.Principal.NTAccount('NT SERVICE', 'TrustedInstaller')).Translate([Security.Principal.SecurityIdentifier]).Value",
+    "  $trustedSids = @($currentSid, $systemSid, $adminsSid)",
+    "  $trustedOwners = @($currentSid, $systemSid, $adminsSid, $installerSid)",
+    "  $unsafeRights = [long]0x500D0152",
+    "  foreach ($request in $requests) {",
+    "    $candidate = $null",
+    "    $depth = 0",
+    "    try {",
+    "      $candidate = [System.IO.Path]::GetFullPath([string]$request.path)",
+    "      while ($candidate) {",
+    "        $exists = [System.IO.Directory]::Exists($candidate) -or [System.IO.File]::Exists($candidate)",
+    "        if ($exists) {",
+    "          $item = Get-Item -LiteralPath $candidate -Force -ErrorAction Stop",
+    "          if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { & $writeDiagnostic ([string]$request.label) $depth 'reparse-point' 'not-checked' 'not-checked' '' $false ''; exit 10 }",
+    "          $acl = Get-Acl -LiteralPath $candidate -ErrorAction Stop",
+    "          $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value",
+    "          if ($owner -notin $trustedOwners) { & $writeDiagnostic ([string]$request.label) $depth 'owner-not-trusted' 'untrusted' 'not-checked' '' $false ''; exit 10 }",
+    "          foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {",
+    "            if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }",
+    "            $sid = $rule.IdentityReference.Value",
+    "            $unsafe = ([long]$rule.FileSystemRights -band $unsafeRights)",
+    "            if (($sid -notin $trustedSids) -and ($unsafe -ne 0)) { & $writeDiagnostic ([string]$request.label) $depth 'acl-writable-by-untrusted-principal' 'trusted' 'untrusted' ('0x{0:X}' -f $unsafe) ([bool]$rule.IsInherited) ''; exit 10 }",
+    "          }",
+    "        }",
+    "        $parent = [System.IO.Path]::GetDirectoryName($candidate)",
+    "        if (-not $parent -or $parent -eq $candidate) { break }",
+    "        $candidate = $parent",
+    "        $depth++",
     "      }",
+    "    } catch {",
+    "      & $writeDiagnostic ([string]$request.label) $depth 'path-inspection-error' 'unknown' 'not-checked' '' $false $_.Exception.GetType().Name",
+    "      exit 10",
     "    }",
-    "    $parent = [System.IO.Path]::GetDirectoryName($candidate)",
-    "    if (-not $parent -or $parent -eq $candidate) { break }",
-    "    $candidate = $parent",
     "  }",
+    "} catch {",
+    "  & $writeDiagnostic 'inspector' 0 'inspector-setup-error' 'unknown' 'not-checked' '' $false $_.Exception.GetType().Name",
+    "  exit 10",
     "}",
   ].join("\r\n");
   const encodedCommand = Buffer.from(script, "utf16le").toString("base64");
@@ -58,7 +84,46 @@ function assertTrustedBuildDirectories(directories) {
     timeout: 20_000,
   });
   if (result.error || result.status !== 0) {
-    throw Object.assign(new Error("Windows addon build paths are untrusted"), { code: "addon_build_path_untrusted" });
+    const diagnosticLine = String(result.stdout || "").split(/\r?\n/).find((line) => line.startsWith("ROOTARK_GUARD:"));
+    let diagnostic = null;
+    if (diagnosticLine) {
+      try {
+        diagnostic = JSON.parse(diagnosticLine.slice("ROOTARK_GUARD:".length));
+      } catch {}
+    }
+    let message = "Windows addon build path inspection failed (reason=inspector-process-error)";
+    if (diagnostic && typeof diagnostic === "object") {
+      const pathLabel = typeof diagnostic.path === "string" && /^[a-z0-9-]{1,48}$/i.test(diagnostic.path)
+        ? diagnostic.path
+        : "unknown";
+      const depth = Number.isInteger(diagnostic.ancestorDepth) && diagnostic.ancestorDepth >= 0
+        ? diagnostic.ancestorDepth
+        : 0;
+      const reasons = new Set([
+        "reparse-point",
+        "owner-not-trusted",
+        "acl-writable-by-untrusted-principal",
+        "path-inspection-error",
+        "inspector-setup-error",
+      ]);
+      const reason = reasons.has(diagnostic.reason) ? diagnostic.reason : "inspector-process-error";
+      const fields = [`path=${pathLabel}`, `ancestorDepth=${depth}`, `reason=${reason}`];
+      if (["trusted", "untrusted", "not-checked", "unknown"].includes(diagnostic.owner)) fields.push(`owner=${diagnostic.owner}`);
+      if (["untrusted", "not-checked"].includes(diagnostic.principal)) fields.push(`principal=${diagnostic.principal}`);
+      if (typeof diagnostic.rightsMask === "string" && /^0x[0-9a-f]{1,16}$/i.test(diagnostic.rightsMask)) fields.push(`rights=${diagnostic.rightsMask}`);
+      if (typeof diagnostic.inherited === "boolean") fields.push(`inherited=${diagnostic.inherited}`);
+      if (typeof diagnostic.errorType === "string" && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(diagnostic.errorType)) fields.push(`errorType=${diagnostic.errorType}`);
+      message = `Windows addon build path rejected (${fields.join(", ")})`;
+    } else {
+      const processCode = result.error && /^[A-Z0-9_]+$/.test(String(result.error.code || ""))
+        ? result.error.code
+        : `exit-${Number.isInteger(result.status) ? result.status : "unknown"}`;
+      message = `Windows addon build path inspection failed (reason=inspector-process-error, code=${processCode})`;
+    }
+    const error = new Error(message);
+    error.code = "addon_build_path_untrusted";
+    error.stack = `${error.name}: ${error.message}`;
+    throw error;
   }
 }
 
@@ -78,7 +143,10 @@ function findWindowsNodeCache() {
 function buildWindows() {
   const vswhere = "C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\vswhere.exe";
   const cacheRoot = path.join(process.env.LOCALAPPDATA || "", "node-gyp", "Cache");
-  assertTrustedBuildDirectories([ROOT, __filename, SOURCE, OUT_DIR, cacheRoot, os.tmpdir(), path.dirname(vswhere)]);
+  assertTrustedBuildDirectories(
+    [ROOT, __filename, SOURCE, OUT_DIR, cacheRoot, os.tmpdir(), path.dirname(vswhere)],
+    ["repository-root", "build-script", "native-source", "native-output", "node-gyp-cache", "system-temp", "visual-studio-installer"]
+  );
   if (!fs.existsSync(vswhere)) throw new Error("vswhere.exe not found");
   const where = spawnSync(vswhere, ["-all", "-products", "*", "-prerelease", "-find", "VC\\Auxiliary\\Build\\vcvars64.bat"],
     { encoding: "utf8", windowsHide: true });
@@ -93,13 +161,13 @@ function buildWindows() {
     nodeCache = findWindowsNodeCache();
   }
   if (!nodeCache) throw new Error("node-gyp cache with node_api.h and node.lib not found");
-  assertTrustedBuildDirectories([nodeCache.inc, nodeCache.lib]);
+  assertTrustedBuildDirectories([nodeCache.inc, nodeCache.lib], ["node-gyp-headers", "node-gyp-library"]);
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  assertTrustedBuildDirectories([OUT_DIR]);
+  assertTrustedBuildDirectories([OUT_DIR], ["native-output"]);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-napi-"));
   try {
-    assertTrustedBuildDirectories([scratch]);
+    assertTrustedBuildDirectories([scratch], ["native-scratch"]);
     const batPath = path.join(scratch, "build.bat");
     const cmd = `@echo off\r\ncall "${vcvars}" >nul || exit /b 1\r\ncl /nologo /std:c++17 /O2 /LD /EHsc /DUNICODE /D_UNICODE /DNODE_GYP_MODULE_NAME=rootark_root_session /I"${nodeCache.inc}" "${SOURCE}" /Fe:"${OUTPUT}" /Fo:"${path.join(scratch, "rootark_root_session.obj")}" /link "${nodeCache.lib}" cldapi.lib advapi32.lib\r\n`;
     fs.writeFileSync(batPath, cmd, "utf8");
