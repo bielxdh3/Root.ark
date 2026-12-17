@@ -10259,9 +10259,25 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
   let chunkHandoffDurable = false;
   let chunkHandoffPublished = false;
   let chunkFolderLifecycleTimedOut = false;
+  let chunkAuthorizationDenied = false;
   const originalName = path.basename(String(req.body.originalName || ""));
   const chunkIndex = Number(req.body.chunkIndex);
   const totalChunks = Number(req.body.totalChunks);
+
+  if (!refreshAuthenticatedUser(req, res)) {
+    removeAndReleaseChunkUploadIncoming(req);
+    return;
+  }
+  const currentFolder = getFolderById(folderId);
+  if (!currentFolder || !isFolderAvailable(folderId)) {
+    removeAndReleaseChunkUploadIncoming(req);
+    return res.status(404).json({ error: "Pasta nao encontrada" });
+  }
+  if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) {
+    removeAndReleaseChunkUploadIncoming(req);
+    return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
+  }
+  req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(folderId) };
 
   if (!req.file) {
     removeAndReleaseChunkUploadIncoming(req);
@@ -10575,10 +10591,16 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
     let handoffChargeBytes = null;
     try {
       await chunkUploadQuota.withSessionLock(`handoff-folder/${folderId}`, () => runCloudFolderLifecycleMutation(folderId, async () => {
-        if (!refreshAuthenticatedUser(req, res)) return;
+        if (!refreshAuthenticatedUser(req, res)) {
+          chunkAuthorizationDenied = res.statusCode === 401 || res.statusCode === 403;
+          return;
+        }
         const currentFolder = getFolderById(folderId);
         if (!currentFolder || !isFolderAvailable(folderId)) return res.status(404).json({ error: "Pasta nao encontrada" });
-        if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
+        if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) {
+          chunkAuthorizationDenied = true;
+          return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
+        }
         req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(folderId) };
         finalFileName = getAvailableUploadFileName(metadata.fileName, folderId, true);
         chunkUploadQuota.transition({ operationId: req[CHUNK_UPLOAD_QUOTA_ASSEMBLY_ID], state: "encrypting", chargeBytes: assemblyChargeBytes });
@@ -10663,6 +10685,10 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
     if (res.headersSent) {
       if (chunkHandoffDurable || chunkHandoffPublished) return;
       if (chunkFolderLifecycleTimedOut) return;
+      if (chunkAuthorizationDenied) {
+        removeAndReleaseChunkAssembly(req, sessionDir);
+        return;
+      }
       fs.rmSync(stagedPath, { force: true });
       if (publishedPath) fs.rmSync(publishedPath, { force: true });
       removeChunkSessionAndReleaseQuota(sessionDir, folderId, uploadId);

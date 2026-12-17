@@ -275,6 +275,138 @@ test("simple and chunk uploads revalidate folder edit access after async encrypt
   assertSimpleUploadAbortClean(harness);
 });
 
+test("chunk finalization preserves accepted parts when edit access is revoked after inspection", { timeout: 45_000 }, async (t) => {
+  const scanner = await startGatedClamAv();
+  const scannerSockets = new Set();
+  scanner.server.on("connection", (socket) => {
+    scannerSockets.add(socket);
+    socket.once("close", () => scannerSockets.delete(socket));
+  });
+  const harness = await createHarness(t, {
+    secondUploaderHasFolderAccess: true,
+    secondUploaderCanEditFolder: true,
+    envOverrides: { UPLOAD_SCAN_PROVIDER: "clamav", CLAMAV_HOST: "127.0.0.1", CLAMAV_PORT: String(scanner.port) },
+  });
+  t.after(async () => {
+    for (const gate of scanner.scans) gate.release();
+    for (const socket of scannerSockets) socket.destroy();
+    await new Promise((resolve) => scanner.server.close(resolve));
+  });
+  const session = await login(harness.port, "other-uploader", harness.password);
+  const foldersPath = path.join(harness.dir, "data", "folders.json");
+  const setFolderEditAccess = (allowed) => {
+    const folders = JSON.parse(fs.readFileSync(foldersPath, "utf8"));
+    folders.find((folder) => folder.id === FOLDER_ID).users["other-uploader"] = { read: true, edit: allowed };
+    fs.writeFileSync(foldersPath, JSON.stringify(folders));
+  };
+  const uploadId = "acl-revoked-after-inspection";
+  const chunkPromise = uploadChunk(harness.port, session, {
+    uploadId,
+    originalName: "acl-after-inspection.txt",
+    chunkIndex: 0,
+    totalChunks: 1,
+    bytes: Buffer.from("accepted disposable chunk"),
+  });
+  const scanDeadline = Date.now() + TIMEOUT_MS;
+  while (!scanner.scans[0] && Date.now() < scanDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(scanner.scans[0], "chunk upload did not reach security inspection");
+  await scanner.scans[0].started;
+  setFolderEditAccess(false);
+  scanner.scans[0].release();
+
+  const response = await chunkPromise;
+  assert.equal(response.status, 403, response.body);
+  assert.deepEqual(pending(harness.dir), {});
+  const chunkDirectory = path.join(harness.chunkRoot, FOLDER_ID, uploadId);
+  const cleanupDeadline = Date.now() + TIMEOUT_MS;
+  while (fs.existsSync(path.join(chunkDirectory, "assembled.upload")) && Date.now() < cleanupDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(filesUnder(chunkDirectory).sort(), ["0.part", "metadata.json"], "inspection denial preserves the accepted resumable part");
+  assert.equal(fs.existsSync(path.join(harness.dir, "temp", FOLDER_ID, "acl-after-inspection.txt")), false);
+  assert.deepEqual(filesUnder(path.join(harness.chunkRoot, "incoming")), []);
+});
+
+test("chunk intake revalidates folder edit access after multipart parsing and preserves prior parts", { timeout: 45_000 }, async (t) => {
+  const uploadId = "acl-revoked-after-multipart";
+  let markerPath;
+  let lockIdentity;
+  const harness = await createHarness(t, {
+    secondUploaderHasFolderAccess: true,
+    secondUploaderCanEditFolder: true,
+    preloadSource: ({ dir, chunkRoot }) => {
+      markerPath = path.join(dir, "chunk-session-lock-waiting");
+      const lockDirectory = path.join(dir, "data", ".rootark-cloud-file-locks");
+      const sessionDir = path.join(chunkRoot, FOLDER_ID, uploadId);
+      const resolvedSessionDir = process.platform === "win32" ? path.resolve(sessionDir).toLowerCase() : path.resolve(sessionDir);
+      lockIdentity = `chunk-upload:${resolvedSessionDir}`;
+      const expectedLockPath = path.join(lockDirectory, `${crypto.createHash("sha256").update(`folder:${lockIdentity}`).digest("hex")}.lock`);
+      return [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        `const lockDirectory = ${JSON.stringify(lockDirectory)};`,
+        `const expectedLockPath = ${JSON.stringify(expectedLockPath)};`,
+        `const markerPath = ${JSON.stringify(markerPath)};`,
+        'const originalLinkSync = fs.linkSync;',
+        'fs.linkSync = function (source, target) { try { return originalLinkSync.call(this, source, target); } catch (error) { if (error.code === "EEXIST" && typeof source === "string" && path.resolve(source).startsWith(path.resolve(lockDirectory) + path.sep) && typeof target === "string" && path.resolve(target) === path.resolve(expectedLockPath)) fs.writeFileSync(markerPath, "waiting"); throw error; } };',
+      ].join("\n");
+    },
+  });
+  const session = await login(harness.port, "other-uploader", harness.password);
+  const foldersPath = path.join(harness.dir, "data", "folders.json");
+  const setFolderEditAccess = (allowed) => {
+    const folders = JSON.parse(fs.readFileSync(foldersPath, "utf8"));
+    folders.find((folder) => folder.id === FOLDER_ID).users["other-uploader"] = { read: true, edit: allowed };
+    fs.writeFileSync(foldersPath, JSON.stringify(folders));
+  };
+  const firstPart = Buffer.from("first accepted part");
+  const first = await uploadChunk(harness.port, session, {
+    uploadId,
+    originalName: "acl-after-multipart.txt",
+    chunkIndex: 0,
+    totalChunks: 3,
+    bytes: firstPart,
+  });
+  assert.equal(first.status, 200, first.body);
+  assert.equal(JSON.parse(first.body).complete, false);
+
+  const sessionDir = path.join(harness.chunkRoot, FOLDER_ID, uploadId);
+  const lockDirectory = path.join(harness.dir, "data", ".rootark-cloud-file-locks");
+  const lock = createFileLifecycleLock({ directory: lockDirectory, timeoutMs: 5000, pollMs: 5 });
+  let releaseLock;
+  let markLockHeld;
+  const lockHeld = new Promise((resolve) => { markLockHeld = resolve; });
+  const lockOperation = lock.runFolder(lockIdentity, async () => {
+    markLockHeld();
+    await new Promise((resolve) => { releaseLock = resolve; });
+  });
+  await lockHeld;
+  fs.rmSync(markerPath, { force: true });
+  const secondPromise = uploadChunk(harness.port, session, {
+    uploadId,
+    originalName: "acl-after-multipart.txt",
+    chunkIndex: 1,
+    totalChunks: 3,
+    bytes: Buffer.from("new denied part"),
+  });
+  let lockWaitObserved = false;
+  try {
+    lockWaitObserved = await waitForFile(markerPath);
+    assert.equal(lockWaitObserved, true, "multipart upload did not reach the session lock after staging the incoming part");
+    assert.equal(filesUnder(path.join(harness.chunkRoot, "incoming")).length, 1, "new part is fully staged before ACL revocation");
+    setFolderEditAccess(false);
+  } finally {
+    releaseLock();
+    await lockOperation;
+  }
+  const second = await secondPromise;
+  assert.equal(second.status, 403, second.body);
+  assert.deepEqual(filesUnder(sessionDir).sort(), ["0.part", "metadata.json"], "ACL denial leaves earlier accepted parts intact and rejects the new part");
+  assert.deepEqual(fs.readFileSync(path.join(sessionDir, "0.part")), firstPart);
+  assert.equal(fs.existsSync(path.join(sessionDir, "1.part")), false);
+  assert.deepEqual(filesUnder(path.join(harness.chunkRoot, "incoming")), []);
+});
+
 test("chunk uploads stay disabled without explicit quota limits while the server remains available", { timeout: 30_000 }, async (t) => {
   const harness = await createHarness(t, { envOverrides: {
     CHUNK_UPLOAD_QUOTA_PER_ACCOUNT_BYTES: "",

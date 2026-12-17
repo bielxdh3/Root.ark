@@ -30,6 +30,7 @@ const BACKUP_METADATA_COORDINATION_DB_PREFIX = path.basename(backupRepository.MU
 const JSON_AUDIT_COORDINATION_DB_PREFIX = path.basename(path.dirname(JSON_AUDIT_COORDINATION_FILE)).toLowerCase();
 const RESTORABLE_ROOTS = new Set(["data", "uploads"]);
 const MAX_BACKUP_MANIFEST_BYTES = backupService.MAX_BACKUP_MANIFEST_BYTES;
+const MAX_LEGACY_BACKUP_MANIFEST_BYTES = 16 * 1024 * 1024;
 const RESTORABLE_JSON_STATE_FILES = new Set([
   "users.json", "users.local.json", "user-generations.local.json", "pending-uploads.json",
   "public-links.json", "actions-history.json", "folders.json", "file-permissions.json",
@@ -1505,13 +1506,13 @@ async function readManifest(archivePath) {
   let raw;
   try {
     const declaredSize = zipEntryUncompressedSize(manifestEntry);
-    if (declaredSize > MAX_BACKUP_MANIFEST_BYTES) throw invalidBackupArchive("Backup manifest exceeds the supported size");
+    if (declaredSize > MAX_LEGACY_BACKUP_MANIFEST_BYTES) throw invalidBackupArchive("Backup manifest exceeds the supported size");
     const stream = manifestEntry.stream();
     const chunks = [];
     let bytesRead = 0;
     try {
       for await (const chunk of stream) {
-        if (chunk.length > MAX_BACKUP_MANIFEST_BYTES - bytesRead || chunk.length > declaredSize - bytesRead) {
+        if (chunk.length > MAX_LEGACY_BACKUP_MANIFEST_BYTES - bytesRead || chunk.length > declaredSize - bytesRead) {
           throw invalidBackupArchive("Backup manifest exceeds its supported size");
         }
         chunks.push(chunk);
