@@ -220,7 +220,7 @@ test("issue 392 F152: runner workspace boundary requires consistent runner paths
     GITHUB_WORKSPACE: "D:\\a\\Root.ark\\Root.ark",
     RUNNER_TEMP: "D:\\a\\_temp",
   };
-  assert.equal(resolveWindowsRunnerWorkspaceRoot(environment), "D:\\a");
+  assert.equal(resolveWindowsRunnerWorkspaceRoot(environment), "D:\\a\\Root.ark");
   assert.throws(() => resolveWindowsRunnerWorkspaceRoot({
     ...environment,
     GITHUB_WORKSPACE: "D:\\outside\\Root.ark",
@@ -231,7 +231,7 @@ test("issue 392 F152: runner workspace boundary requires consistent runner paths
   });
 });
 
-test("issue 392 F152: unsafe ACL above the hardened workspace boundary is not evaluated", {
+test("issue 392 F152: unsafe workspace entry-parent rights are rejected", {
   skip: process.platform !== "win32",
 }, (t) => {
   const fixtureRoot = createDisposableBuildAclDirectory(t, "rootark-workspace-boundary");
@@ -244,8 +244,14 @@ test("issue 392 F152: unsafe ACL above the hardened workspace boundary is not ev
   assert.equal(addEveryoneDeleteChild(fixtureRoot).status, 0, "disposable ACL above the runner boundary must be created");
   assert.equal(protectDirectoryDacl(leaf).status, 0, "disposable leaf DACL must be protected from inheritance");
 
-  assert.doesNotThrow(() => assertTrustedBuildDirectories([leaf], ["boundary-leaf"], boundary),
-    "the guard must stop after validating the hardened runner workspace root");
+  assert.throws(() => assertTrustedBuildDirectories([leaf], ["boundary-leaf"], boundary), (error) => {
+    assert.equal(error.code, "addon_build_path_untrusted");
+    assert.match(error.message, /path=boundary-leaf/);
+    assert.match(error.message, /ancestorDepth=3/);
+    assert.match(error.message, /reason=acl-writable-by-untrusted-principal/);
+    assert.match(error.message, /rights=0x40\b/);
+    return true;
+  }, "the guard must reject unsafe rights on the runner workspace root's entry parent");
 });
 
 test("issue 392 F152: a runner boundary cannot bless a path outside its root", {

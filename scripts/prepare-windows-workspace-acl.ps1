@@ -23,6 +23,7 @@ try {
   $runnerWorkRootInfo = [System.IO.Directory]::GetParent($runnerWorkspace)
   if ($null -eq $runnerWorkRootInfo) { throw 'The runner work area must not be a volume root.' }
   $runnerWorkRootPath = $runnerWorkRootInfo.FullName
+  $workspaceEntryParentPath = $runnerWorkRootPath
   $volumeRoot = [System.IO.Path]::GetPathRoot($runnerWorkRootPath)
   if ($runnerWorkRootPath.Equals($volumeRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw 'The runner work area must not be a volume root.'
@@ -45,8 +46,8 @@ try {
     throw 'The checkout parent must remain inside RUNNER_WORKSPACE.'
   }
 
-  # Protect the runner work area and checkout path below it; the native guard checks higher ancestors.
-  $targetCandidates = @($runnerWorkRootPath, $runnerWorkspace, $workspaceParent.FullName, $workspace)
+  # Protect RUNNER_WORKSPACE's entry parent and checkout descendants; the native guard verifies both.
+  $targetCandidates = @($workspaceEntryParentPath, $runnerWorkspace, $workspaceParent.FullName, $workspace)
   $targets = @($targetCandidates | Select-Object -Unique)
   $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
   $trustedSids = @(
@@ -57,6 +58,7 @@ try {
   $trustedValues = @($trustedSids | ForEach-Object { $_.Value })
   $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
   $fullControl = [long][System.Security.AccessControl.FileSystemRights]::FullControl
+  $workspaceEntryParentVerified = $false
 
   foreach ($target in $targets) {
     if (-not $target.Equals($runnerWorkRootPath, [System.StringComparison]::OrdinalIgnoreCase) -and
@@ -98,8 +100,13 @@ try {
         throw 'A workspace ACL target has an unsafe access rule.'
       }
     }
+    if ($target.Equals($workspaceEntryParentPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+      $workspaceEntryParentVerified = $true
+    }
   }
 
+  if (-not $workspaceEntryParentVerified) { throw 'The runner workspace entry parent was not ACL-verified.' }
+  [Console]::Out.WriteLine('WORKSPACE_ENTRY_PARENT_ACL:protected=true;owner=trusted;principals=runner,system,administrators;untrusted-writable=none')
   [Console]::Out.WriteLine("WORKSPACE_ACL_PREPARED:$($targets.Count)")
 } catch {
   $errorType = $_.Exception.GetType().Name

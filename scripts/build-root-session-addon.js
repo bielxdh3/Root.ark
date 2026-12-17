@@ -96,7 +96,7 @@ function resolveWindowsRunnerWorkspaceRoot(environment = process.env) {
     !isPathWithin(runnerWorkspace, githubWorkspace) || githubWorkspace.toLowerCase() === runnerWorkspace.toLowerCase()) {
     throw runnerWorkspaceBoundaryError();
   }
-  return runnerWorkRoot;
+  return runnerWorkspace;
 }
 
 function assertTrustedBuildDirectories(directories, labels = [], validationRoot = null) {
@@ -152,6 +152,7 @@ function assertTrustedBuildDirectories(directories, labels = [], validationRoot 
     "    $depth = 0",
     "    $validationRoot = if ([string]::IsNullOrWhiteSpace([string]$request.validationRoot)) { $null } else { [System.IO.Path]::GetFullPath([string]$request.validationRoot) }",
     "    $boundaryReached = $null -eq $validationRoot",
+    "    $validationRootEntryParent = if ($validationRoot) { [System.IO.Path]::GetDirectoryName($validationRoot) } else { $null }",
     "    try {",
     "      $candidate = [System.IO.Path]::GetFullPath([string]$request.path)",
     "      while ($candidate) {",
@@ -174,8 +175,11 @@ function assertTrustedBuildDirectories(directories, labels = [], validationRoot 
     "            if ($item -isnot [System.IO.DirectoryInfo]) { & $writeDiagnostic ([string]$request.label) $depth 'workspace-boundary-not-directory' 'trusted' 'not-checked' '' $false '' '' ''; exit 10 }",
     "            if (-not $acl.AreAccessRulesProtected) { & $writeDiagnostic ([string]$request.label) $depth 'workspace-boundary-not-protected' 'trusted' 'not-checked' '' $false '' '' ''; exit 10 }",
     "            $boundaryReached = $true",
-    "            break",
     "          }",
+    "        }",
+    "        if ($validationRootEntryParent -and $candidate.Equals($validationRootEntryParent, [System.StringComparison]::OrdinalIgnoreCase)) {",
+    "          if (-not $exists -or $item -isnot [System.IO.DirectoryInfo]) { & $writeDiagnostic ([string]$request.label) $depth 'workspace-entry-parent-not-found' 'not-checked' 'not-checked' '' $false '' '' ''; exit 10 }",
+    "          break",
     "        }",
     "        $parent = [System.IO.Path]::GetDirectoryName($candidate)",
     "        if (-not $parent -or $parent -eq $candidate) { break }",
@@ -229,6 +233,7 @@ function assertTrustedBuildDirectories(directories, labels = [], validationRoot 
         "workspace-boundary-not-directory",
         "workspace-boundary-not-protected",
         "workspace-boundary-not-found",
+        "workspace-entry-parent-not-found",
         "path-inspection-error",
         "inspector-setup-error",
       ]);

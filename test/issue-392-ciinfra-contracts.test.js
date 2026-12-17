@@ -331,7 +331,10 @@ test("issue 392 F152: Windows workspace ACL preparation establishes a trusted gu
   ], { encoding: "utf8", windowsHide: true, timeout: 20_000, maxBuffer: 32 * 1024 });
   assert.equal(result.error?.code, undefined, "PowerShell ACL preparation must launch");
   assert.equal(result.status, 0, "PowerShell ACL preparation must succeed");
-  assert.equal(result.stdout.trim(), "WORKSPACE_ACL_PREPARED:3");
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
+    "WORKSPACE_ENTRY_PARENT_ACL:protected=true;owner=trusted;principals=runner,system,administrators;untrusted-writable=none",
+    "WORKSPACE_ACL_PREPARED:3",
+  ]);
 
   const guardProbe = path.join(workspace, "guard-boundary-probe.txt");
   fs.writeFileSync(guardProbe, "disposable ACL boundary probe\n", "utf8");
