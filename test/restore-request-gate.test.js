@@ -37,6 +37,24 @@ test("restore request gate rejects new requests while a coordinator blocks servi
   });
 });
 
+test("restore request gate exempts liveness while continuing to block readiness", () => {
+  withLeaseDirectory((directory) => {
+    const gate = createRestoreRequestGate({ directory, isBlocked: () => true });
+    const healthResponse = mockResponse();
+    let healthContinued = false;
+    gate.middleware({ path: "/health" }, healthResponse, () => { healthContinued = true; });
+    assert.equal(healthContinued, true);
+    assert.equal(healthResponse.statusCode, null, "liveness reaches its independent health handler");
+
+    const readyResponse = mockResponse();
+    let readyContinued = false;
+    gate.middleware({ path: "/ready" }, readyResponse, () => { readyContinued = true; });
+    assert.equal(readyContinued, false);
+    assert.equal(readyResponse.statusCode, 503);
+    assert.deepEqual(fs.readdirSync(directory), []);
+  });
+});
+
 test("restore request gate records active requests and releases their lease on response completion", () => {
   withLeaseDirectory((directory) => {
     const gate = createRestoreRequestGate({ directory, isBlocked: () => false });

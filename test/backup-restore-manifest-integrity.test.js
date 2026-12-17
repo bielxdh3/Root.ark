@@ -1,14 +1,24 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 
 const ROOT = path.resolve(__dirname, "..");
+const MAX_TEST_MANIFEST_BYTES = 4 * 1024 * 1024;
+const PREVIOUS_LEGACY_TEST_MANIFEST_BYTES = 16 * 1024 * 1024;
+const MAX_LEGACY_TEST_MANIFEST_BYTES = 64 * 1024 * 1024;
 
-function runFixture(body, envOverrides = {}, timeoutMs = 30_000) {
-  const runtime = createPrivateAuthorityFixture("rootark-restore-manifest-runtime-");
+function createManifestFixtureRuntime() {
+  const base = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
+  if (typeof base !== "string" || !path.isAbsolute(base)) throw Error("INVALID_MANIFEST_FIXTURE_ROOT");
+  return fs.mkdtempSync(path.join(base, "rootark-restore-manifest-fixture-"));
+}
+
+function runFixture(body, envOverrides = {}, timeoutMs = 30_000, createRuntime = () => createPrivateAuthorityFixture("rootark-restore-manifest-runtime-")) {
+  const runtime = createRuntime();
   const quarantineDir = path.join(runtime, "quarantine");
   const script = `
     const assert = require("node:assert/strict");
@@ -101,6 +111,103 @@ test("included_files rejects a ZIP payload member omitted from the manifest", ()
       restoreService.validateBackupArchive({ id: "omitted-payload" }, archivePath),
       /included_files/i,
     );
+  `);
+});
+
+test("restore rejects a manifest above the separate legacy ZIP read bound", () => {
+  runFixture(`
+    const { ZipArchive } = require(${JSON.stringify(path.join(ROOT, "node_modules", "archiver"))});
+    const archivePath = path.join(backupService.BACKUPS_DIR, "legacy-oversized-manifest.zip");
+    fs.mkdirSync(backupService.BACKUPS_DIR, { recursive: true });
+    await new Promise((resolve, reject) => {
+      const output = fs.createWriteStream(archivePath);
+      const archive = new ZipArchive({ zlib: { level: 9 } });
+      output.once("close", resolve);
+      output.once("error", reject);
+      archive.once("error", reject);
+      archive.pipe(output);
+      archive.append(JSON.stringify({
+        backup_id: "oversized-manifest",
+        persistence_mode: "json",
+        included_files: [],
+        padding: "x".repeat(${MAX_LEGACY_TEST_MANIFEST_BYTES + 1}),
+      }, null, 2), { name: "backup-manifest.json" });
+      Promise.resolve(archive.finalize()).catch(reject);
+    });
+    await assert.rejects(
+      restoreService.validateBackupArchive({ id: "oversized-manifest" }, archivePath),
+      (error) => error.code === "BACKUP_ARCHIVE_INVALID",
+    );
+  `, {}, 45_000, createManifestFixtureRuntime);
+});
+
+test("legacy JSON restore accepts a valid manifest above the previous 16 MiB read bound", () => {
+  runFixture(`
+    const { ZipArchive } = require(${JSON.stringify(path.join(ROOT, "node_modules", "archiver"))});
+    const archivePath = path.join(backupService.BACKUPS_DIR, "legacy-over-16mib-manifest.zip");
+    fs.mkdirSync(backupService.BACKUPS_DIR, { recursive: true });
+    await new Promise((resolve, reject) => {
+      const output = fs.createWriteStream(archivePath);
+      const archive = new ZipArchive({ zlib: { level: 9 } });
+      output.once("close", resolve);
+      output.once("error", reject);
+      archive.once("error", reject);
+      archive.pipe(output);
+      archive.append(JSON.stringify({
+        backup_id: "legacy-over-16mib-manifest",
+        persistence_mode: "json",
+        included_files: [{ path: "data/settings.json", size: 2 }],
+        padding: "x".repeat(${PREVIOUS_LEGACY_TEST_MANIFEST_BYTES + 1}),
+      }, null, 2), { name: "backup-manifest.json" });
+      archive.append("{}", { name: "data/settings.json" });
+      Promise.resolve(archive.finalize()).catch(reject);
+    });
+    await assert.doesNotReject(
+      restoreService.validateBackupArchive({ id: "legacy-over-16mib-manifest" }, archivePath),
+    );
+  `, {}, 45_000, createManifestFixtureRuntime);
+});
+
+test("legacy JSON restore accepts a valid manifest above the current writer limit", () => {
+  runFixture(`
+    const { ZipArchive } = require(${JSON.stringify(path.join(ROOT, "node_modules", "archiver"))});
+    const archivePath = path.join(backupService.BACKUPS_DIR, "legacy-large-manifest.zip");
+    fs.mkdirSync(backupService.BACKUPS_DIR, { recursive: true });
+    await new Promise((resolve, reject) => {
+      const output = fs.createWriteStream(archivePath);
+      const archive = new ZipArchive({ zlib: { level: 9 } });
+      output.once("close", resolve);
+      output.once("error", reject);
+      archive.once("error", reject);
+      archive.pipe(output);
+      archive.append(JSON.stringify({
+        backup_id: "legacy-large-manifest",
+        persistence_mode: "json",
+        included_files: [{ path: "data/settings.json", size: 2 }],
+        padding: "x".repeat(${MAX_TEST_MANIFEST_BYTES + 1}),
+      }, null, 2), { name: "backup-manifest.json" });
+      archive.append("{}", { name: "data/settings.json" });
+      Promise.resolve(archive.finalize()).catch(reject);
+    });
+    await assert.doesNotReject(
+      restoreService.validateBackupArchive({ id: "legacy-large-manifest" }, archivePath),
+    );
+  `, {}, 45_000, createManifestFixtureRuntime);
+});
+
+test("backup writer rejects a manifest above the restore read limit before creating an archive", () => {
+  runFixture(`
+    const archivePath = path.join(backupService.BACKUPS_DIR, "oversized-writer.zip");
+    fs.mkdirSync(backupService.BACKUPS_DIR, { recursive: true });
+    await assert.rejects(
+      backupService.createZipArchive(archivePath, {
+        persistence_mode: "json",
+        included_files: [],
+        padding: "x".repeat(${MAX_TEST_MANIFEST_BYTES + 1}),
+      }, []),
+      (error) => error.code === "BACKUP_MANIFEST_TOO_LARGE",
+    );
+    assert.equal(fs.existsSync(archivePath), false);
   `);
 });
 
