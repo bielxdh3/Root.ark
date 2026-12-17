@@ -13555,7 +13555,7 @@ app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission(
     if (revoked.status !== "ok") return res.status(404).json({ error: "Link indisponivel." });
     broadcastDataChanged("shares");
   } else if (shouldUseDatabase()) {
-    // A digest-only fallback cannot produce a SQLite tombstone; persist only its JSON document.
+    // The SQLite tombstone hides this stale fallback entry without rewriting the JSON document.
     if (!shouldReadJsonFallback() || !fs.existsSync(PUBLIC_LINKS_FILE)) {
       return res.status(404).json({ error: "Link indisponivel." });
     }
@@ -13577,8 +13577,6 @@ app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission(
     }
     const revoked = publicLinksRepository.revokePublicLink(shareId, req.user.username, fallbackLink);
     if (revoked.status !== "ok") return res.status(404).json({ error: "Link indisponivel." });
-    delete fallbackEntries[fallbackKey];
-    writePublicLinksJson(fallbackEntries);
     broadcastDataChanged("shares");
   } else {
     delete entries[tokenOrDigest];

@@ -21,6 +21,14 @@ function extractFunction(source, startMarker, endMarker) {
   return source.slice(start, end).trim();
 }
 
+function extractNextFunction(source, startMarker) {
+  const start = source.indexOf(startMarker);
+  assert.notEqual(start, -1, `missing function marker: ${startMarker}`);
+  const end = source.indexOf("\nfunction ", start + 1);
+  assert.notEqual(end, -1, `missing function boundary after: ${startMarker}`);
+  return source.slice(start, end).trim();
+}
+
 function currentCreatorAccess(overrides = {}) {
   const creator = overrides.creator || {
     username: "owner",
@@ -126,6 +134,45 @@ function currentPublicShareStatusHandler({ token, link, alias }) {
   });
   assert.equal(typeof handler, "function", "status route should register a handler");
   return handler;
+}
+
+function currentPublicShareRevokeHandler({ publicLinksRepository, publicLinksFile, fileSystem = fs, auditEvents, broadcasts }) {
+  const routeStart = serverSource.indexOf('app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission("listFiles"), (req, res) => {');
+  assert.notEqual(routeStart, -1, "missing public-share management revoke route");
+  const routeEnd = serverSource.indexOf('\n\napp.get("/share/:token",', routeStart);
+  assert.notEqual(routeEnd, -1, "missing public-share management revoke route boundary");
+  const functions = [
+    extractNextFunction(serverSource, "function publicShareTokenDigest(token) {"),
+    extractNextFunction(serverSource, "function publicShareManagementId(tokenOrDigest) {"),
+    extractNextFunction(serverSource, "function publicLinkJsonKey(tokenOrDigest) {"),
+    extractNextFunction(serverSource, "function publicLinkEntryKey(entries, token) {"),
+    extractFunction(serverSource, "function loadPublicLinks() {", "\nfunction loadPublicLinkByToken"),
+    serverSource.slice(routeStart, routeEnd).trim(),
+  ];
+  const context = {
+    crypto,
+    fs: fileSystem,
+    publicLinkStorageKey,
+    publicLinksRepository,
+    PUBLIC_LINKS_FILE: publicLinksFile,
+    shouldUseDatabase: () => true,
+    shouldReadJsonFallback: () => true,
+    writePublicLinksJson() {
+      const error = new Error("No space left on device");
+      error.code = "ENOSPC";
+      throw error;
+    },
+    broadcastDataChanged: (topic) => broadcasts.push(topic),
+    auditLog: (...args) => auditEvents.push(args),
+    getAuditActor: () => ({ username: "owner" }),
+    shareRateLimit() {},
+    authenticate() {},
+    requirePermission: () => () => {},
+    app: { delete: (...args) => { context.handler = args.at(-1); } },
+  };
+  vm.runInNewContext(functions.join("\n"), context);
+  assert.equal(typeof context.handler, "function", "revoke route should register a handler");
+  return { handler: context.handler, loadPublicLinks: context.loadPublicLinks };
 }
 
 function currentPublicLinkSerializer(secret) {
@@ -306,6 +353,89 @@ test("capability status refresh reads a JSON storage key only through a validate
   handler({ params: { token }, headers: {} }, rawKeyResponse);
   assert.equal(rawKeyResponse.statusCode, 404,
     "the internal storage key must remain unavailable as a public share token");
+});
+
+test("share management confirms a durable fallback revoke when JSON cleanup fails", () => {
+  const publicLinksFile = "public-links.json";
+  const revokedIds = new Set();
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const link = (fileName) => ({
+    fileName,
+    folderId: "root",
+    createdBy: "owner",
+    createdAt: new Date().toISOString(),
+    expiresAt,
+    maxViews: 0,
+    views: 0,
+    maxDownloads: 0,
+    downloads: 0,
+  });
+  const revokedToken = crypto.randomBytes(24).toString("hex");
+  const retainedToken = crypto.randomBytes(24).toString("hex");
+  const managementId = (token) => crypto.createHash("sha256").update(token).digest("hex");
+  const entries = {
+    [managementId(revokedToken)]: link("revoked.txt"),
+    [managementId(retainedToken)]: link("retained.txt"),
+  };
+  const fileSystem = {
+    existsSync: (filePath) => filePath === publicLinksFile,
+    readFileSync: (filePath) => {
+      assert.equal(filePath, publicLinksFile);
+      return JSON.stringify(entries);
+    },
+  };
+  const publicLinksRepository = {
+    loadPublicLinks: () => ({}),
+    getRecordedPublicLinkTokens: () => new Set(),
+    getRevokedPublicLinkJsonKeys: () => new Set(revokedIds),
+    revokePublicLink(id, username) {
+      assert.equal(username, "owner");
+      revokedIds.add(id);
+      return { status: "ok" };
+    },
+  };
+
+  const auditEvents = [];
+  const broadcasts = [];
+  const { handler, loadPublicLinks } = currentPublicShareRevokeHandler({
+    publicLinksRepository,
+    publicLinksFile,
+    fileSystem,
+    auditEvents,
+    broadcasts,
+  });
+  const response = {
+    statusCode: 200,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+    end() { this.ended = true; return this; },
+  };
+
+  let routeError;
+  try {
+    handler({ params: { id: managementId(revokedToken) }, user: { username: "owner" } }, response);
+  } catch (error) {
+    routeError = error;
+  }
+
+  assert.equal(revokedIds.has(managementId(revokedToken)), true,
+    "the SQLite repository has already committed the tombstone before fallback cleanup");
+  assert.equal(routeError, undefined,
+    "a failed fallback cleanup must not turn a committed revocation into an API error");
+  assert.equal(response.statusCode, 204,
+    "a committed SQLite revocation must not be reported as failed when fallback cleanup cannot persist");
+  assert.equal(response.ended, true);
+  assert.equal(publicLinksRepository.getRevokedPublicLinkJsonKeys().has(managementId(revokedToken)), true,
+    "the SQLite tombstone remains durable after revocation confirmation");
+  assert.equal(auditEvents.length, 1, "the committed revocation is audited");
+  assert.equal(auditEvents[0][0], "share.revoked");
+  assert.deepEqual(broadcasts, ["shares"]);
+  assert.equal(loadPublicLinks()[managementId(revokedToken)], undefined,
+    "a stale JSON fallback entry stays unavailable through its SQLite tombstone");
+  assert.equal(loadPublicLinks()[managementId(retainedToken)]?.fileName, "retained.txt",
+    "another link in the same fallback document remains available");
+  assert.deepEqual(JSON.parse(fileSystem.readFileSync(publicLinksFile, "utf8")), entries,
+    "the failed cleanup leaves the original fallback document intact");
 });
 
 test("capability password session accepts an unexpired SQLite storage-key MAC", () => {
