@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -229,4 +230,31 @@ test("SQLite enforces public share view and download limits across concurrent pr
   assert.equal(repository.revokePublicLink(fallbackToken, "exact-owner", fallbackLink).status, "ok",
     "an unrecorded JSON fallback link receives a database tombstone on owner revocation");
   assert.equal(repository.getPublicLinkByToken(fallbackToken), null);
+
+  const staleFallbackToken = "7".repeat(48);
+  const staleFallbackManagementId = crypto.createHash("sha256").update(staleFallbackToken).digest("hex");
+  const staleFallbackLink = { ...ownedLink, fileName: "stale-fallback-import.txt" };
+  assert.equal(repository.revokePublicLink(staleFallbackManagementId, "exact-owner", staleFallbackLink).status, "ok",
+    "digest-only fallback revocation must persist a SQLite tombstone");
+  assert.equal(repository.consumePublicLinkQuota(staleFallbackToken, {
+    kind: "view",
+    fallbackLinks: { [staleFallbackToken]: staleFallbackLink },
+  }).status, "missing", "a stale fallback snapshot cannot import after digest-only revocation");
+  assert.equal(repository.getPublicLinkByToken(staleFallbackToken), null);
+
+  const importedFallbackToken = "6".repeat(48);
+  const importedFallbackManagementId = crypto.createHash("sha256").update(importedFallbackToken).digest("hex");
+  const importedFallbackLink = { ...ownedLink, fileName: "already-imported-fallback.txt" };
+  assert.equal(repository.consumePublicLinkQuota(importedFallbackToken, {
+    kind: "session",
+    fallbackLinks: { [importedFallbackToken]: importedFallbackLink },
+  }).status, "ok", "the concurrent reservation may import before the revoke commits");
+  assert.equal(repository.revokePublicLink(importedFallbackManagementId, "exact-owner", importedFallbackLink).status, "ok",
+    "digest-only revocation must suppress a raw-token row imported after the management snapshot");
+  assert.equal(repository.getPublicLinkByToken(importedFallbackToken), null);
+  assert.equal(repository.loadPublicLinks()[importedFallbackToken], undefined);
+  assert.equal(repository.consumePublicLinkQuota(importedFallbackToken, { kind: "view" }).status, "missing");
+  repository.savePublicLinks({ [importedFallbackToken]: importedFallbackLink });
+  assert.equal(repository.getPublicLinkByToken(importedFallbackToken), null,
+    "a stale whole-map write cannot reactivate a digest-tombstoned link");
 });

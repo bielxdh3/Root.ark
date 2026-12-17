@@ -1239,6 +1239,13 @@ function publicShareManagementId(tokenOrDigest) {
   return /^[a-f0-9]{64}$/.test(tokenOrDigest || "") ? tokenOrDigest : null;
 }
 
+function publicShareAuditId(tokenOrStorageKey) {
+  const value = String(tokenOrStorageKey || "");
+  if (/^C[a-f0-9]{47}$/.test(value)) return publicLinkStorageKey(value);
+  if (/^C[a-f0-9]{64}$/.test(value)) return value;
+  return publicShareManagementId(value);
+}
+
 function publicLinkJsonKey(tokenOrDigest) {
   const value = String(tokenOrDigest || "");
   const unmarked = value.startsWith("$") ? value.slice(1) : value;
@@ -1272,10 +1279,74 @@ function setPublicLinkEntry(entries, token, link) {
   return true;
 }
 
+function encryptSharePasswordSessionToken(token) {
+  if (!/^C[a-f0-9]{47}$/.test(token || "")) return null;
+  const transitionUntil = Date.now() + SHARE_PASSWORD_SESSION_MS;
+  const key = crypto.createHash("sha256")
+    .update("rootark:share-password-session-transition-key:v1\0", "utf8")
+    .update(String(JWT_SECRET), "utf8")
+    .digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(Buffer.from(`rootark:share-password-session-transition:v1\0${transitionUntil}`, "utf8"));
+  const ciphertext = Buffer.concat([cipher.update(token, "utf8"), cipher.final()]);
+  return {
+    version: 1,
+    transitionUntil,
+    iv: iv.toString("base64url"),
+    tag: cipher.getAuthTag().toString("base64url"),
+    ciphertext: ciphertext.toString("base64url"),
+  };
+}
+
+function decryptSharePasswordSessionToken(envelope) {
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)
+    || envelope.version !== 1 || !Number.isSafeInteger(envelope.transitionUntil)
+    || envelope.transitionUntil <= Date.now()
+    || typeof envelope.iv !== "string" || typeof envelope.tag !== "string"
+    || typeof envelope.ciphertext !== "string") return null;
+  try {
+    const iv = Buffer.from(envelope.iv, "base64url");
+    const tag = Buffer.from(envelope.tag, "base64url");
+    const ciphertext = Buffer.from(envelope.ciphertext, "base64url");
+    if (iv.length !== 12 || tag.length !== 16 || ciphertext.length !== 48
+      || iv.toString("base64url") !== envelope.iv
+      || tag.toString("base64url") !== envelope.tag
+      || ciphertext.toString("base64url") !== envelope.ciphertext) return null;
+    const key = crypto.createHash("sha256")
+      .update("rootark:share-password-session-transition-key:v1\0", "utf8")
+      .update(String(JWT_SECRET), "utf8")
+      .digest();
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAAD(Buffer.from(`rootark:share-password-session-transition:v1\0${envelope.transitionUntil}`, "utf8"));
+    decipher.setAuthTag(tag);
+    const token = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    return /^C[a-f0-9]{47}$/.test(token)
+      ? { token, transitionUntil: envelope.transitionUntil }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function withSharePasswordSessionTokenTransition(token, link) {
+  if (!/^C[a-f0-9]{47}$/.test(token || "") || link?.shareKind !== "capability-v1"
+    || !(link.passwordHash || link.password_hash)) return link;
+  const previous = decryptSharePasswordSessionToken(link.passwordSessionTokenTransition);
+  if (previous?.token === token) return link;
+  // The prior password-session MAC used the bearer; keep its verifier input encrypted while old cookies expire.
+  const transition = encryptSharePasswordSessionToken(token);
+  if (!transition) return link;
+  const { passwordSessionTokenTransition, ...metadata } = link;
+  return { ...metadata, passwordSessionTokenTransition: transition };
+}
+
 function serializePublicLinks(entries) {
   return Object.fromEntries(Object.entries(entries || {}).flatMap(([tokenOrDigest, link]) => {
     const key = publicLinkJsonKey(tokenOrDigest);
-    return key ? [[key, link]] : [];
+    if (!key) return [];
+    const token = tokenOrDigest.startsWith("$") ? tokenOrDigest.slice(1) : tokenOrDigest;
+    return [[key, withSharePasswordSessionTokenTransition(token, link)]];
   }));
 }
 
@@ -1364,9 +1435,10 @@ function savePublicLinks(entries = {}, options = {}) {
     );
   }
   if (shouldUseDatabase()) {
-    const repositoryEntries = Object.fromEntries(new Map(Object.entries(nextEntries).map(([token, link]) => [
-      token.startsWith("$") ? token.slice(1) : token, link,
-    ])));
+    const repositoryEntries = Object.fromEntries(new Map(Object.entries(nextEntries).map(([token, link]) => {
+      const rawToken = token.startsWith("$") ? token.slice(1) : token;
+      return [rawToken, withSharePasswordSessionTokenTransition(rawToken, link)];
+    })));
     publicLinksRepository.savePublicLinks(repositoryEntries, {
       removedEntries: removedFallbackEntries,
       ...(options.capabilityRevocation
@@ -2034,7 +2106,7 @@ function setSharePasswordCookie(req, res, token, link) {
   const expiresAtMs = Math.min(Date.now() + SHARE_PASSWORD_SESSION_MS, linkExpiresAtMs);
   if (!passwordHash || !Number.isFinite(linkExpiresAtMs) || expiresAtMs <= Date.now()) return;
 
-  const mac = getSharePasswordSessionMac(token, passwordHash, expiresAtMs).toString("base64url");
+  const mac = getSharePasswordSessionMac(shareRouteId(req, token), passwordHash, expiresAtMs).toString("base64url");
   res.cookie(getSharePasswordCookieName(token, req), `v1.${expiresAtMs}.${mac}`, {
     httpOnly: true,
     sameSite: req.capabilityAlias ? "strict" : "lax",
@@ -2069,8 +2141,13 @@ function hasValidSharePasswordSession(req, token, link) {
   if (providedMac.length !== 32 || providedMac.toString("base64url") !== match[2]) return false;
 
   const passwordHash = link.passwordHash || link.password_hash;
-  const expectedMac = getSharePasswordSessionMac(token, passwordHash, expiresAtMs);
-  return crypto.timingSafeEqual(providedMac, expectedMac);
+  const expectedMac = getSharePasswordSessionMac(shareRouteId(req, token), passwordHash, expiresAtMs);
+  if (crypto.timingSafeEqual(providedMac, expectedMac)) return true;
+  if (!req?.capabilityAlias || link.shareKind !== "capability-v1") return false;
+  const transition = decryptSharePasswordSessionToken(link.passwordSessionTokenTransition);
+  if (!transition || expiresAtMs > transition.transitionUntil) return false;
+  const legacyMac = getSharePasswordSessionMac(transition.token, passwordHash, expiresAtMs);
+  return crypto.timingSafeEqual(providedMac, legacyMac);
 }
 
 function getShareFailurePage(message = "Este link nao esta disponivel.") {
@@ -2799,7 +2876,7 @@ function getShareAuditActor(req) {
 }
 
 function logShareAudit(req, eventType, token, link, action, result, details = {}) {
-  const auditTokenId = crypto.createHash("sha256").update(token, "utf8").digest("hex");
+  const auditTokenId = publicShareAuditId(token);
   const auditDetails = redactShareTokenFromAuditValue(details, token);
   if (auditDetails && typeof auditDetails === "object") {
     delete auditDetails.fileName;
@@ -13164,7 +13241,7 @@ const createPublicShare = async (req, res) => {
     permissions: sharePermissions,
   });
   auditLog(isCapability ? "share.capability_created" : "share.created", getAuditActor(req),
-    { type: "public_link", id: crypto.createHash("sha256").update(shareToken).digest("hex") },
+    { type: "public_link", id: publicShareAuditId(shareToken) },
     "created", "success", {
     expiresAt,
     maxViews,
@@ -13184,7 +13261,9 @@ const createPublicShare = async (req, res) => {
     maxDownloads,
     passwordProtected: Boolean(passwordHash),
     permissions: sharePermissions,
-    ...(isCapability ? { capability: true, scope: { type: "file", folderId: finalFolder.id, fileName: name } } : {}),
+    ...(isCapability
+      ? { capability: true, scope: { type: "file", folderId: finalFolder.id, fileName: name } }
+      : { managementId: publicShareManagementId(shareToken) }),
     remainingViews: maxViews > 0 ? maxViews : null,
     remainingDownloads: maxDownloads > 0 ? maxDownloads : null,
   });
@@ -13364,7 +13443,7 @@ app.delete("/share/capabilities/revoke", shareRateLimit, authenticate, requirePe
     if (revoked.status !== "ok") return res.status(404).json({ error: "Capacidade indisponivel" });
     broadcastDataChanged("shares");
     auditLog("share.capability_revoked", getAuditActor(req),
-      { type: "public_link", id: crypto.createHash("sha256").update(token).digest("hex") },
+      { type: "public_link", id: publicShareAuditId(token) },
       "revoked", "success", { scope: "file" });
     return res.status(204).end();
   }
@@ -13382,7 +13461,7 @@ app.delete("/share/capabilities/revoke", shareRateLimit, authenticate, requirePe
   delete links[entryKey];
   savePublicLinks(links);
   auditLog("share.capability_revoked", getAuditActor(req),
-    { type: "public_link", id: crypto.createHash("sha256").update(token).digest("hex") },
+    { type: "public_link", id: publicShareAuditId(token) },
     "revoked", "success", { scope: "file" });
   return res.status(204).end();
 });
@@ -13446,6 +13525,8 @@ app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission(
       || publicShareManagementId(fallbackKey) !== shareId) {
       return res.status(404).json({ error: "Link indisponivel." });
     }
+    const revoked = publicLinksRepository.revokePublicLink(shareId, req.user.username, fallbackLink);
+    if (revoked.status !== "ok") return res.status(404).json({ error: "Link indisponivel." });
     delete fallbackEntries[fallbackKey];
     writePublicLinksJson(fallbackEntries);
     broadcastDataChanged("shares");

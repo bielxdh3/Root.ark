@@ -301,7 +301,7 @@ async function waitForServer(port) {
   throw lastError;
 }
 
-test("owner listing excludes a digest-only JSON mirror after SQLite revocation", { timeout: 30_000 }, async (t) => {
+test("owner revocation tombstones a digest-only JSON fallback", { timeout: 30_000 }, async (t) => {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-share-revoked-json-mirror-"));
   const token = "d".repeat(48);
   const managementId = publicShareTokenDigest(token);
@@ -373,14 +373,22 @@ test("owner listing excludes a digest-only JSON mirror after SQLite revocation",
   assert.equal(initialList.status, 200, initialList.body);
   assert.equal(JSON.parse(initialList.body).shares.some((share) => share.fileName === fileName), true);
 
-  const view = await request(port, `/share/${token}/view`, "POST", { origin });
-  assert.equal(view.status, 200, view.body);
   const revoked = await request(port, `/share/manage/${managementId}`, "DELETE", {
     cookie: `${sessionCookie}; rootark_csrf=${csrf}`,
     origin,
     "x-csrf-token": csrf,
   });
   assert.equal(revoked.status, 204, revoked.body);
+
+  const Database = require("better-sqlite3");
+  const database = new Database(path.join(dataDir, "rootark.sqlite"), { readonly: true });
+  let tombstone;
+  try {
+    tombstone = database.prepare("SELECT revoked_at FROM public_links WHERE token = ?").get(managementId);
+  } finally {
+    database.close();
+  }
+  assert.ok(tombstone?.revoked_at, "the management route must persist a SQLite tombstone for the digest-only fallback");
 
   const afterRevocation = await request(port, "/share/manage", "GET", { cookie: sessionCookie });
   assert.equal(afterRevocation.status, 200, afterRevocation.body);

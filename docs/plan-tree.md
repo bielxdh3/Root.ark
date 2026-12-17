@@ -951,6 +951,14 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 
 **NEXT:** confirm the focused HTTP regressions and exact-head review on the published candidate before treating this code slice as review-ready.
 
+### 2026-12-17 review follow-up — PR #434
+
+- [IMPLEMENTED / LOCAL VALIDATION] Digest-only legacy-link revocation now records an SQLite management-digest tombstone. Reads, quota imports, and stale whole-map saves honor it. `node --test test/public-links-repository.test.js` passed, and the owner HTTP revocation/tombstone regression passed 1/1.
+- [IMPLEMENTED / LOCAL VALIDATION] Capability password sessions now use the stable alias identity for new cookies and preserve still-valid prior cookies across JSON key rekeying with authenticated encryption. Audit events use a stable non-authorizing identifier across raw and stored token forms. The duplicate-link manager shows a matching identifier during creation, selection, and confirmation. `node --test test/public-share-review-regressions.test.js` passed 10/10.
+- [HOSTED VALIDATION PENDING] Exact-head CI and OrcAuditor review remain pending for the pushed follow-up. The PR and Issue #68 remain open; this checkpoint does not claim production, multi-host, or recipient-bound acceptance.
+
+**NEXT:** finish exact-head CI and the requested OrcAuditor review; preserve the remaining Issue #68 gates below.
+
 ## 2026-12-16 issue #68 conservative quota-default candidate
 
 - [CANDIDATE] New local-file capabilities now default omitted `maxViews` and `maxDownloads` to one each. Explicit integer `0` opts into unlimited use; malformed, fractional, negative, or out-of-range counts fail before creating a capability. The legacy `/share` route keeps its existing omitted-limit behavior. JSON and SQLite HTTP regression cases cover these defaults, explicit unlimited values, malformed counts, and legacy compatibility.
