@@ -1298,14 +1298,19 @@ function loadPublicLinks() {
       }
 
       let recordedTokens;
+      let revokedJsonKeys;
       try {
         const candidates = Object.keys(fallbackEntries || {}).filter((token) => publicLinkStorageKey(token));
         recordedTokens = publicLinksRepository.getRecordedPublicLinkTokens(candidates);
+        revokedJsonKeys = publicLinksRepository.getRevokedPublicLinkJsonKeys();
       } catch (error) {
         console.error("Falha ao reconciliar links publicos JSON com SQLite:", error.message);
         return entries;
       }
-      const recordedJsonKeys = new Set(Object.keys(entries).map(publicLinkJsonKey).filter(Boolean));
+      const recordedJsonKeys = new Set([
+        ...Object.keys(entries).map(publicLinkJsonKey).filter(Boolean),
+        ...revokedJsonKeys,
+      ]);
       const unrecordedFallbackEntries = Object.fromEntries(
         Object.entries(fallbackEntries || {}).filter(([token]) => {
           if (publicLinkStorageKey(token)) return !recordedTokens.has(token);
@@ -2044,6 +2049,9 @@ function hasValidSharePasswordSession(req, token, link) {
   let cookieValue = "";
   try {
     cookieValue = getCookieValue(req, getSharePasswordCookieName(token, req));
+    if (!cookieValue && !req?.capabilityAlias && /^[a-f0-9]{48}$/i.test(token || "")) {
+      cookieValue = getCookieValue(req, `rootark_share_pwd_${token}`);
+    }
   } catch {
     return false;
   }
@@ -2882,9 +2890,17 @@ function getPublicShareCanPreview(fileName) {
 
 function getActiveShareViewer(req, token, link) {
   const { viewers } = cleanupShareViewers(link);
-  const viewerId = getCookieValue(req, `rootark_share_${shareCookieId(req, token)}`);
-  if (!isShareViewerId(viewerId) || !Object.prototype.hasOwnProperty.call(viewers, viewerId)) return null;
-  return { id: viewerId, viewer: viewers[viewerId] };
+  const cookieNames = [`rootark_share_${shareCookieId(req, token)}`];
+  if (!req?.capabilityAlias && /^[a-f0-9]{48}$/i.test(token || "")) {
+    cookieNames.push(`rootark_share_${token}`);
+  }
+  for (const cookieName of cookieNames) {
+    const viewerId = getCookieValue(req, cookieName);
+    if (isShareViewerId(viewerId) && Object.prototype.hasOwnProperty.call(viewers, viewerId)) {
+      return { id: viewerId, viewer: viewers[viewerId] };
+    }
+  }
+  return null;
 }
 
 function createShareViewer(req, res, token, link, expiresAt) {

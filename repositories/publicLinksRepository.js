@@ -1,3 +1,4 @@
+const crypto = require("node:crypto");
 const { getDb } = require("../db");
 const { ensureFolderId, ensureRootFolder, jsonStringify, nowIso, safeJsonParse, basename } = require("./repositoryUtils");
 const { CAPABILITY_STORAGE_KEY_PATTERN, isStoredCapabilityToken, publicLinkStorageKey } = require("../db/capabilityTokenStorage");
@@ -195,6 +196,17 @@ function getRecordedPublicLinkTokens(tokens = []) {
     }
   }
   return recorded;
+}
+
+function getRevokedPublicLinkJsonKeys() {
+  const rows = getDb().prepare("SELECT token FROM public_links WHERE revoked_at IS NOT NULL").all();
+  return new Set(rows.flatMap(({ token }) => {
+    if (/^[a-f0-9]{48}$/i.test(token || "")) {
+      return [crypto.createHash("sha256").update(token, "utf8").digest("hex")];
+    }
+    return /^[a-f0-9]{64}$/.test(token || "") || /^C[a-f0-9]{64}$/.test(token || "")
+      ? [token] : [];
+  }));
 }
 
 function savePublicLinks(entries = {}, options = {}) {
@@ -657,6 +669,7 @@ module.exports = {
   consumePublicLinkQuota,
   findCapabilitySessionByAlias,
   getRecordedPublicLinkTokens,
+  getRevokedPublicLinkJsonKeys,
   getPublicLinkByToken,
   initializeCapabilitySessionIndex,
   incrementPublicLinkViews,

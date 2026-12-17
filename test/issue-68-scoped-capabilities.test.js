@@ -202,6 +202,27 @@ test("legacy public-share access stops when its creator loses current file acces
     "a bearer link must not survive its creator losing the current file ACL");
 });
 
+test("legacy share viewer cookie remains usable after its view quota is consumed", {
+  timeout: 60_000,
+}, async (t) => {
+  const { dataDir, legacyToken, publicPost } = await startFixture(t, "json");
+  const viewerId = "c".repeat(32);
+  const createdAt = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  const linksPath = path.join(dataDir, "public-links.json");
+  const links = JSON.parse(fs.readFileSync(linksPath, "utf8"));
+  links[legacyToken].views = 1;
+  links[legacyToken].maxViews = 1;
+  links[legacyToken].activeViewers = { [viewerId]: { createdAt, expiresAt } };
+  fs.writeFileSync(linksPath, JSON.stringify(links));
+
+  const response = await publicPost(legacyToken, "view", `rootark_share_${legacyToken}=${viewerId}`);
+
+  assert.equal(response.status, 200, response.body);
+  assert.equal(JSON.parse(response.body).views, 1,
+    "resuming an existing viewer session must not consume a second view");
+});
+
 test("legacy JSON share writes persist token digests, not bearer keys", {
   timeout: 60_000,
 }, async (t) => {

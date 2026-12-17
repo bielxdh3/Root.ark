@@ -301,6 +301,95 @@ async function waitForServer(port) {
   throw lastError;
 }
 
+test("owner listing excludes a digest-only JSON mirror after SQLite revocation", { timeout: 30_000 }, async (t) => {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-share-revoked-json-mirror-"));
+  const token = "d".repeat(48);
+  const managementId = publicShareTokenDigest(token);
+  const port = await getUnusedPort();
+  const dataDir = path.join(sandbox, "data");
+  const fileName = "revoked-json-mirror.txt";
+  const createdAt = new Date().toISOString();
+
+  fs.mkdirSync(path.join(sandbox, "uploads"), { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.cpSync(PUBLIC, path.join(sandbox, "public"), { recursive: true });
+  fs.writeFileSync(path.join(sandbox, "uploads", fileName), "disposable revoked mirror fixture\n");
+  fs.writeFileSync(path.join(dataDir, "public-links.json"), JSON.stringify({
+    [managementId]: {
+      folderId: "root",
+      fileName,
+      createdBy: "admin",
+      createdAt,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      views: 0,
+      maxViews: 0,
+      downloads: 0,
+      maxDownloads: 0,
+    },
+  }));
+
+  const child = spawn(process.execPath, [SERVER], {
+    cwd: sandbox,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      DB_ENABLED: "true",
+      DATABASE_URL: path.join(dataDir, "rootark.sqlite"),
+      DB_READ_FALLBACK_JSON: "true",
+      DB_WRITE_LEGACY_JSON: "false",
+      DB_AUTO_BACKUP_ON_START: "false",
+      CLOUD_STORAGE_PROVIDER: "local",
+      NODE_ENV: "test",
+      ROOTARK_DEV_BOOTSTRAP_DEFAULTS: "true",
+      JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
+    },
+    stdio: "ignore",
+    windowsHide: true,
+  });
+
+  t.after(async () => {
+    if (child.exitCode === null) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, TIMEOUT_MS);
+        child.once("exit", () => { clearTimeout(timer); resolve(); });
+        child.kill();
+      });
+    }
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  assert.equal((await waitForServer(port)).status, 200);
+  const origin = `http://127.0.0.1:${port}`;
+  const loginBody = JSON.stringify({ username: "admin", password: "admin123" });
+  const login = await request(port, "/auth/login", "POST", {
+    "content-type": "application/json",
+    "content-length": String(Buffer.byteLength(loginBody)),
+  }, loginBody);
+  assert.equal(login.status, 200, login.body);
+  const sessionCookie = login.headers["set-cookie"].find((value) => value.startsWith("rootark_session=")).split(";", 1)[0];
+  const csrf = login.headers["set-cookie"].find((value) => value.startsWith("rootark_csrf=")).split(";", 1)[0].split("=", 2)[1];
+
+  const initialList = await request(port, "/share/manage", "GET", { cookie: sessionCookie });
+  assert.equal(initialList.status, 200, initialList.body);
+  assert.equal(JSON.parse(initialList.body).shares.some((share) => share.fileName === fileName), true);
+
+  const view = await request(port, `/share/${token}/view`, "POST", { origin });
+  assert.equal(view.status, 200, view.body);
+  const revoked = await request(port, `/share/manage/${managementId}`, "DELETE", {
+    cookie: `${sessionCookie}; rootark_csrf=${csrf}`,
+    origin,
+    "x-csrf-token": csrf,
+  });
+  assert.equal(revoked.status, 204, revoked.body);
+
+  const afterRevocation = await request(port, "/share/manage", "GET", { cookie: sessionCookie });
+  assert.equal(afterRevocation.status, 200, afterRevocation.body);
+  assert.equal(JSON.parse(afterRevocation.body).shares.some((share) => share.fileName === fileName), false,
+    "a revoked SQLite tombstone must suppress its digest-only JSON fallback copy in the owner list");
+  assert.equal((await request(port, `/share/${token}`)).status, 404,
+    "the public delivery route remains unavailable after owner revocation");
+});
+
 test("public-share audit logs correlate by token digest without storing the bearer token", { timeout: 30_000 }, async (t) => {
   // The JSON audit journal is ACL-protected on Windows. A generic TEMP root
   // can give untrusted inherited principals DELETE_CHILD, and the server must
