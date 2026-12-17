@@ -123,6 +123,10 @@ function getDb({ allowWhenDisabled = false } = {}) {
 
   const database = new Database(databasePath, { timeout: 0 });
   try {
+    database.pragma("trusted_schema = OFF");
+    if (database.pragma("trusted_schema", { simple: true }) !== 0) {
+      throw new Error("SQLite main database requires trusted_schema=OFF");
+    }
     // Configure the required crash durability first. Even a disposable
     // initialization failure must close the connection before any marker
     // lookup; legacy failure-injection tests exercise this ordering.
@@ -140,7 +144,6 @@ function getDb({ allowWhenDisabled = false } = {}) {
         code: "DATABASE_INTEGRITY_FAILURE",
       });
     }
-    database.pragma("trusted_schema = OFF");
     if (String(database.pragma("journal_mode", { simple: true })).toLowerCase() !== "wal"
       || database.pragma("synchronous", { simple: true }) !== 2
       || database.pragma("trusted_schema", { simple: true }) !== 0) {

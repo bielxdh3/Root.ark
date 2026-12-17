@@ -9,6 +9,54 @@ const test = require("node:test");
 
 const ROOT = path.resolve(__dirname, "..");
 
+test("main SQLite connection disables and confirms trusted schema before inspecting the database", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-db-trusted-schema-order-"));
+  const databasePath = path.join(directory, "main.sqlite");
+  const script = `
+    const Database = require("better-sqlite3");
+    const calls = [];
+    const originalPragma = Database.prototype.pragma;
+    const originalPrepare = Database.prototype.prepare;
+    Database.prototype.pragma = function (query, ...args) {
+      calls.push("pragma:" + String(query).replaceAll(" ", "").toLowerCase());
+      return originalPragma.call(this, query, ...args);
+    };
+    Database.prototype.prepare = function (query, ...args) {
+      calls.push("prepare:" + String(query).replaceAll(" ", "").toLowerCase());
+      return originalPrepare.call(this, query, ...args);
+    };
+    const db = require(${JSON.stringify(path.join(ROOT, "db"))});
+    try {
+      db.getDb();
+      const disableIndex = calls.indexOf("pragma:trusted_schema=off");
+      const confirmIndex = calls.indexOf("pragma:trusted_schema");
+      const firstSchemaReadIndex = calls.findIndex((call) => call.startsWith("prepare:"));
+      const integrityCheckIndex = calls.indexOf("pragma:integrity_check");
+      if (disableIndex !== 0 || confirmIndex !== 1
+        || (firstSchemaReadIndex >= 0 && firstSchemaReadIndex < confirmIndex)
+        || integrityCheckIndex < confirmIndex) {
+        console.error(calls.join("|"));
+        process.exitCode = 1;
+      }
+    } finally {
+      db.closeDb();
+      Database.prototype.pragma = originalPragma;
+      Database.prototype.prepare = originalPrepare;
+    }
+  `;
+  try {
+    const result = spawnSync(process.execPath, ["-e", script], {
+      cwd: ROOT,
+      env: { ...process.env, DB_ENABLED: "true", DATABASE_URL: databasePath },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("main SQLite connection disables trusted schema", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-db-trusted-schema-"));
   const databasePath = path.join(directory, "main.sqlite");
