@@ -43,6 +43,14 @@ function guardDiscoveredWindowsToolchain(vcvarsValue) {
   return { root, vcDir, vcvars };
 }
 
+function nodeGypInstallCommand(nodeExecutable = process.execPath) {
+  const npxCli = path.join(path.dirname(nodeExecutable), "node_modules", "npm", "bin", "npx-cli.js");
+  return {
+    command: nodeExecutable,
+    args: [npxCli, "--yes", `node-gyp@${NODE_GYP_VERSION}`, "install"],
+  };
+}
+
 function retryTimedOutInspection(run) {
   if (typeof run !== "function") throw new TypeError("Windows ACL inspector runner must be a function");
   let result = run();
@@ -233,7 +241,8 @@ function buildWindows() {
   let nodeCache = findWindowsNodeCache();
   if (!nodeCache) {
     // Pin the header/lib helper: never resolve an unpinned compiler helper at build time.
-    const install = spawnSync("npx.cmd", ["--yes", `node-gyp@${NODE_GYP_VERSION}`, "install"],
+    const installCommand = nodeGypInstallCommand();
+    const install = spawnSync(installCommand.command, installCommand.args,
       { encoding: "utf8", windowsHide: true });
     if (install.status !== 0) throw new Error(`node-gyp@${NODE_GYP_VERSION} install failed`);
     nodeCache = findWindowsNodeCache();
@@ -289,4 +298,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { buildAddon, OUTPUT, assertTrustedBuildDirectories, configuredWindowsToolchain, guardDiscoveredWindowsToolchain, retryTimedOutInspection, inspectorFailureMessage };
+module.exports = { buildAddon, OUTPUT, assertTrustedBuildDirectories, configuredWindowsToolchain, guardDiscoveredWindowsToolchain, nodeGypInstallCommand, retryTimedOutInspection, inspectorFailureMessage };

@@ -235,6 +235,17 @@ test("issue 392 F152: consistent Visual Studio overrides resolve the vcvars scri
   assert.equal(checkedPath, path.resolve(vcvars));
 });
 
+test("issue 392 F152: pinned node-gyp install launches npm's JavaScript CLI through Node", () => {
+  const nodeExecutable = path.join(ROOT, "controlled-node", "node.exe");
+  const npxCli = path.join(ROOT, "controlled-node", "node_modules", "npm", "bin", "npx-cli.js");
+  const install = addonBuild.nodeGypInstallCommand(nodeExecutable);
+  assert.equal(install.command, nodeExecutable, "Node must launch the JS CLI instead of spawning a Windows command shim");
+  assert.deepEqual(install.args.slice(0, 2), [npxCli, "--yes"]);
+  assert.match(install.args[2], /^node-gyp@\d+\.\d+\.\d+$/);
+  assert.equal(install.args[3], "install");
+  assert.equal(install.args.length, 4);
+});
+
 test("issue 392 F152: inconsistent Visual Studio override paths fail closed", () => {
   assert.throws(() => addonBuild.configuredWindowsToolchain({
     GYP_MSVS_OVERRIDE_PATH: path.join(ROOT, "controlled-vs-install"),
