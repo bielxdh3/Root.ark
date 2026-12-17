@@ -14,8 +14,8 @@ const CHILD_NODE_PATH = [path.join(__dirname, "..", "node_modules"), process.env
 
 test("restore accepts a valid SQLite backup whose audit schema predates migration 12", { timeout: 90_000 }, (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-pre-v12-restore-"));
-  if (process.platform === "win32") ensureWindowsChunkUploadRoot(root);
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  if (process.platform === "win32") ensureWindowsChunkUploadRoot(root);
 
   const project = path.resolve(__dirname, "..");
   const script = `
@@ -82,8 +82,7 @@ test("restore accepts a valid SQLite backup whose audit schema predates migratio
         entry.path === databaseEntryPath ? { ...entry, size: legacyBytes.length } : entry);
       manifest.total_size = manifest.included_files.reduce((total, entry) => total + entry.size, 0);
 
-      const filename = saved.filename.replace(/(?:-\d{3}-[a-f0-9]{8})?\.zip$/i, "")
-        + "-000-" + saved.id.slice(0, 8) + ".zip";
+      const filename = "rootark-backup-2000-01-01-00-00-00-000-" + saved.id.slice(0, 8) + ".zip";
       const archivePath = path.join(backup.BACKUPS_DIR, filename);
       await backup.createZipArchive(archivePath, manifest, files);
       backupRepository.saveBackup({
@@ -93,6 +92,11 @@ test("restore accepts a valid SQLite backup whose audit schema predates migratio
         sizeBytes: fs.statSync(archivePath).size,
         metadata: { ...saved.metadata, manifest },
       });
+
+      const registeredBackup = backupRepository.getBackup(saved.id);
+      assert.equal(registeredBackup?.filename, filename, "restore history must reference the rebuilt archive");
+      assert.equal(backup.getArchivePath(filename), archivePath, "rebuilt archive must use a production-approved filename");
+      assert.equal(fs.existsSync(archivePath), true, "rebuilt archive must exist at its registered path");
 
       const outcome = await restore.restoreBackup(saved.id, { confirmation: "RESTORE" });
       assert.equal(outcome.restartRecommended, true);
