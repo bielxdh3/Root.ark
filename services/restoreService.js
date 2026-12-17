@@ -2501,7 +2501,7 @@ function assertRestoredAuditCollisionFree(archive, currentEvidence) {
       for (const row of sidecar.prepare("SELECT id,event FROM archived_audit").iterate()) add(JSON.parse(row.event), "archived");
     }
     if (auditRepository.hasMainAuditTableForRestore(primary)) {
-      const projection = mainAuditProjectionForRestore(primary);
+      const projection = auditRepository.mainAuditProjectionForRestore(primary);
       for (const row of primary.prepare("SELECT " + projection + " FROM audit_logs").iterate()) {
         add(auditRepository.rowToLog(row), "main");
       }
@@ -2556,7 +2556,7 @@ function reconcileMigratedJsonAuditForRestore(archive, currentEvidence) {
 
     const currentlyActive = new Map(currentEvidence.map(({ log, source }) => [log.id, { log, source }]));
     const selectedMain = auditRepository.hasMainAuditTableForRestore(restored)
-      ? restored.prepare("SELECT " + mainAuditProjectionForRestore(restored) + " FROM audit_logs WHERE id=?")
+      ? restored.prepare("SELECT " + auditRepository.mainAuditProjectionForRestore(restored) + " FROM audit_logs WHERE id=?")
       : null;
     const selectedPending = journal?.prepare("SELECT event FROM pending_audit WHERE id=?");
     const selectedArchived = journal?.prepare("SELECT event FROM archived_audit WHERE id=?");

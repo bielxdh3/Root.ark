@@ -28,6 +28,7 @@ test("restore accepts a valid SQLite backup whose audit schema predates migratio
     const { getDb } = require(${JSON.stringify(path.join(project, "db"))});
     const backup = require(${JSON.stringify(path.join(project, "services", "backupService"))});
     const backupRepository = require(${JSON.stringify(path.join(project, "repositories", "backupRepository"))});
+    const auditRepository = require(${JSON.stringify(path.join(project, "repositories", "auditRepository"))});
     const restore = require(${JSON.stringify(path.join(project, "services", "restoreService"))});
 
     (async () => {
