@@ -105,6 +105,18 @@ const app = express();
 const server = http.createServer(app);
 server.requestTimeout = 5 * 60 * 1000;
 const syncJsonParser = express.json({ limit: "9mb" });
+// Preserve raw numeric text before JSON.parse rounds fractional quota tokens.
+const capabilityQuotaLexemes = Symbol("capabilityQuotaLexemes");
+function captureCapabilityQuotaLexemes(key, value, context) {
+  if ((key === "maxViews" || key === "maxDownloads") && typeof context?.source === "string") {
+    if (!Object.hasOwn(this, capabilityQuotaLexemes)) {
+      Object.defineProperty(this, capabilityQuotaLexemes, { value: {} });
+    }
+    this[capabilityQuotaLexemes][key] = context.source;
+  }
+  return value;
+}
+const capabilityShareJsonParser = express.json({ reviver: captureCapabilityQuotaLexemes });
 function parseBoundedNumber(name, fallback, minimum, maximum) {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && Number.isInteger(value) && value >= minimum && value <= maximum ? value : fallback;
@@ -1909,6 +1921,24 @@ function getShareMaxDownloads(rawValue) {
   if (rounded < 0 || rounded > MAX_SHARE_DOWNLOADS) return null;
 
   return rounded;
+}
+
+// New capabilities default to one use per counter. Unlimited access requires
+// an explicit integer zero; malformed values must never become unlimited.
+function getCapabilityShareLimit(body, key, maximum) {
+  if (!Object.hasOwn(body, key)) return 1;
+  const rawValue = body[key];
+  if (typeof rawValue === "string") {
+    if (!/^\d+$/.test(rawValue)) return null;
+  } else if (typeof rawValue === "number") {
+    const lexeme = body[capabilityQuotaLexemes]?.[key];
+    if (typeof lexeme !== "string" || !/^(?:0|[1-9]\d*)$/.test(lexeme)) return null;
+  } else {
+    return null;
+  }
+  const value = Number(rawValue);
+  if (!Number.isSafeInteger(value) || value < 0 || value > maximum) return null;
+  return value;
 }
 
 function getSharePassword(password) {
@@ -6621,6 +6651,9 @@ app.use((req, res, next) => {
   if (shouldDeferZk1JsonParsing(req, {
     contentConfig: process.env.ROOTARK_ZK1_CONTENT_CONFIG, environment: NODE_ENV,
   })) return next();
+  if (req.method === "POST" && /^\/share\/capabilities\/?$/i.test(req.path)) {
+    return capabilityShareJsonParser(req, res, next);
+  }
   if (req.path === "/sync/v1" || req.path.startsWith("/sync/v1/")) return syncJsonParser(req, res, next);
   return express.json()(req, res, next);
 });
@@ -12935,8 +12968,12 @@ const createPublicShare = async (req, res) => {
   const rawName = typeof req.body.name === "string" ? req.body.name.trim() : "";
   const name = path.basename(rawName);
   const expiresInMinutes = getShareExpirationMinutes(req.body.expiresInMinutes);
-  const maxViews = getShareMaxViews(req.body.maxViews);
-  const maxDownloads = getShareMaxDownloads(req.body.maxDownloads);
+  const maxViews = isCapability
+    ? getCapabilityShareLimit(req.body, "maxViews", MAX_SHARE_VIEWS)
+    : getShareMaxViews(req.body.maxViews);
+  const maxDownloads = isCapability
+    ? getCapabilityShareLimit(req.body, "maxDownloads", MAX_SHARE_DOWNLOADS)
+    : getShareMaxDownloads(req.body.maxDownloads);
   const sharePassword = getSharePassword(req.body.password);
   const sharePermissions = normalizeSharePermissionsInput(req.body.permissions);
   const folder = getReadableFolderOrRespond(req, res, req.body.folderId);

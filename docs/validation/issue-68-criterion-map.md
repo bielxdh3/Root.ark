@@ -15,6 +15,10 @@ Reconciled against `Root/main` at `6402a6724772cc166bac20a148660f041f6c8704`, th
 | Copying a capability URL does not broaden its scope. | Owner decision on 2026-12-10 selects open bearer links for current unencrypted local-file capabilities; recipient-bound links remain a later option after Virki-powered sign-in. #290/#294/#296 cover owner-issued offers, the owner-to-recipient CLI, and fixed-object redemption. #414 covers anonymous exchange throttling and response privacy. | Forwarding transfers possession of only the existing grant. It does not establish recipient identity. Protected anonymous links and broader scopes remain unapproved. |
 | Threat modeling covers leakage, forwarding, replay, stale keys, revoked devices, brute force, and metadata. | The contract and tests cover the listed classes; #414 adds generic-miss/429, no-cookie/no-token-reflection, `no-store` and `no-referrer` exchange assertions. #417 adds JSON/SQLite post-revocation session assertions. | The #414 test is a one-process fixture; deployed client-IP attribution and a shared multi-process/host budget are unproved. Protected metadata fields/retention need owner decisions. Proxy/HTTPS/log/analytics behavior and independent custody/physical acceptance need operator evidence. |
 
+### Candidate policy change — 2026-12-16
+
+For newly created unencrypted local-file capabilities, omitted `maxViews` and `maxDownloads` each default to one. A caller must pass integer `0` explicitly to opt into unlimited use; malformed, fractional, negative, and out-of-range counts are rejected before a capability is created. The legacy `/share` route retains its existing omitted-limit behavior. This policy does not widen the supported one-file scope or change protected ZK grant quotas.
+
 ### Exact-head test and source evidence
 
 - #414 merged as `8cd050119bcce25c582e7e91b995db01c4d4a0e9`, from head `ee47ebfa5d624e9592e2d49d89af7236a476c175`. Its recorded exact-head Ubuntu/Windows canonical validation, Edge E2E, CodeQL and Dependency Review passed.
