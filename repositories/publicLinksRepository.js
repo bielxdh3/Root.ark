@@ -460,8 +460,18 @@ function revokePublicLink(token, username, fallbackLink = null) {
   const db = getDb();
   return db.transaction(() => {
     if (managementId) {
-      const existing = db.prepare("SELECT revoked_at FROM public_links WHERE token = ?").get(managementId);
-      if (existing) return { status: "missing" };
+      const existing = db.prepare(`SELECT created_by, metadata_json, revoked_at
+        FROM public_links WHERE token = ?`).get(managementId);
+      if (existing) {
+        if (existing.revoked_at) return { status: "missing" };
+        const metadata = safeJsonParse(existing.metadata_json, {});
+        if (metadata.shareKind === "capability-v1") return { status: "missing" };
+        const owner = existing.created_by || metadata.createdBy;
+        if (typeof owner !== "string" || !owner || owner !== username) return { status: "forbidden" };
+        const result = db.prepare(`UPDATE public_links SET revoked_at = ?
+          WHERE token = ? AND revoked_at IS NULL`).run(nowIso(), managementId);
+        return { status: result.changes === 1 ? "ok" : "missing" };
+      }
       if (!fallbackLink || fallbackLink.shareKind === "capability-v1") return { status: "missing" };
       if (typeof fallbackLink.createdBy !== "string" || fallbackLink.createdBy !== username) {
         return { status: "forbidden" };

@@ -96,6 +96,68 @@ function createFallbackHarness(t, { expired = false } = {}) {
   return { context, digest, jsonPath, originalJson, token };
 }
 
+function currentPublicShareHandlers(publicLinksFile) {
+  const deleteStart = serverSource.indexOf('app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission("listFiles"), (req, res) => {');
+  const deleteEnd = serverSource.indexOf('\n\napp.get("/share/:token",', deleteStart);
+  const getStart = deleteEnd + 2;
+  const getEnd = serverSource.indexOf('\n\napp.post("/share/:token/password"', getStart);
+  assert.notEqual(deleteStart, -1, "public share management DELETE route exists");
+  assert.notEqual(deleteEnd, -1, "public share delivery route boundary exists");
+  assert.notEqual(getEnd, -1, "public share delivery route boundary exists");
+
+  const functions = [
+    extractFunction("function publicShareTokenDigest(token) {", "\nfunction publicShareManagementId"),
+    extractFunction("function publicShareManagementId(tokenOrDigest) {", "\nfunction publicShareAuditId"),
+    extractFunction("function publicLinkJsonKey(tokenOrDigest) {", "\nfunction publicLinkEntryKey"),
+    extractFunction("function publicLinkEntryKey(entries, token) {", "\nfunction loadPublicLinks"),
+    extractFunction("function loadPublicLinks() {", "\nfunction loadPublicLinkByToken"),
+    extractFunction("function loadPublicLinkByToken(token) {", "\nfunction savePublicLinks"),
+    serverSource.slice(deleteStart, deleteEnd).trim(),
+    serverSource.slice(getStart, getEnd).trim(),
+  ];
+  const context = {
+    console,
+    crypto,
+    fs,
+    PUBLIC_LINKS_FILE: publicLinksFile,
+    publicLinkStorageKey,
+    publicLinksRepository,
+    shouldUseDatabase: () => true,
+    shouldReadJsonFallback: () => true,
+    shareRateLimit() {},
+    authenticate() {},
+    requirePermission: () => () => {},
+    broadcastDataChanged() {},
+    auditLog() {},
+    getAuditActor: () => ({ username: "owner" }),
+    shareCapabilityPageAvailable: () => true,
+    hasCurrentShareCreatorAccess: () => true,
+    getShareFailurePage: () => "Unavailable",
+    APP_CONTENT_SECURITY_POLICY: "script-src 'self'",
+    renderPublicSharePage: () => "Public share",
+    app: {
+      delete(...args) { context.deleteHandler = args.at(-1); },
+      get(...args) { context.getHandler = args.at(-1); },
+    },
+  };
+  vm.runInNewContext(functions.join("\n"), context);
+  assert.equal(typeof context.deleteHandler, "function", "public share management DELETE handler registers");
+  assert.equal(typeof context.getHandler, "function", "public share delivery handler registers");
+  return { deleteHandler: context.deleteHandler, getHandler: context.getHandler };
+}
+
+function createHttpResponse() {
+  return {
+    statusCode: 200,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+    end() { this.ended = true; return this; },
+    type(contentType) { this.contentType = contentType; return this; },
+    send(body) { this.body = body; return this; },
+    setHeader() {},
+  };
+}
+
 test("SQLite persists lifecycle changes for legacy links present only in digest-keyed fallback JSON", async (t) => {
   await t.test("rename updates the fallback-only link and keeps bearer lookup", (t) => {
     const { context, jsonPath, originalJson, token } = createFallbackHarness(t);
@@ -150,4 +212,31 @@ test("SQLite persists lifecycle changes for legacy links present only in digest-
     assert.deepEqual(Object.keys(context.loadPublicLinks()), [], "the persisted digest tombstone suppresses the expired fallback entry");
     assert.equal(fs.readFileSync(jsonPath, "utf8"), originalJson, "SQLite tombstones do not require rewriting the fallback JSON");
   });
+});
+
+test("owner can revoke a digest-keyed SQLite link after rename promotion without fallback JSON", (t) => {
+  const { context, digest, jsonPath, token } = createFallbackHarness(t);
+  context.renamePublicLinksForFile("before.txt", "renamed.txt", "fallback-folder");
+
+  const promotedRow = getDb().prepare("SELECT token, created_by, revoked_at FROM public_links WHERE token = ?").get(digest);
+  assert.deepEqual(promotedRow, { token: digest, created_by: "owner", revoked_at: null },
+    "rename promotion stores the legacy link as an active SQLite row keyed by its management digest");
+  const deniedRevoke = publicLinksRepository.revokePublicLink(digest, "other-owner");
+  assert.notEqual(publicLinksRepository.getPublicLinkByToken(token), null,
+    "an unauthorized revoke attempt cannot deactivate the promoted row");
+
+  fs.unlinkSync(jsonPath);
+  const { deleteHandler, getHandler } = currentPublicShareHandlers(jsonPath);
+  const deleteResponse = createHttpResponse();
+  deleteHandler({ params: { id: digest }, user: { username: "owner" } }, deleteResponse);
+
+  const deliveryResponse = createHttpResponse();
+  getHandler({ params: { token }, headers: {} }, deliveryResponse);
+
+  assert.deepEqual({ deleteStatus: deleteResponse.statusCode, deliveryStatus: deliveryResponse.statusCode },
+    { deleteStatus: 204, deliveryStatus: 404 },
+    "the owner DELETE must revoke the promoted row and the later public delivery must fail closed");
+  assert.equal(deleteResponse.ended, true);
+  assert.equal(publicLinksRepository.getPublicLinkByToken(token), null);
+  assert.equal(deniedRevoke.status, "forbidden", "the active SQLite owner is checked inside the revoke transaction");
 });

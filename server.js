@@ -13555,25 +13555,22 @@ app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission(
     if (revoked.status !== "ok") return res.status(404).json({ error: "Link indisponivel." });
     broadcastDataChanged("shares");
   } else if (shouldUseDatabase()) {
-    // The SQLite tombstone hides this stale fallback entry without rewriting the JSON document.
-    if (!shouldReadJsonFallback() || !fs.existsSync(PUBLIC_LINKS_FILE)) {
-      return res.status(404).json({ error: "Link indisponivel." });
-    }
-    let fallbackEntries;
+    let fallbackLink = null;
     try {
-      fallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
+      if (shouldReadJsonFallback() && fs.existsSync(PUBLIC_LINKS_FILE)) {
+        const fallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
+        if (fallbackEntries && typeof fallbackEntries === "object" && !Array.isArray(fallbackEntries)) {
+          const fallbackKey = publicLinkEntryKey(fallbackEntries, tokenOrDigest);
+          const candidate = fallbackKey ? fallbackEntries[fallbackKey] : null;
+          if (candidate && candidate.shareKind !== "capability-v1"
+            && candidate.createdBy === req.user.username
+            && publicShareManagementId(fallbackKey) === shareId) {
+            fallbackLink = candidate;
+          }
+        }
+      }
     } catch {
-      return res.status(404).json({ error: "Link indisponivel." });
-    }
-    if (!fallbackEntries || typeof fallbackEntries !== "object" || Array.isArray(fallbackEntries)) {
-      return res.status(404).json({ error: "Link indisponivel." });
-    }
-    const fallbackKey = publicLinkEntryKey(fallbackEntries, tokenOrDigest);
-    const fallbackLink = fallbackKey ? fallbackEntries[fallbackKey] : null;
-    if (!fallbackLink || fallbackLink.shareKind === "capability-v1"
-      || fallbackLink.createdBy !== req.user.username
-      || publicShareManagementId(fallbackKey) !== shareId) {
-      return res.status(404).json({ error: "Link indisponivel." });
+      // The repository can revoke an active SQLite row without the fallback file.
     }
     const revoked = publicLinksRepository.revokePublicLink(shareId, req.user.username, fallbackLink);
     if (revoked.status !== "ok") return res.status(404).json({ error: "Link indisponivel." });
