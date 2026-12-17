@@ -826,7 +826,7 @@ function normalizeMainAuditLog(log) {
     timestamp: value.timestamp,
     details_json: value.detailsJson,
     seq: value.seq,
-    prevHash: value.prevHash,
+    prev_hash: value.prevHash,
     hmac: value.hmac,
   });
 }

@@ -179,7 +179,10 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
         ROOTARK_TEST_SHARE_PAUSE_RELEASE: pauseRelease } : {}),
     NODE_ENV: options.nodeEnv || "test", UPLOAD_SCAN_ENABLED: "true",
     UPLOAD_SCAN_PROVIDER: options.nodeEnv === "production" ? "clamav" : "disabled",
-    CLOUD_STORAGE_PROVIDER: "local", ROOTARK_DEV_BOOTSTRAP_DEFAULTS: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") };
+    CLOUD_STORAGE_PROVIDER: "local", ROOTARK_DEV_BOOTSTRAP_DEFAULTS: "true",
+    ...(options.nodeEnv === "production"
+      ? { AUDIT_HMAC_KEY: crypto.randomBytes(48).toString("base64url") } : {}),
+    JWT_SECRET: crypto.randomBytes(48).toString("base64url") };
   if (options.nodeEnv === "production") env.ROOTARK_BOOTSTRAP_USERS_FROM_SEED = "true";
   for (const key of Object.keys(env)) if (/^(AWS_|GOOGLE_DRIVE_)/.test(key)) delete env[key];
   delete env.TRUSTED_PROXIES;

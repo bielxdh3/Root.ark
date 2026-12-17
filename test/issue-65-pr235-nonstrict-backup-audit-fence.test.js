@@ -56,6 +56,8 @@ repo.saveAuditLogs({ logs: [proof] });
 repo.archiveAuditLogs([proof]);
 assert.equal(main.prepare("SELECT id FROM audit_logs WHERE id='legacy-main-proof'").get()?.id, proof.id,
   "non-strict archival must keep the legacy main-table proof row");
+assert.deepEqual(repo.loadAuditLogs({ forAppend: true }).logs.map(({ id }) => id), ["aged"],
+  "append-time verification must accept the same signed event in main and archive tables");
 const initialId = auditLoginFailure();
 const sidecarPath = snapshots.journalPath(dbPath);
 assert.ok(fs.existsSync(sidecarPath), "ordinary SQLite retention created the unmarked sidecar");

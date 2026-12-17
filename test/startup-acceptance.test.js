@@ -449,6 +449,8 @@ test("production rejects a seeded published sample password before persisting us
         { username: "seed-admin", password: bcrypt.hashSync("admin123", 10), role: "admin", permissions: {} },
       ]));
       const strongSecret = crypto.randomBytes(48).toString("base64url");
+      const auditHmacKey = useDatabase ? crypto.randomBytes(48).toString("base64url") : null;
+      const secrets = [strongSecret, auditHmacKey].filter(Boolean);
       const port = await getUnusedPort();
       const databasePath = path.join(cwd, "data", "rootark.sqlite");
       const launched = startServer({
@@ -460,13 +462,14 @@ test("production rejects a seeded published sample password before persisting us
           ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
           DB_ENABLED: String(useDatabase),
           DATABASE_URL: databasePath,
+          ...(auditHmacKey ? { AUDIT_HMAC_KEY: auditHmacKey } : {}),
         },
       });
-      subtest.after(async () => { await stop(launched.child, [strongSecret]); fs.rmSync(cwd, { recursive: true, force: true }); });
+      subtest.after(async () => { await stop(launched.child, secrets); fs.rmSync(cwd, { recursive: true, force: true }); });
 
-      const result = await waitForExit(launched.child, TIMEOUT_MS, [strongSecret]);
+      const result = await waitForExit(launched.child, TIMEOUT_MS, secrets);
       assert.notEqual(result.code, 0);
-      assert.match(launched.output(), /Published sample credentials are not allowed/i);
+      assert.match(sanitize(launched.output(), secrets), /Published sample credentials are not allowed/i);
       assert.equal(fs.existsSync(path.join(cwd, "data", "users.local.json")), false, "rejected seed must not be copied into the active JSON user store");
       assert.equal(fs.existsSync(path.join(cwd, "data", "users.json")), true, "operator seed must remain available for recovery");
 
