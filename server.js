@@ -5427,7 +5427,7 @@ async function repairCompressedTempUploads(directory = path.resolve("./temp"), o
     const fullPath = path.join(directory, entry.name);
 
     if (entry.isDirectory()) {
-      await repairCompressedTempUploads(fullPath, options);
+      if (!options.owner) await repairCompressedTempUploads(fullPath, options);
       continue;
     }
 
@@ -5473,7 +5473,7 @@ function cleanupOrphanTempUploads(directory = path.resolve("./temp"), options = 
       if (fullPath.startsWith(SIMPLE_UPLOAD_INCOMING_DIR)) continue;
 
       if (entry.isDirectory()) {
-        walk(fullPath);
+        if (!options.owner) walk(fullPath);
         continue;
       }
 

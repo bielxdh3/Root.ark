@@ -1129,6 +1129,87 @@ test("pending repair and listing preserve ownership boundaries", { timeout: 60_0
     "a failed repair preserves the original pending bytes for recovery");
 });
 
+test("folder-scoped pending repair cannot rewrite a same-named upload in another folder", { timeout: 60_000 }, async (t) => {
+  const { gzipSync } = require("node:zlib");
+  const harness = await createHarness(t, {
+    secondUploaderHasFolderAccess: true,
+    uploaderPermissions: { listPending: true },
+  });
+  const foldersPath = path.join(harness.dir, "data", "folders.json");
+  const folders = JSON.parse(fs.readFileSync(foldersPath, "utf8"));
+  const otherFolder = folders.find((folder) => folder.id === FOLDER_ID);
+  otherFolder.createdBy = "other-uploader";
+  otherFolder.allowedUsers = ["other-uploader"];
+  fs.writeFileSync(foldersPath, JSON.stringify(folders));
+
+  const session = await login(harness.port, "uploader", harness.password);
+  const name = "same-name-pending.txt";
+  const rootPath = path.join(harness.dir, "temp", name);
+  const otherFolderPath = path.join(harness.dir, "temp", FOLDER_ID, name);
+  const rootBytes = Buffer.from("root upload owned by requester");
+  const otherFolderBytes = Buffer.from("subfolder upload owned by someone else");
+  const otherFolderCompressedBytes = gzipSync(otherFolderBytes);
+  fs.mkdirSync(path.dirname(rootPath), { recursive: true });
+  fs.mkdirSync(path.dirname(otherFolderPath), { recursive: true });
+  fs.writeFileSync(rootPath, gzipSync(rootBytes));
+  fs.writeFileSync(otherFolderPath, otherFolderCompressedBytes);
+  fs.writeFileSync(path.join(harness.dir, "data", "pending-uploads.json"), JSON.stringify({
+    [`root/${name}`]: { folderId: "root", fileName: name, uploadedBy: "uploader" },
+    [`${FOLDER_ID}/${name}`]: { folderId: FOLDER_ID, fileName: name, uploadedBy: "other-uploader" },
+  }));
+
+  const inaccessibleFolder = await request(harness.port, `/pending?folderId=${FOLDER_ID}`, {
+    headers: { cookie: session.cookie },
+  });
+  assert.equal(inaccessibleFolder.status, 403, inaccessibleFolder.body);
+
+  const repaired = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
+  assert.equal(repaired.status, 200, repaired.body);
+  assert.deepEqual(fs.readFileSync(rootPath), rootBytes, "repair remains available in the requested folder");
+  assert.deepEqual(fs.readFileSync(otherFolderPath), otherFolderCompressedBytes,
+    "a same-named root upload cannot authorize rewriting another folder's pending input");
+});
+
+test("folder-scoped pending cleanup cannot delete a same-named orphan from another folder", { timeout: 60_000 }, async (t) => {
+  const harness = await createHarness(t, {
+    secondUploaderHasFolderAccess: true,
+    uploaderPermissions: { listPending: true },
+  });
+  const foldersPath = path.join(harness.dir, "data", "folders.json");
+  const folders = JSON.parse(fs.readFileSync(foldersPath, "utf8"));
+  const otherFolder = folders.find((folder) => folder.id === FOLDER_ID);
+  otherFolder.createdBy = "other-uploader";
+  otherFolder.allowedUsers = ["other-uploader"];
+  fs.writeFileSync(foldersPath, JSON.stringify(folders));
+
+  const session = await login(harness.port, "uploader", harness.password);
+  const name = "same-name-orphan.txt";
+  const rootPath = path.join(harness.dir, "temp", name);
+  const otherFolderPath = path.join(harness.dir, "temp", FOLDER_ID, name);
+  const rootBytes = Buffer.from("root pending upload");
+  const otherFolderBytes = Buffer.from("subfolder orphan owned by someone else");
+  fs.mkdirSync(path.dirname(rootPath), { recursive: true });
+  fs.mkdirSync(path.dirname(otherFolderPath), { recursive: true });
+  fs.writeFileSync(rootPath, rootBytes);
+  fs.writeFileSync(otherFolderPath, otherFolderBytes);
+  const expiredAt = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  fs.utimesSync(otherFolderPath, expiredAt, expiredAt);
+  fs.writeFileSync(path.join(harness.dir, "data", "pending-uploads.json"), JSON.stringify({
+    [`root/${name}`]: { folderId: "root", fileName: name, uploadedBy: "uploader" },
+  }));
+
+  const inaccessibleFolder = await request(harness.port, `/pending?folderId=${FOLDER_ID}`, {
+    headers: { cookie: session.cookie },
+  });
+  assert.equal(inaccessibleFolder.status, 403, inaccessibleFolder.body);
+
+  const repaired = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
+  assert.equal(repaired.status, 200, repaired.body);
+  assert.deepEqual(fs.readFileSync(rootPath), rootBytes, "cleanup preserves the requested folder's pending upload");
+  assert.deepEqual(fs.readFileSync(otherFolderPath), otherFolderBytes,
+    "a same-named root upload cannot authorize deleting another folder's orphan");
+});
+
 test("upload and naming routes reject Windows device names", { timeout: 60_000 }, async (t) => {
   const harness = await createHarness(t, { uploaderPermissions: { createFolders: true } });
   const session = await login(harness.port, "uploader", harness.password);
