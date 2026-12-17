@@ -328,22 +328,21 @@ for (const origin of ["pending", "main", "current", "stored-pending", "stored-ma
         if(mode==="current")audit.archiveAuditLogs([event("auth.old")]);
         audit.validateAuditHmacChainAtStartup();
         const selected=await backup.createBackup({createdBy:"fixture"});
-        if(mode==="current")audit.deferAuditLog(event("auth.old"));
+        if(mode==="pending")audit.appendAuditLogs([event("auth.old")]);
+        if(mode==="pending"||mode==="current"||mode==="main") {
+          audit.deferAuditLog(event(replay ? "auth.old" : "auth.new"));
+        }
         if(mode.startsWith("stored-")){
           if(mode==="stored-main")getDb().prepare("DELETE FROM audit_logs WHERE id='reused'").run();
           const db=new Database(strict.journalPath(process.env.DATABASE_URL));
           db.prepare("DELETE FROM pending_audit WHERE id='reused'").run();
           db.prepare("DELETE FROM archived_audit WHERE id='reused'").run();
           db.close();
-        }else if(mode==="pending"||mode==="current"){
-          const db=new Database(strict.journalPath(process.env.DATABASE_URL));
-          db.prepare("UPDATE pending_audit SET event=? WHERE id='reused'").run(JSON.stringify(event(replay ? "auth.old" : "auth.new")));
-          db.close();
-        }else getDb().prepare("UPDATE audit_logs SET event_type=? WHERE id='reused'").run(replay ? "auth.old" : "auth.new");
+        }
         if(replay) await restore.restoreBackup(selected.id,{confirmation:"RESTORE"});
         else await assert.rejects(restore.restoreBackup(selected.id,{confirmation:"RESTORE"}),error=>{
-          if(mode==="current") assert.equal(error.message,"Current strict audit collision has divergent evidence");
-          else if(mode.startsWith("stored-")||mode==="main") assert.equal(error.code,"AUDIT_INTEGRITY_FAILED",
+          if(["pending","current","main"].includes(mode)) assert.equal(error.message,"Current strict audit collision has divergent evidence");
+          else if(mode.startsWith("stored-")) assert.equal(error.code,"AUDIT_INTEGRITY_FAILED",
             "a broken live audit chain must fail closed before archive collision handling");
           else {
             assert.equal(error.code,"BACKUP_ARCHIVE_INVALID");
@@ -360,7 +359,7 @@ for (const origin of ["pending", "main", "current", "stored-pending", "stored-ma
         if(mode.startsWith("stored-")&&!replay){
           assert.throws(()=>audit.loadAuditLogs(),error=>error?.code==="SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
             "a deleted live chain event must remain unavailable rather than being hidden by restore");
-        } else if(mode==="current"&&!replay){
+        } else if(["pending","current","main"].includes(mode)&&!replay){
           assert.throws(()=>audit.loadAuditLogs(),e=>e?.code==="SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
             "divergent live records must remain visible as fail-closed, never silently pruned");
           const pending=new Database(strict.journalPath(process.env.DATABASE_URL),{readonly:true});
