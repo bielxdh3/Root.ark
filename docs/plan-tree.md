@@ -970,3 +970,9 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 - **[IMPLEMENTED]** Readiness now uses the runtime key reader with `createIfMissing: false`, sharing environment precedence, key formats, canonical Base64 validation, persisted-file validation, and POSIX `0600` enforcement without creating a key. README documents changing an existing key's permissions in place while preserving its bytes.
 - **[LOCAL VALIDATION]** `node --test test/phase14-deployment-resilience.test.js test/server-master-key.test.js` passed **18/18** with **1 Windows-only skip**; `npm run validate:syntax` checked **995** files with **0 failures**; `git diff --check` passed. The readiness mode regression uses a disposable file and a controlled POSIX platform value on Windows.
 - **[LIMITS]** Native POSIX CI remains the check for platform file-mode behavior. No UI, user data, deployment, or issue state was changed.
+
+## 2026-12-17 Issue #392 PR #433 bounded WebSocket heartbeat revalidation
+
+- **[CONFIRMED P2 / RED-GREEN]** Unsolicited and repeated WebSocket control `pong` frames could each trigger a synchronous full user-list read outside the message-rate budget. The server now accepts one pong for each outstanding heartbeat before revalidating the session; the regression still rejects revoked sessions on an expected pong.
+- **[LOCAL VALIDATION]** The regression failed on the prior code (`1 !== 0`) and passed after the fix; the focused session-revocation file passed **4/4**. `npm run validate:syntax` checked **995** JavaScript files with **0 failures**.
+- **[LIMITS]** Local Windows server-backed auth/realtime tests could not reach their assertions because the disposable fixture failed its chunk-staging ACL preflight (`Untrusted principal can replace chunk staging path`). Hosted CI on the pushed head remains the completion gate. No UI, user data, deployment, or issue state was changed.

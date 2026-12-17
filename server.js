@@ -178,7 +178,7 @@ const wss = new WebSocket.Server({ server, path: "/ws", maxPayload: REALTIME_MAX
 const realtimeHeartbeat = setInterval(() => {
   for (const socket of wss.clients) {
     if (socket.isAlive === false || Date.now() - socket.lastActivityAt > REALTIME_IDLE_TIMEOUT_MS) socket.terminate();
-    else { socket.isAlive = false; socket.ping(); }
+    else { socket.isAlive = false; socket.awaitingRealtimePong = true; socket.ping(); }
   }
 }, REALTIME_HEARTBEAT_MS);
 server.once("close", () => clearInterval(realtimeHeartbeat));

@@ -19,6 +19,8 @@ function refreshRealtimeUser(socket, loadCurrentUser, now = Date.now) {
 
 function registerRealtimePongHandler(socket, refreshUser, now = Date.now) {
   socket.on("pong", () => {
+    if (!socket.awaitingRealtimePong) return;
+    socket.awaitingRealtimePong = false;
     socket.isAlive = true;
     socket.lastActivityAt = now();
     refreshUser(socket);
