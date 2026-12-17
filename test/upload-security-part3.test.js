@@ -244,6 +244,7 @@ test("simple and chunk uploads revalidate folder edit access after async encrypt
   fs.writeFileSync(pbkdf2Gates[0].releasePath, "continue");
   const simple = await simplePromise;
   assert.equal(simple.status, 403, simple.body);
+  assert.deepEqual(await waitForSimpleUploadStaging(path.join(harness.dir, "temp", ".incoming"), false, TIMEOUT_MS), []);
   assertSimpleUploadAbortClean(harness);
 
   setFolderEditAccess(true);
@@ -267,6 +268,7 @@ test("simple and chunk uploads revalidate folder edit access after async encrypt
   const cleanupDeadline = Date.now() + TIMEOUT_MS;
   while (filesUnder(chunkDirectory).length && Date.now() < cleanupDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(filesUnder(chunkDirectory), []);
+  assert.deepEqual(await waitForSimpleUploadStaging(path.join(harness.dir, "temp", ".incoming"), false, TIMEOUT_MS), []);
   assertSimpleUploadAbortClean(harness);
 });
 
