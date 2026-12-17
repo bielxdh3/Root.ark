@@ -2641,7 +2641,7 @@ function reconcileMigratedJsonAuditForRestore(archive, currentEvidence) {
         const enrollment = restored.prepare("SELECT initialized FROM audit_chain_enrollment WHERE id=1").get();
         const chainState = restored.prepare("SELECT id FROM audit_chain_state WHERE id=1").get();
         if (enrollment?.initialized === 1 && chainState) {
-          auditRepository.reconcileAuditHmacChainState(restored, [], []);
+          auditRepository.reconcileAuditHmacChainState(restored, [], [], { allowVerifiedExtension: true });
         }
       }
     }

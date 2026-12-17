@@ -142,6 +142,9 @@ test("SQLite whole restore retains imported archive events newer than the backup
         assert.equal(restoredLater.eventType,${JSON.stringify(later.eventType)});
         assert.match(restoredBefore.hmac,/^[a-f0-9]{64}$/);
         assert.match(restoredLater.hmac,/^[a-f0-9]{64}$/);
+        const chainHead=fresh.prepare('SELECT seq,head_id FROM audit_chain_state WHERE id=1').get();
+        assert.equal(chainHead.seq,restoredLater.seq);
+        assert.equal(chainHead.head_id,restoredLater.id);
       }finally{fresh.close()}
     })().catch(e=>{console.error(e);process.exitCode=1});
   `, true);

@@ -99,12 +99,48 @@ test("audit restore reconciliation rejects a signed head that disagrees with sel
     db.prepare(`INSERT INTO audit_chain_enrollment (id,initialized,enrollment_hmac)
       VALUES (1,1,?)`).run(auditHmacChain.signAuditChainEnrollment(key));
 
-    assert.throws(() => auditRepository.reconcileAuditHmacChainState(db, [], []),
-      (error) => error.code === "AUDIT_INTEGRITY_FAILED");
+    for (const options of [undefined, { allowVerifiedExtension: true }]) {
+      assert.throws(() => auditRepository.reconcileAuditHmacChainState(db, [], [], options),
+        (error) => error.code === "AUDIT_INTEGRITY_FAILED");
+    }
   } finally {
     db.close();
     if (previousKey === undefined) delete process.env.AUDIT_HMAC_KEY;
     else process.env.AUDIT_HMAC_KEY = previousKey;
+  }
+});
+
+test("restore accepts an uninitialized migration-12 audit chain only without strict authority", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+      INSERT INTO schema_migrations VALUES (12, 'audit_event_hmac_chain', '2026-12-17T00:00:00.000Z');
+      CREATE TABLE audit_logs (
+        id TEXT PRIMARY KEY, event_type TEXT NOT NULL, severity TEXT NOT NULL,
+        actor_username TEXT, actor_ip TEXT, target_type TEXT, target_id TEXT,
+        action TEXT NOT NULL, result TEXT NOT NULL, timestamp TEXT NOT NULL,
+        details_json TEXT NOT NULL, seq INTEGER, prev_hash TEXT, hmac TEXT
+      );
+      CREATE TABLE audit_chain_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1), seq INTEGER NOT NULL,
+        head_hash TEXT NOT NULL, head_id TEXT, state_hmac TEXT NOT NULL
+      );
+      CREATE TABLE audit_chain_enrollment (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        initialized INTEGER NOT NULL CHECK (initialized IN (0, 1)), enrollment_hmac TEXT
+      );
+      INSERT INTO audit_chain_enrollment (id, initialized, enrollment_hmac) VALUES (1, 0, NULL);
+    `);
+    assert.equal(auditRepository.verifyAuditHmacChainForRestore(db), null);
+
+    db.exec(`CREATE TABLE rootark_strict_sync_audit_mode (
+      id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT NOT NULL CHECK (mode = 'append_only')
+    ); INSERT INTO rootark_strict_sync_audit_mode VALUES (1, 'append_only');`);
+    assert.throws(() => auditRepository.verifyAuditHmacChainForRestore(db),
+      (error) => error.code === "AUDIT_INTEGRITY_FAILED");
+  } finally {
+    db.close();
   }
 });
 
@@ -143,8 +179,8 @@ test("restore accepts a valid SQLite backup whose audit schema predates migratio
         details: {},
       }] });
       auditRepository.ensurePendingAuditDatabase();
-      getDb().exec("CREATE TABLE rootark_strict_sync_audit_mode (id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode='append_only'));");
-      getDb().prepare("INSERT INTO rootark_strict_sync_audit_mode (id,mode) VALUES (1,'append_only')").run();
+      getDb().exec("CREATE TABLE rootark_strict_sync_audit_mode (id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode='append_only'));"
+        + "INSERT INTO rootark_strict_sync_audit_mode (id,mode) VALUES (1,'append_only');");
       const saved = await backup.createBackup({ createdBy: "fixture" });
       const legacyPath = path.join(process.cwd(), "legacy-pre-v12.sqlite");
       await getDb().backup(legacyPath);

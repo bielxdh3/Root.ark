@@ -1131,6 +1131,14 @@ function verifyAuditHmacChain(db, key = getAuditHmacKey()) {
 
 function verifyAuditHmacChainForRestore(db, archivedLogs = [], pendingLogs = []) {
   if (!auditHmacChainTables(db)) return null;
+  const state = readAuditChainState(db);
+  const strictMarker = db.prepare(`SELECT type FROM sqlite_master
+    WHERE name='rootark_strict_sync_audit_mode'`).get();
+  if (!state && !strictMarker) {
+    const enrollment = readAuditChainEnrollment(db);
+    // Migration 12 installs an uninitialized schema before the first audit append.
+    if (enrollment?.id === 1 && enrollment.initialized === 0 && enrollment.enrollmentHmac === null) return null;
+  }
   return verifyAuditHmacChainSnapshot(db, getAuditHmacKey(), { archivedLogs, pendingLogs }).state;
 }
 
