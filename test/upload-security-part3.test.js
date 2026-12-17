@@ -121,8 +121,9 @@ test("folder mutations revalidate session and upload permission after waiting fo
   assert.deepEqual(pending(harness.dir), {});
   const chunkDirectory = path.join(harness.chunkRoot, FOLDER_ID, uploadId);
   const cleanupDeadline = Date.now() + 5000;
-  while (filesUnder(chunkDirectory).length && Date.now() < cleanupDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.deepEqual(filesUnder(chunkDirectory), []);
+  while (fs.existsSync(path.join(chunkDirectory, "assembled.upload")) && Date.now() < cleanupDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(filesUnder(chunkDirectory).sort(), ["0.part", "metadata.json"]);
+  assert.deepEqual(filesUnder(path.join(harness.chunkRoot, "incoming")), []);
   assert.equal(fs.existsSync(path.join(harness.dir, "temp", FOLDER_ID, "revoked-chunk.txt")), false);
 
   mutateUser((user) => { user.permissions.upload = true; });
@@ -143,12 +144,12 @@ test("folder mutations revalidate session and upload permission after waiting fo
 
 test("simple and chunk uploads revalidate current upload permission after a long scan", { timeout: 45_000 }, async (t) => {
   const scanner = await startGatedClamAv();
-  const harness = await createHarness(t, {
-    envOverrides: { UPLOAD_SCAN_PROVIDER: "clamav", CLAMAV_HOST: "127.0.0.1", CLAMAV_PORT: String(scanner.port) },
-  });
   t.after(async () => {
     for (const gate of scanner.scans) gate.release();
     await new Promise((resolve) => scanner.server.close(resolve));
+  });
+  const harness = await createHarness(t, {
+    envOverrides: { UPLOAD_SCAN_PROVIDER: "clamav", CLAMAV_HOST: "127.0.0.1", CLAMAV_PORT: String(scanner.port) },
   });
   const session = await login(harness.port, "uploader", harness.password);
   const usersPath = path.join(harness.dir, "data", "users.local.json");
@@ -189,8 +190,9 @@ test("simple and chunk uploads revalidate current upload permission after a long
   assert.deepEqual(pending(harness.dir), {});
   const chunkDirectory = path.join(harness.chunkRoot, FOLDER_ID, "scan-revoked-chunk");
   const cleanupDeadline = Date.now() + TIMEOUT_MS;
-  while (filesUnder(chunkDirectory).length && Date.now() < cleanupDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.deepEqual(filesUnder(chunkDirectory), []);
+  while (fs.existsSync(path.join(chunkDirectory, "assembled.upload")) && Date.now() < cleanupDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(filesUnder(chunkDirectory).sort(), ["0.part", "metadata.json"]);
+  assert.deepEqual(filesUnder(path.join(harness.chunkRoot, "incoming")), []);
   assert.equal(fs.existsSync(path.join(harness.dir, "temp", FOLDER_ID, "scan-revoked-chunk.txt")), false);
 });
 
@@ -282,15 +284,15 @@ test("chunk finalization preserves accepted parts when edit access is revoked af
     scannerSockets.add(socket);
     socket.once("close", () => scannerSockets.delete(socket));
   });
-  const harness = await createHarness(t, {
-    secondUploaderHasFolderAccess: true,
-    secondUploaderCanEditFolder: true,
-    envOverrides: { UPLOAD_SCAN_PROVIDER: "clamav", CLAMAV_HOST: "127.0.0.1", CLAMAV_PORT: String(scanner.port) },
-  });
   t.after(async () => {
     for (const gate of scanner.scans) gate.release();
     for (const socket of scannerSockets) socket.destroy();
     await new Promise((resolve) => scanner.server.close(resolve));
+  });
+  const harness = await createHarness(t, {
+    secondUploaderHasFolderAccess: true,
+    secondUploaderCanEditFolder: true,
+    envOverrides: { UPLOAD_SCAN_PROVIDER: "clamav", CLAMAV_HOST: "127.0.0.1", CLAMAV_PORT: String(scanner.port) },
   });
   const session = await login(harness.port, "other-uploader", harness.password);
   const foldersPath = path.join(harness.dir, "data", "folders.json");
