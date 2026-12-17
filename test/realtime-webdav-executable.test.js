@@ -52,7 +52,7 @@ test("PROPFIND rejects malformed and unsupported non-empty bodies while empty re
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
   await ready(child, port, t.signal);
-  const authorization = `Basic ${Buffer.from("agent:password").toString("base64")}`;
+  const authorization = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   assert.equal((await request(port, "/dav", { method: "PROPFIND", headers: { authorization, "content-type": "application/xml" }, body: "<broken" })).status, 400);
   assert.equal((await request(port, "/dav", { method: "PROPFIND", headers: { authorization, "content-type": "application/json" }, body: "{}" })).status, 400);
   assert.equal((await request(port, "/dav", { method: "PROPFIND", headers: { authorization, depth: "0" } })).status, 207);
@@ -64,7 +64,7 @@ test("chunked PUT over the byte limit removes its staging artifact", { timeout: 
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
   await ready(child, port, t.signal);
-  const authorization = `Basic ${Buffer.from("agent:password").toString("base64")}`;
+  const authorization = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   const result = await request(port, "/dav/too-large.bin", { method: "PUT", headers: { authorization }, body: Buffer.alloc(8 * 1024 * 1024 + 1) });
   assert.equal(result.status, 413);
   const incoming = path.join(dir, "temp", ".incoming");
@@ -78,7 +78,7 @@ test("aborted PUT removes its incoming staging file", { timeout: 20_000 }, async
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
   await ready(child, port, t.signal);
-  const authorization = `Basic ${Buffer.from("agent:password").toString("base64")}`;
+  const authorization = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   await new Promise((resolve) => {
     const req = http.request({ host: "127.0.0.1", port, path: "/dav/aborted.bin", method: "PUT", headers: { authorization, "transfer-encoding": "chunked" } });
     req.once("error", () => resolve());

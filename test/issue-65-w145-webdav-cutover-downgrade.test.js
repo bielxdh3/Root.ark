@@ -87,10 +87,10 @@ test("W145 strict signed Sync cutover cannot be bypassed through authenticated W
 
   const folder = "protected-downgrade-" + crypto.randomBytes(5).toString("hex");
   const webdav = await request(port, "/dav/" + folder, "MKCOL", {
-    authorization: "Basic " + Buffer.from("alice:alice-dev-password").toString("base64"),
+    authorization: "Basic " + Buffer.from("alice:" + RANDOM_TEST_PASSWORD_1).toString("base64"),
   });
   assert.equal(webdav.status, 503, "legacy WebDAV bypassed strict signed cutover: " + webdav.text);
-  const basic = "Basic " + Buffer.from("alice:alice-dev-password").toString("base64");
+  const basic = "Basic " + Buffer.from("alice:" + RANDOM_TEST_PASSWORD_1).toString("base64");
   for (const method of ["GET", "HEAD", "PROPFIND", "PUT", "MOVE"]) {
     const response = await request(port, "/dav/" + folder, method,
       { authorization: basic });

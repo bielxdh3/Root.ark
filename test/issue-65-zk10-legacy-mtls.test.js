@@ -577,7 +577,7 @@ test("ZK10 DEV-OFF real Express login/JWT → signed never_enrolled mTLS → dur
   }
 
   const noAuthority = await start(null);
-  const prelogin = await login(noAuthority.port, "alice", "alice-test-only");
+  const prelogin = await login(noAuthority.port, "alice", RANDOM_TEST_PASSWORD_1);
   const failClosed = await httpJson(noAuthority.port, "/sync/v1/objects", "GET", undefined, prelogin);
   assert.equal(failClosed.status, 503);
   assert.equal(failClosed.body.code, "ZK10_EXTERNAL_AUTHORITY_UNAVAILABLE");
@@ -587,7 +587,7 @@ test("ZK10 DEV-OFF real Express login/JWT → signed never_enrolled mTLS → dur
   assert.equal(isAuthenticZk10LegacyCutoverFence(fence), true);
   assert.equal(fence.independentOffServerCustodyProven, false);
   const enabled = await start(fence);
-  const alice = await login(enabled.port, "alice", "alice-test-only");
+  const alice = await login(enabled.port, "alice", RANDOM_TEST_PASSWORD_1);
   const bob = await login(enabled.port, "bob", "bob-test-only");
   assert.deepEqual(await httpWebDavRead(enabled.port, alice),
     { status: 200, body: "legacy-read-only-object" },
@@ -641,7 +641,7 @@ test("ZK10 DEV-OFF real Express login/JWT → signed never_enrolled mTLS → dur
   // Recreating the app/fence is a disposable process-restart simulation: the
   // signed external cutover head remains at the fixture authority.
   const restarted = await start(f.makeFence());
-  const freshAlice = await login(restarted.port, "alice", "alice-test-only");
+  const freshAlice = await login(restarted.port, "alice", RANDOM_TEST_PASSWORD_1);
   assert.equal((await httpJson(restarted.port, "/sync/v1/objects", "GET",
     undefined, freshAlice)).status, 403);
   await stop(restarted.server);

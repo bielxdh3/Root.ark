@@ -232,7 +232,7 @@ test("WebDAV HTTP boundary rejects unauthenticated, hostile, traversing, and inf
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, NODE_ENV: "test", PORT: String(portNumber), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", UPLOAD_SCAN_ENABLED: "false", TOTP_POLICY: "optional", LOGIN_RATE_LIMIT_MAX: "20", LOGIN_DELAY_BASE: "0", LOGIN_BLOCK_THRESHOLD: "50", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: "ignore", windowsHide: true });
   t.after(async () => { await stopChild(child); fs.rmSync(dir, { recursive: true, force: true }); });
   await ready(portNumber);
-  const basic = `Basic ${Buffer.from("agent:password").toString("base64")}`;
+  const basic = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   assert.equal((await request(portNumber, "/dav", { method: "PROPFIND" })).status, 401);
   assert.equal((await request(portNumber, "/dav/%252e%252e/secret", { method: "PROPFIND", headers: { authorization: basic } })).status, 400);
   assert.equal((await request(portNumber, "/dav/%5Csecret", { method: "PROPFIND", headers: { authorization: basic } })).status, 400);
@@ -266,7 +266,7 @@ test("WebDAV rejects disabled accounts for Basic-auth mutations", { timeout: 20_
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, PORT: String(portNumber), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", TOTP_POLICY: "optional", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: "ignore", windowsHide: true });
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
   await ready(portNumber);
-  const basic = `Basic ${Buffer.from("disabled:password").toString("base64")}`;
+  const basic = `Basic ${Buffer.from("disabled:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   const createFolder = await request(portNumber, "/dav/should-not-exist", { method: "MKCOL", headers: { authorization: basic } });
   assert.equal(createFolder.status, 401);
   assert.equal(fs.existsSync(path.join(dir, "uploads", "should-not-exist")), false);
@@ -335,7 +335,7 @@ test("successful login and WebDAV requests preserve the shared IP failure limit"
     const body = JSON.stringify({ username, password: "wrong-password" });
     return request(portNumber, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, body });
   }
-  const validBasic = `Basic ${Buffer.from("agent:correct-password").toString("base64")}`;
+  const validBasic = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_2).toString("base64")}`;
   const webDavSuccess = () => request(portNumber, "/dav", { method: "PROPFIND", headers: { authorization: validBasic } });
   const validLogin = () => {
     const body = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_2 });
@@ -424,7 +424,7 @@ test("WebDAV stops dispatch when the TOTP policy becomes invalid after startup",
   });
   assert.equal(await policyChanged, "policy-invalidated");
 
-  const basic = `Basic ${Buffer.from("agent:password").toString("base64")}`;
+  const basic = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   const denied = await request(portNumber, "/dav/source.txt", { method: "DELETE", headers: { authorization: basic } });
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(denied.status, 503);
@@ -471,7 +471,7 @@ test("WebDAV enabled MOVE preserves same-folder files and fails closed for hosti
   const child = spawn(process.execPath, ["-e", childBootstrap], { cwd: dir, env: { ...process.env, PORT: String(portNumber), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", WEBDAV_ALLOW_MOVE: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: "ignore", windowsHide: true });
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
   await ready(portNumber);
-  const basic = `Basic ${Buffer.from("agent:password").toString("base64")}`;
+  const basic = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   assert.equal((await request(portNumber, "/dav/source.txt", { method: "MOVE", headers: { authorization: basic, destination: "/dav/target.txt" } })).status, 201);
   if (process.platform === "win32") assert.equal(fs.readFileSync(journalRenameRetryMarker, "utf8"), "injected", "WebDAV retries a transient Windows EPERM while atomically replacing its journal");
   else assert.equal(fs.existsSync(journalRenameRetryMarker), false, "the Windows-specific EPERM injection is inactive on other platforms");

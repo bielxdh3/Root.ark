@@ -389,7 +389,7 @@ test("unrecognized challenge requests do not block a fresh proof", async () => {
     account.totpLastUsedStep = Math.floor(Date.now() / 1000 / 30) - 1;
 
     const primary = await harness.call("POST", "/auth/login", {
-      username: account.username, password: "password",
+      username: account.username, password: RANDOM_TEST_PASSWORD_1,
     }, account.username);
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const invalid = await harness.call("POST", "/auth/login/2fa", {
