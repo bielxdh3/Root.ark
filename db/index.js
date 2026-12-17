@@ -8,6 +8,7 @@ const DEFAULT_DATABASE_PATH = path.join(ROOT_DIR, "data", "rootark.sqlite");
 let dbInstance = null;
 let observedPath = null;
 let strictSyncModeObserved = false;
+let migrationAccessDb = null;
 const STRICT_SYNC_MARKER = "rootark_strict_sync_audit_mode";
 const STRICT_SYNC_BUSY_TIMEOUT_MS = 25;
 
@@ -68,6 +69,24 @@ function isLegacyJsonWriteEnabled() {
   return String(process.env.DB_WRITE_LEGACY_JSON || "false").toLowerCase() === "true";
 }
 
+function withDatabaseMigrationAccess(database, callback) {
+  // Repository writers re-enter getDb(), so keep this import-only opt-in synchronous and scoped.
+  if (!database || database !== dbInstance || typeof callback !== "function") {
+    throw new TypeError("Database migration access requires the current connection and a callback");
+  }
+  const previous = migrationAccessDb;
+  migrationAccessDb = database;
+  try {
+    const result = callback();
+    if (result && typeof result.then === "function") {
+      throw new TypeError("Database migration access must remain synchronous");
+    }
+    return result;
+  } finally {
+    migrationAccessDb = previous;
+  }
+}
+
 function hasAuditSidecar(databasePath = getDatabasePath()) {
   // Retention can create the durable audit journal before strict enrollment.
   // A coordinated backup then reserves the main writer even without a marker.
@@ -86,7 +105,8 @@ function getDatabasePath() {
 }
 
 function getDb({ allowWhenDisabled = false } = {}) {
-  if (!allowWhenDisabled && !isDbEnabled()) {
+  const migrationAccessActive = migrationAccessDb !== null && migrationAccessDb === dbInstance;
+  if (!allowWhenDisabled && !migrationAccessActive && !isDbEnabled()) {
     throw Object.assign(new Error("SQLite storage is disabled"), { code: "DATABASE_DISABLED" });
   }
   if (dbInstance) {
@@ -188,6 +208,7 @@ module.exports = {
   isDbEnabled,
   isJsonReadFallbackEnabled,
   isLegacyJsonWriteEnabled,
+  withDatabaseMigrationAccess,
   isStrictSyncModeObserved,
   normalizeStrictSyncSqliteError,
   jsonStringify,

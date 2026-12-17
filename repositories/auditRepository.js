@@ -245,19 +245,17 @@ function archiveAuditLogs(logs) {
     // Reject a conflicting main-table ID BEFORE making the candidate archive
     // event durable in the independent sidecar. The post-archive prune repeats
     // this check against any concurrent main-table changes.
-    if (isStrictSyncModeObserved()) {
-      const primary = getDb();
-      const existing = primary.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
-        target_type, target_id, action, result, timestamp, details_json FROM audit_logs WHERE id=?`);
-      for (const log of toArchive) {
-        const prior = migratedJsonArchiveEvent(primary, log?.id);
-        if (prior && !sameAuditEvidence(prior, log)) {
-          throw Error("Migrated JSON audit identity collision");
-        }
-        const main = existing.get(log?.id);
-        if (main && !sameAuditEvidence(rowToLog(main), log, true)) {
-          throw Error("Strict audit collision has divergent evidence");
-        }
+    const primary = getDb();
+    const existing = primary.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
+      target_type, target_id, action, result, timestamp, details_json FROM audit_logs WHERE id=?`);
+    for (const log of toArchive) {
+      const prior = migratedJsonArchiveEvent(primary, log?.id);
+      if (prior && !sameAuditEvidence(prior, log)) {
+        throw Error("Migrated JSON audit identity collision");
+      }
+      const main = existing.get(log?.id);
+      if (main && !sameAuditEvidence(rowToLog(main), log, true)) {
+        throw Error("Audit archive collision has divergent evidence");
       }
     }
     withPendingAuditDb((db) => {
@@ -311,7 +309,6 @@ function pruneArchivedAuditRows(logs) {
   // deletion from the active main database is a non-destructive optimization,
   // retried by later audit writes; a busy main writer does not roll back an
   // already acknowledged archive.
-  if (!isStrictSyncModeObserved()) return;
   const ids = [...new Set(logs.map(({ id }) => id))];
   if (!ids.length) return;
   try {
@@ -869,11 +866,9 @@ function saveAuditLogsImpl(entries = {}) {
   }
   // Probe only IDs relevant to the current main table/snapshot. Avoid
   // scanning 100k archive tombstones and issuing 100k DELETEs per request.
-  const candidates = protectedAudit
-    ? [...db.prepare("SELECT id FROM audit_logs").all().map(({ id }) => id),
-      ...logs.map(({ id }) => id)]
-    : [];
-  const archived = protectedAudit ? archivedAuditIds(candidates) : new Set();
+  const candidates = [...db.prepare("SELECT id FROM audit_logs").all().map(({ id }) => id),
+    ...logs.map(({ id }) => id)];
+  const archived = archivedAuditIds(candidates);
   runWrite(db, () => {
     assertNoStrictAuditRestore();
     // Physical retention: every archive ID is already durably held on the

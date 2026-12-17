@@ -1,7 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("node:crypto");
-const { ROOT_DIR, getDb, getDatabasePath, isStrictSyncModeObserved } = require("./index");
+const { ROOT_DIR, getDb, getDatabasePath, isStrictSyncModeObserved, withDatabaseMigrationAccess } = require("./index");
 const Database = require("better-sqlite3");
 const { runMigrations } = require("./migrations");
 const usersRepository = require("../repositories/usersRepository");
@@ -330,7 +330,7 @@ function migrateLocked() {
     return true;
   });
 
-  if (!writeAll.immediate()) {
+  if (!withDatabaseMigrationAccess(db, () => writeAll.immediate())) {
     console.log("Migracao JSON -> SQLite ja concluida em outra execucao.");
     return;
   }
