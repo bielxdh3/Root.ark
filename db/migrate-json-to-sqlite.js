@@ -263,7 +263,7 @@ function migrateLocked() {
   const backupPath = backupDataDirectory();
   console.log(`Backup da pasta data criado em: ${backupPath}`);
 
-  runMigrations();
+  runMigrations({ allowWhenDisabled: true });
 
   const payload = {
     users,
