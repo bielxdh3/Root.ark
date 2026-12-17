@@ -50,7 +50,7 @@ test("readiness fails closed for missing critical configuration and accepts a co
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-phase14-config-"));
   try {
     const masterKeyFile = path.join(directory, "master.key");
-    fs.writeFileSync(masterKeyFile, "a".repeat(64));
+    fs.writeFileSync(masterKeyFile, "a".repeat(64), { mode: 0o600 });
     assert.equal(validConfig(masterKeyFile).ok, true);
     assert.equal(resilience.getDeploymentReadiness({ env: { JWT_SECRET: "x".repeat(32), TOTP_POLICY: "optional" }, masterKeyFile, cloudStatus: { provider: "s3", enabled: true, s3: {} }, validateTotp: () => ({}) }).checks.provider, "missing_or_invalid");
   } finally {
