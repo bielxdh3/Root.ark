@@ -82,7 +82,8 @@ test("restore accepts a valid SQLite backup whose audit schema predates migratio
         entry.path === databaseEntryPath ? { ...entry, size: legacyBytes.length } : entry);
       manifest.total_size = manifest.included_files.reduce((total, entry) => total + entry.size, 0);
 
-      const filename = "rootark-legacy-pre-v12-" + saved.id + ".zip";
+      const filename = saved.filename.replace(/(?:-\d{3}-[a-f0-9]{8})?\.zip$/i, "")
+        + "-000-" + saved.id.slice(0, 8) + ".zip";
       const archivePath = path.join(backup.BACKUPS_DIR, filename);
       await backup.createZipArchive(archivePath, manifest, files);
       backupRepository.saveBackup({
