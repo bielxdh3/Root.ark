@@ -254,6 +254,9 @@ test("real V2 CAS and FLOOR mTLS baseline refuses last-head-only checkpoint and 
     catalog, checkpoint, owner } = await build();
   const folder = privateAuthorityDirectory("zk65-128-gate-mtls-");
   if (process.platform !== "win32") fs.chmodSync(folder, 0o700);
+  // This stress case chains 128 writes through two local mTLS authorities;
+  // let each request exceed the servers' 5-second timeout under suite load.
+  const authorityTimeoutMs = 10_000;
   generateNativeFixtureCertificates(folder, {
     caSubject: "ZK65 full archive mTLS",
     servers: ["cas", "floor", "v1cas", "v1floor"], clients: ["client"],
@@ -272,7 +275,8 @@ test("real V2 CAS and FLOOR mTLS baseline refuses last-head-only checkpoint and 
   const v1FloorClient = createZk1OpaqueCatalogIndependentFloorHttpsClient({
     endpoint: `https://127.0.0.1:${v1FloorServer.address().port}/`,
     ca: file("ca.pem"), clientKey: file("client.key"), clientCert: file("client.pem"),
-    serverFingerprint256: fpCert("v1floor.pem"), floorPublicKey: v1Floor.publicKey,
+    serverFingerprint256: fpCert("v1floor.pem"), timeoutMs: authorityTimeoutMs,
+    floorPublicKey: v1Floor.publicKey,
     casSignerPublicKey: v1Cas.publicKey, trustedScope: options.scope });
   const v1CasLedger = new Zk1OpaqueCatalogCasLedger(path.join(folder, "v1cas.sqlite"), {
     bootstrapNew: true, signingPrivateKey: v1Cas.privateKey,
@@ -287,7 +291,8 @@ test("real V2 CAS and FLOOR mTLS baseline refuses last-head-only checkpoint and 
   const v1CasClient = createZk1OpaqueCatalogCasHttpsClient({
     endpoint: `https://127.0.0.1:${v1CasServer.address().port}/`,
     ca: file("ca.pem"), clientKey: file("client.key"), clientCert: file("client.pem"),
-    serverFingerprint256: fpCert("v1cas.pem"), authorityPublicKey: v1Cas.publicKey });
+    serverFingerprint256: fpCert("v1cas.pem"), timeoutMs: authorityTimeoutMs,
+    authorityPublicKey: v1Cas.publicKey });
   t.after(() => {
     for (const server of [v1CasServer, v1FloorServer]) {
       if (server.listening) { server.closeAllConnections(); server.close(); }
