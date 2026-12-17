@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { canonicalTestArgs } = require("../scripts/run-windows-canonical-tests");
+const { canonicalTestArgs, canonicalWindowsTestEnvironment } = require("../scripts/run-windows-canonical-tests");
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -26,6 +26,10 @@ test("Windows canonical shards keep a bounded budget beyond the observed active 
     "the hosted job must leave finite setup and shutdown margin after the test deadline");
   assert.equal(Number(idle[1]), 15,
     "preserve the independent no-progress timeout; a hung suite must still fail closed");
-  assert.deepEqual(canonicalTestArgs([]), ["test", "--", "--test-reporter=tap", "--test-concurrency=2", "--require=./scripts/windows-test-stdout-workaround.js"],
+  assert.deepEqual(canonicalTestArgs([]), ["test", "--", "--test-reporter=tap", "--test-concurrency=2"],
     "still execute every canonical test with bounded file concurrency and no filters");
+  const preloadPath = path.resolve(ROOT, "scripts", "windows-test-stdout-workaround.js").replaceAll("\\", "/");
+  const environment = canonicalWindowsTestEnvironment({}, "win32", ROOT);
+  assert.equal(environment.NODE_OPTIONS, `--require="${preloadPath}"`,
+    "keep the worker preload absolute in Node options after removing it from npm arguments");
 });
