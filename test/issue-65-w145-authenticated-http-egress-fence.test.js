@@ -159,7 +159,7 @@ test("default OFF retains genuine authenticated Alice GET/HEAD and ordinary Bob 
   }
   const denied = await request(port, `/files/${NAME}?folderId=root`, "GET",
     { cookie: cookies.bob, origin: `http://127.0.0.1:${port}` });
-  assert.equal(denied.status, 403, "ordinary ACL must still protect Bob");
+  assert.equal(denied.status, 404, "ordinary ACL must still hide Bob's file");
   const auth = await request(port, "/auth/me", "GET", { cookie: cookies.alice });
   assert.equal(auth.status, 200, "unrelated authenticated routes remain reachable");
 });

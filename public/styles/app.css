@@ -600,6 +600,7 @@ img { max-width: 100%; }
 .upload-dropzone { padding: 13px; border: 1px dashed var(--border-strong); border-radius: 10px; background: var(--surface-muted); transition: border-color 140ms ease, background 140ms ease; }
 .upload-dropzone .muted { display: block; margin: 4px 0 8px; }
 .upload-dropzone.dragover { border-color: var(--primary); background: var(--primary-soft); }
+.upload-dropzone[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 .protected-client-panel > .muted { margin: 8px 0; }
 .protected-search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
 .protected-search-row .field-row > span { color: var(--text-muted); font-size: 11px; font-weight: 650; }

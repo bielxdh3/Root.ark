@@ -5,6 +5,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const test = require("node:test");
 const registerAuthRoutes = require("../src/routes/auth");
+const { getLoginSecurityState } = require("../src/services/loginProtection");
 const { encryptSecret, generateRecoveryCodes, generateRecoveryCodesAsync, generateSecret, verifyRecoveryCode, verifyRecoveryCodeAsync } = require("../src/services/totp");
 
 let counter = 0;
@@ -62,6 +63,13 @@ function withEnv(values, fn) {
   const restore = () => { for (const [name, value] of Object.entries(previous)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } };
   return Promise.resolve().then(fn).finally(restore);
 }
+
+test("a zero login rate-limit window falls back to a positive duration", async () => {
+  await withEnv({ LOGIN_RATE_LIMIT_WINDOW: "0" }, async () => {
+    const state = getLoginSecurityState({ ip: "192.0.2.392" }, `window-${++counter}`, (req) => ({ ip: req.ip }));
+    assert.equal(state.config.windowMs, 60_000);
+  });
+});
 
 test("async recovery verification matches the sync implementation", async () => {
   const { codes, hashes } = generateRecoveryCodes(2);

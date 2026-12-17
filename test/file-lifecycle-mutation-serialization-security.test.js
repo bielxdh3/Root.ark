@@ -493,7 +493,7 @@ test("version and pending mutations serialize with cache hydration", { timeout: 
   const unauthorizedReplacementRead = await request(port, replacementReadPath, {
     headers: { cookie: limitedCookie, origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" },
   });
-  assert.equal(unauthorizedReplacementRead.status, 403, unauthorizedReplacementRead.body);
+  assert.equal(unauthorizedReplacementRead.status, 404, unauthorizedReplacementRead.body);
   const firstUploadDeadline = Date.now() + ASYNC_EVENT_DEADLINE_MS;
   while (cloud.uploadAttemptCount(approvalProviderKey) === 0 && Date.now() < firstUploadDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.ok(cloud.uploadAttemptCount(approvalProviderKey) > 0, "the approval upload reconciliation was attempted");

@@ -11,6 +11,7 @@ const test = require("node:test");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
+const FIXTURE_BASE = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
 
 function getUnusedPort() {
   return new Promise((resolve, reject) => {
@@ -60,7 +61,7 @@ function stop(child) {
 }
 
 test("move rechecks destination folder access after waiting for its lifecycle lock", { timeout: 30_000 }, async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-folder-move-lock-"));
+  const directory = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-folder-move-lock-"));
   const dataDir = path.join(directory, "data");
   const uploadsDir = path.join(directory, "uploads");
   fs.mkdirSync(dataDir, { recursive: true });
@@ -81,7 +82,7 @@ test("move rechecks destination folder access after waiting for its lifecycle lo
   fs.writeFileSync(path.join(dataDir, "folders.json"), JSON.stringify([
     { id: "root", name: "Root", createdBy: "system", allowedUsers: [], isRoot: true },
     { id: sourceFolderId, name: "Source", createdBy: "mover", allowedUsers: [], isRoot: false },
-    { id: destinationFolderId, name: "Destination", createdBy: "owner", allowedUsers: ["mover"], isRoot: false },
+    { id: destinationFolderId, name: "Destination", createdBy: "owner", allowedUsers: [], users: { mover: { read: true, edit: true } }, isRoot: false },
   ]));
   fs.writeFileSync(path.join(dataDir, "file-permissions.json"), JSON.stringify({
     [sourceFolderId + "/moving.txt"]: { public: false, owner: "mover", users: {} },
@@ -140,7 +141,8 @@ test("move rechecks destination folder access after waiting for its lifecycle lo
   await waitForFile(sourceLock);
   const folders = JSON.parse(fs.readFileSync(path.join(dataDir, "folders.json"), "utf8"));
   const destination = folders.find((folder) => folder.id === destinationFolderId);
-  destination.allowedUsers = [];
+  destination.allowedUsers = ["mover"];
+  destination.users = {};
   fs.writeFileSync(path.join(dataDir, "folders.json"), JSON.stringify(folders));
   fs.writeFileSync(release, "release");
 

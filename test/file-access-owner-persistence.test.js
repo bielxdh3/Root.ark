@@ -12,6 +12,7 @@ const test = require("node:test");
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
 const PUBLIC = path.join(ROOT, "public");
+const FIXTURE_BASE = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
 
 function getUnusedPort() {
   return new Promise((resolve, reject) => {
@@ -52,7 +53,7 @@ function stop(child) {
 }
 
 test("resetting a file ACL preserves its owner and owner-based edit access", { timeout: 30_000 }, async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-file-owner-acl-"));
+  const directory = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-file-owner-acl-"));
   const dataDir = path.join(directory, "data");
   const uploadsDir = path.join(directory, "uploads");
   fs.mkdirSync(dataDir, { recursive: true });
@@ -62,6 +63,8 @@ test("resetting a file ACL preserves its owner and owner-based edit access", { t
   const password = crypto.randomBytes(24).toString("base64url");
   fs.writeFileSync(path.join(dataDir, "users.local.json"), JSON.stringify([
     { username: "owner", password: bcrypt.hashSync(password, 10), role: "user", permissions: { listFiles: true }, sessionVersion: 0 },
+    { username: "viewer", password: bcrypt.hashSync("viewer-fixture-password", 4), role: "user", permissions: { listFiles: true }, sessionVersion: 0 },
+    { username: "deleter", password: bcrypt.hashSync("deleter-fixture-password", 4), role: "user", permissions: { listFiles: true, delete: true }, sessionVersion: 0 },
   ]));
   fs.writeFileSync(path.join(dataDir, "folders.json"), JSON.stringify([
     { id: "root", name: "Arquivos atuais", createdBy: "sistema", allowedUsers: [], isRoot: true },
@@ -69,11 +72,14 @@ test("resetting a file ACL preserves its owner and owner-based edit access", { t
   ]));
   fs.writeFileSync(path.join(dataDir, "file-permissions.json"), JSON.stringify({
     "root/owned.txt": { folderId: "root", fileName: "owned.txt", owner: "owner", public: false, users: {} },
+    "root/private.txt": { folderId: "root", fileName: "private.txt", owner: "owner", public: false, users: {} },
   }));
   fs.writeFileSync(path.join(uploadsDir, "owned.txt"), "disposable owner fixture\n");
+  fs.writeFileSync(path.join(uploadsDir, "private.txt"), "disposable private fixture\n");
+  fs.writeFileSync(path.join(uploadsDir, "orphan.txt"), "disposable ACL-free fixture\n");
 
   const port = await getUnusedPort();
-  const env = { ...process.env, PORT: String(port), DB_ENABLED: "false", NODE_ENV: "test", JWT_SECRET: crypto.randomBytes(48).toString("base64url"), CLOUD_STORAGE_PROVIDER: "local" };
+  const env = { ...process.env, PORT: String(port), DB_ENABLED: "false", NODE_ENV: "test", TOTP_POLICY: "optional", JWT_SECRET: crypto.randomBytes(48).toString("base64url"), CLOUD_STORAGE_PROVIDER: "local" };
   delete env.ROOTARK_DEV_BOOTSTRAP_DEFAULTS;
   delete env.ROOTARK_BOOTSTRAP_USERS_FROM_SEED;
   delete env.TRUSTED_PROXIES;
@@ -160,6 +166,32 @@ test("resetting a file ACL preserves its owner and owner-based edit access", { t
   assert.equal(JSON.parse(movedAccess.body).owner, "owner");
   assert.equal(JSON.parse(movedAccess.body).inherited, true);
 
+  async function loginAs(username, userPassword) {
+    const body = JSON.stringify({ username, password: userPassword });
+    const result = await request(port, "/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      body,
+    });
+    assert.equal(result.status, 200, result.body);
+    return result.headers["set-cookie"].map((value) => value.split(";", 1)[0]).join("; ");
+  }
+  const viewerCookie = await loginAs("viewer", "viewer-fixture-password");
+  const privateFile = await request(port, "/files/private.txt?folderId=root", {
+    headers: { cookie: viewerCookie, origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" },
+  });
+  const missingFile = await request(port, "/files/missing.txt?folderId=root", {
+    headers: { cookie: viewerCookie, origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" },
+  });
+  assert.equal(privateFile.status, 404, privateFile.body);
+  assert.deepEqual(JSON.parse(privateFile.body), { error: "Arquivo nao encontrado" });
+  assert.equal(missingFile.status, 404, missingFile.body);
+  assert.deepEqual(JSON.parse(missingFile.body), JSON.parse(privateFile.body));
+
+  const deleterCookie = await loginAs("deleter", "deleter-fixture-password");
+  const orphanAccess = await request(port, "/file-access?name=orphan.txt&folderId=root", { headers: { cookie: deleterCookie } });
+  assert.equal(orphanAccess.status, 403, orphanAccess.body);
+
   await stop(child);
   child = startChild();
   assert.equal((await waitForServer(port, child)).status, 200);
@@ -177,7 +209,7 @@ test("resetting a file ACL preserves its owner and owner-based edit access", { t
 });
 
 test("reset file ACL owner survives SQLite route persistence and a cross-folder move", { timeout: 30_000 }, async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-file-owner-sqlite-"));
+  const directory = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-file-owner-sqlite-"));
   const dataDir = path.join(directory, "data");
   const uploadsDir = path.join(directory, "uploads");
   const databasePath = path.join(dataDir, "rootark.sqlite");
