@@ -1686,12 +1686,12 @@ function parseWebDavSegments(req) {
   });
 }
 
-function archiveAuditLogs(logs, strictJson = false) {
+function archiveAuditLogs(logs, strictJson = false, options = {}) {
   if (!logs.length) return;
   if (shouldUseDatabase()) {
     // The FULL-synchronous private audit sidecar is the durable archive in
     // SQLite mode. Never also append its contents to the legacy JSON archive.
-    auditRepository.archiveAuditLogs(logs);
+    auditRepository.archiveAuditLogs(logs, options);
     return;
   }
   auditRepository.appendJsonArchiveLogs(logs);
@@ -1712,7 +1712,9 @@ function appendAuditLogUnlocked(log, sqliteAudit) {
     broadcastDataChanged("audit");
     return;
   }
-  const entries = loadAuditLogs(AUDIT_LOGS_FILE, !sqliteAudit);
+  const entries = sqliteAudit
+    ? auditRepository.loadAuditLogs({ forAppend: true })
+    : loadAuditLogs(AUDIT_LOGS_FILE, true);
   const cutoff = Date.now() - AUDIT_RETENTION_MS;
   const expired = [];
   const retained = entries.logs.filter((entry) => {
@@ -1732,9 +1734,10 @@ function appendAuditLogUnlocked(log, sqliteAudit) {
     entries.logs = retained;
   }
 
-  archiveAuditLogs(expired, !sqliteAudit);
+  archiveAuditLogs(expired, !sqliteAudit, { appendOnly: sqliteAudit });
   try {
-    saveAuditLogs(entries);
+    if (sqliteAudit) auditRepository.appendAuditLogs([log]);
+    else saveAuditLogs(entries);
   } catch (error) {
     // The backup can acquire BEGIN IMMEDIATE after our initial writer probe.
     // Keep the failed login durable in the FULL sidecar if this last main
@@ -6424,8 +6427,9 @@ function initData() {
   if (!fs.existsSync("./uploads")) fs.mkdirSync("./uploads");
 
   if (shouldUseDatabase()) {
-      restoreService.recoverDatabaseRollback(dbConfig.getDatabasePath());
+    restoreService.recoverDatabaseRollback(dbConfig.getDatabasePath());
     runMigrations({ backup: String(process.env.DB_AUTO_BACKUP_ON_START || "false").toLowerCase() === "true" });
+    auditRepository.validateAuditHmacChainAtStartup();
   }
 
   if (!shouldUseDatabase() || shouldWriteLegacyJson()) {

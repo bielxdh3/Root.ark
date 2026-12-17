@@ -238,31 +238,45 @@ function ensurePendingAuditDatabase() {
   withPendingAuditDb(() => {});
 }
 
-function archiveAuditLogs(logs) {
+function archiveAuditLogs(logs, { appendOnly = false } = {}) {
   if (!Array.isArray(logs) || !logs.length) return;
   try {
     assertNoStrictAuditRestore();
     const mainDb = getDb();
-    ensureAuditHmacChain(mainDb);
-    let known = new Map(collectAuditChainEntries(mainDb).map(({ log }) => [log.id, log]));
-    const missing = [];
-    for (const log of logs) {
-      const existing = known.get(log?.id);
-      if (existing) {
-        if (!sameAuditEvidence(existing, log)) {
-          throw Error("Strict audit collision has divergent evidence");
-        }
-      } else missing.push(log);
-    }
-    if (missing.length) {
-      saveAuditLogs({ logs: missing });
+    let known;
+    if (appendOnly) {
+      ensureAuditHmacChainForAppend(mainDb);
+      const found = getAuditChainEventsById(mainDb, logs.map(({ id }) => id));
+      const needsAppend = logs.filter(({ id }) => !found.has(id) || found.get(id).source === "pending");
+      if (needsAppend.length) appendAuditLogs(needsAppend);
+      known = new Map([...getAuditChainEventsById(mainDb, logs.map(({ id }) => id))]
+        .map(([id, entry]) => [id, entry.log]));
+    } else {
       ensureAuditHmacChain(mainDb);
       known = new Map(collectAuditChainEntries(mainDb).map(({ log }) => [log.id, log]));
+      const missing = [];
+      for (const log of logs) {
+        const existing = known.get(log?.id);
+        if (existing) {
+          if (!sameAuditEvidence(existing, log)) {
+            throw Error("Strict audit collision has divergent evidence");
+          }
+        } else missing.push(log);
+      }
+      if (missing.length) {
+        saveAuditLogs({ logs: missing });
+        ensureAuditHmacChain(mainDb);
+        known = new Map(collectAuditChainEntries(mainDb).map(({ log }) => [log.id, log]));
+      }
     }
     const toArchive = [];
     for (const candidate of logs) {
       const log = known.get(candidate.id);
       if (!log) throw new Error("Audit integrity event missing before archive");
+      if (appendOnly) verifyAuditEvent(log, getAuditHmacKey());
+      if (!sameAuditEvidence(log, candidate)) {
+        throw Error("Strict audit collision has divergent evidence");
+      }
       const migrated = migratedJsonArchiveEvent(mainDb, log?.id);
       if (migrated) {
         if (!sameAuditEvidence(migrated, log)) {
@@ -933,6 +947,118 @@ function collectAuditChainEntries(db, {
   return [...entries.values()];
 }
 
+function getAuditChainEventsById(db, ids) {
+  const uniqueIds = [...new Set(ids)].filter((id) => typeof id === "string" && id);
+  const events = new Map();
+  const add = (id, log, source) => {
+    if (!log || log.id !== id || typeof log.eventType !== "string") {
+      throw new Error("Audit integrity history contains an invalid event");
+    }
+    const previous = events.get(id);
+    if (!previous) {
+      events.set(id, { log, source });
+      return;
+    }
+    const left = previous.source === "main" ? normalizeMainAuditLog(previous.log) : previous.log;
+    const right = source === "main" ? normalizeMainAuditLog(log) : log;
+    if (!sameAuditEvidence(left, right)) {
+      throw new Error("Audit integrity history contains divergent duplicate evidence");
+    }
+    if (typeof previous.log.hmac !== "string" && typeof log.hmac === "string") {
+      events.set(id, { log, source });
+    }
+  };
+
+  const findMain = db.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
+    target_type, target_id, action, result, timestamp, details_json, seq, prev_hash, hmac
+    FROM audit_logs WHERE id=?`);
+  const migrated = hasMigratedJsonArchive(db)
+    ? db.prepare(`SELECT event FROM ${MIGRATED_JSON_ARCHIVE} WHERE id=?`)
+    : null;
+  for (const id of uniqueIds) {
+    const main = findMain.get(id);
+    if (main) add(id, rowToLog(main), "main");
+    const legacy = migrated?.get(id);
+    if (legacy) {
+      const log = JSON.parse(legacy.event);
+      if (!log || log.id !== id || typeof log.eventType !== "string") {
+        throw new Error("Invalid migrated JSON audit evidence");
+      }
+      add(id, log, "migrated");
+    }
+  }
+
+  const filename = auditJournalPath();
+  if (uniqueIds.length && fs.existsSync(filename)) {
+    withPendingAuditDb((sidecar) => {
+      const findArchived = sidecar.prepare("SELECT event FROM archived_audit WHERE id=?");
+      const findPending = sidecar.prepare("SELECT event FROM pending_audit WHERE id=?");
+      for (const id of uniqueIds) {
+        for (const [query, source] of [[findArchived, "archived"], [findPending, "pending"]]) {
+          const row = query.get(id);
+          if (!row) continue;
+          const log = JSON.parse(row.event);
+          if (!log || log.id !== id || typeof log.eventType !== "string") {
+            throw new Error("Invalid durable audit journal evidence");
+          }
+          add(id, log, source);
+        }
+      }
+    });
+  } else if (uniqueIds.length && isStrictSyncModeObserved()) {
+    pendingAudits();
+  }
+  return events;
+}
+
+function verifyAuditHmacChainHead(db, key = getAuditHmacKey()) {
+  try {
+    if (isStrictSyncModeObserved() && !fs.existsSync(auditJournalPath())) {
+      throw Object.assign(new Error("Strict audit sidecar missing"), {
+        code: "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
+      });
+    }
+    const state = readAuditChainState(db);
+    if (!state) throw new Error("Audit integrity chain state missing");
+    verifyAuditChainEnrollment(readAuditChainEnrollment(db), key);
+    verifyAuditChainState(state, key);
+    if (state.seq === 0) {
+      if (state.headHash !== GENESIS_HASH || state.headId !== null) {
+        throw new Error("Audit integrity chain genesis state is invalid");
+      }
+      return state;
+    }
+    const head = getAuditChainEventsById(db, [state.headId]).get(state.headId)?.log;
+    if (!head) throw new Error("Audit integrity chain head event is missing");
+    verifyAuditEvent(head, key);
+    if (head.seq !== state.seq || head.hmac !== state.headHash || head.id !== state.headId) {
+      throw new Error("Audit integrity chain state does not match its authenticated head");
+    }
+    return state;
+  } catch (error) {
+    if (error?.code === "AUDIT_INTEGRITY_FAILED" || error?.code === "AUDIT_HMAC_KEY_INVALID") throw error;
+    throw Object.assign(new Error("Audit integrity verification failed", { cause: error }), {
+      code: "AUDIT_INTEGRITY_FAILED",
+    });
+  }
+}
+
+function ensureAuditHmacChainForAppend(db) {
+  const key = getAuditHmacKey();
+  try {
+    if (!readAuditChainState(db)) {
+      if (db.inTransaction) return initializeAuditHmacChain(db, key);
+      return db.transaction(() => initializeAuditHmacChain(db, key)).immediate();
+    }
+    return verifyAuditHmacChainHead(db, key);
+  } catch (error) {
+    if (error?.code === "AUDIT_INTEGRITY_FAILED" || error?.code === "AUDIT_HMAC_KEY_INVALID") throw error;
+    throw Object.assign(new Error("Audit integrity verification failed", { cause: error }), {
+      code: "AUDIT_INTEGRITY_FAILED",
+    });
+  }
+}
+
 function verifyAuditHmacChain(db, key = getAuditHmacKey()) {
   try {
     const state = readAuditChainState(db);
@@ -1030,6 +1156,11 @@ function ensureAuditHmacChain(db) {
       code: "AUDIT_INTEGRITY_FAILED",
     });
   }
+}
+
+function validateAuditHmacChainAtStartup() {
+  if (!isDbEnabled()) return null;
+  return ensureAuditHmacChain(getDb());
 }
 
 function reconcileAuditHmacChainState(db, archivedLogs, pendingLogs) {
@@ -1155,10 +1286,11 @@ function loadAllAuditEvidenceForRestore() {
   return [...primary, ...pending, ...archived];
 }
 
-function loadAuditLogs() {
+function loadAuditLogs(options = {}) {
   try {
     const db = getDb();
-    ensureAuditHmacChain(db);
+    if (options.forAppend === true) ensureAuditHmacChainForAppend(db);
+    else ensureAuditHmacChain(db);
     const rows = db.prepare(`
     SELECT id, event_type, severity, actor_username, actor_ip, target_type, target_id,
       action, result, timestamp, details_json, seq, prev_hash, hmac
@@ -1415,6 +1547,174 @@ function saveAuditLogsImpl(entries = {}) {
   }
 }
 
+function cleanupPendingAuditLogs(db, ids) {
+  const candidates = [...ids];
+  if (!candidates.length || !fs.existsSync(auditJournalPath())) return;
+  try {
+    db.transaction(() => {
+      assertNoStrictAuditRestore();
+      const migrated = hasMigratedJsonArchive(db)
+        ? db.prepare(`SELECT event FROM ${MIGRATED_JSON_ARCHIVE} WHERE id=?`)
+        : null;
+      const getMain = db.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
+        target_type, target_id, action, result, timestamp, details_json, seq, prev_hash, hmac
+        FROM audit_logs WHERE id=?`);
+      withPendingAuditDb((sidecar) => {
+        const getPending = sidecar.prepare("SELECT event FROM pending_audit WHERE id=?");
+        const getArchived = sidecar.prepare("SELECT event FROM archived_audit WHERE id=?");
+        const remove = sidecar.prepare("DELETE FROM pending_audit WHERE id=?");
+        sidecar.transaction(() => {
+          assertNoStrictAuditRestore();
+          for (const id of candidates) {
+            const pending = getPending.get(id);
+            if (!pending) continue;
+            const pendingLog = JSON.parse(pending.event);
+            const main = getMain.get(id);
+            const archived = getArchived.get(id);
+            const legacy = migrated?.get(id);
+            if (legacy) {
+              const event = JSON.parse(legacy.event);
+              if (event?.id !== id || pendingLog?.id !== id
+                || !sameAuditEvidence(event, pendingLog)) {
+                throw Error("Migrated JSON audit identity collision during pending cleanup");
+              }
+            }
+            if ((main && !sameAuditEvidence(rowToLog(main), pendingLog, true))
+              || (archived && !sameAuditEvidence(JSON.parse(archived.event), pendingLog))) {
+              throw Error("Strict audit collision has divergent evidence");
+            }
+            if (main || archived || legacy) remove.run(id);
+          }
+          assertNoStrictAuditRestore();
+        })();
+      });
+    }).immediate();
+  } catch (error) {
+    const sqliteBusy = (value) => ["SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_BUSY_SNAPSHOT"].includes(value);
+    if (sqliteBusy(error?.code)
+      || (error?.code === "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE" && sqliteBusy(error?.cause?.code))) {
+      console.warn("Deferred non-destructive audit journal cleanup after SQLite contention");
+      return;
+    }
+    throw error;
+  }
+}
+
+function appendAuditLogs(logs = []) {
+  if (!Array.isArray(logs)) throw new TypeError("Audit events must be an array");
+  if (!logs.length) return [];
+  try {
+    assertNoStrictAuditRestore();
+    assertNoLocalStrictSyncWriter();
+    const db = getDb();
+    ensureAuditHmacChainForAppend(db);
+    const pending = pendingAudits();
+    // Signed pending entries can be produced by restore reconciliation. Keep
+    // that rare recovery path on the full verifier while ordinary deferred
+    // request events use the bounded append path below.
+    if (pending.some((log) => typeof log.hmac === "string")) {
+      saveAuditLogs({ logs: [...pending, ...logs] });
+      return logs.map(({ id }) => id);
+    }
+
+    const candidates = new Map();
+    for (const log of [...pending, ...logs]) {
+      if (!log || typeof log.id !== "string" || !log.id) {
+        throw new Error("Invalid audit event identity");
+      }
+      const previous = candidates.get(log.id);
+      if (previous) {
+        if (!sameAuditPayload(previous, log)
+          || (typeof previous.hmac === "string" && typeof log.hmac === "string"
+            && !sameAuditEvidence(previous, log))) {
+          throw Error("Strict audit collision has divergent evidence");
+        }
+        if (typeof previous.hmac !== "string" && typeof log.hmac === "string") {
+          candidates.set(log.id, log);
+        }
+      } else {
+        candidates.set(log.id, log);
+      }
+    }
+
+    const ordered = [...candidates.values()].sort((left, right) => {
+      const leftSigned = typeof left.hmac === "string";
+      const rightSigned = typeof right.hmac === "string";
+      if (leftSigned !== rightSigned) return leftSigned ? -1 : 1;
+      if (leftSigned) return left.seq - right.seq;
+      return String(left.timestamp || "").localeCompare(String(right.timestamp || ""))
+        || String(left.id).localeCompare(String(right.id));
+    });
+    const settled = new Set();
+    let appended = 0;
+    db.transaction(() => {
+      assertNoStrictAuditRestore();
+      const key = getAuditHmacKey();
+      let chain = ensureAuditHmacChainForAppend(db);
+      const known = getAuditChainEventsById(db, ordered.map(({ id }) => id));
+      const insert = db.prepare(`INSERT INTO audit_logs (id, event_type, severity, actor_username, actor_ip,
+        target_type, target_id, action, result, timestamp, details_json, seq, prev_hash, hmac)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO NOTHING`);
+
+      for (const candidate of ordered) {
+        const previous = known.get(candidate.id);
+        if (previous && previous.source !== "pending") {
+          if (!sameAuditEvidence(previous.log, candidate, previous.source === "main")) {
+            throw Error("Strict audit collision has divergent evidence");
+          }
+          if (typeof previous.log.hmac !== "string") {
+            throw Object.assign(new Error("Audit integrity event is missing its HMAC"), {
+              code: "AUDIT_INTEGRITY_FAILED",
+            });
+          }
+          verifyAuditEvent(previous.log, key);
+          settled.add(candidate.id);
+          continue;
+        }
+
+        let event = candidate;
+        if (previous?.source === "pending") {
+          if (!sameAuditPayload(previous.log, candidate)) {
+            throw Error("Strict audit collision has divergent evidence");
+          }
+          event = previous.log;
+        }
+        const signed = typeof event.hmac === "string"
+          ? event
+          : signAuditEvent(normalizeMainAuditLog(withoutAuditChainMetadata(event)),
+            chain.seq + 1, chain.headHash, key);
+        if (typeof event.hmac === "string") {
+          verifyAuditEvent(signed, key);
+          if (signed.seq !== chain.seq + 1 || signed.prevHash !== chain.headHash) {
+            throw Object.assign(new Error("Pending audit event is outside the authenticated append point"), {
+              code: "AUDIT_INTEGRITY_FAILED",
+            });
+          }
+        }
+        const row = logToRow(signed);
+        const result = insert.run(row.id, row.eventType, row.severity, row.actorUsername, row.actorIp,
+          row.targetType, row.targetId, row.action, row.result, row.timestamp, row.detailsJson,
+          row.seq, row.prevHash, row.hmac);
+        if (result.changes !== 1) {
+          throw Error("Audit event changed while committing its authenticated append");
+        }
+        chain = { seq: signed.seq, headHash: signed.hmac, headId: signed.id };
+        known.set(signed.id, { log: signed, source: "main" });
+        settled.add(signed.id);
+        appended += 1;
+      }
+      if (appended) writeAuditChainState(db, chain, key);
+    }).immediate();
+
+    cleanupPendingAuditLogs(db, settled);
+    return [...settled];
+  } catch (error) {
+    if (isStrictSyncModeObserved()) throw sidecarUnavailable(error);
+    throw error;
+  }
+}
+
 function canDeferEmptyAuditChainInitialization(db) {
   let hasChainSchema;
   try { hasChainSchema = auditHmacChainTables(db); }
@@ -1441,11 +1741,11 @@ function saveAuditLogs(entries = {}) {
   }
 }
 
-module.exports = { loadAuditLogs, saveAuditLogs, deferAuditLog, deferIfStrictSyncWriter,
+module.exports = { loadAuditLogs, saveAuditLogs, appendAuditLogs, deferAuditLog, deferIfStrictSyncWriter,
   preparePendingAuditJournal, ensurePendingAuditDatabase, archiveAuditLogs, loadArchivedAuditLogs,
   normalizeMainAuditLog, hasMainAuditTableForRestore, loadAllAuditEvidenceForRestore, persistTerminalRestoreAudit,
   appendJsonArchiveLogs, writeJsonArchiveBackupSnapshot: jsonArchiveStore.writeJsonArchiveBackupSnapshot,
   rowToLog, withJsonAuditLock, readJsonAuditHistory, persistJsonAuditFile, MAX_DEFERRED_AUDITS,
   hasMigratedJsonArchive, forEachMigratedJsonArchivedAudit, migratedJsonArchiveEvent,
   reconcileAuditHmacChainState, signAuditRestoreEvidence, appendMigratedJsonArchiveEventsToChain,
-  sameAuditEvidence };
+  sameAuditEvidence, validateAuditHmacChainAtStartup };
