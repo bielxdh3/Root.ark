@@ -28,6 +28,7 @@ test("restore route applies its request budget after the existing authorization 
   const routes = new Map();
   const authenticate = () => {};
   const requireBackupAccess = () => {};
+  const backupCreateRequestBudget = () => {};
   const restoreRequestBudget = () => {};
   registerBackupRoutes({
     get() {},
@@ -37,6 +38,7 @@ test("restore route applies its request budget after the existing authorization 
     auditLog() {},
     authenticate,
     backupService: {},
+    backupCreateRequestBudget,
     getAuditActor() { return { username: "fixture-manager" }; },
     requireBackupAccess,
     restoreRequestBudget,
@@ -50,6 +52,13 @@ test("restore route applies its request budget after the existing authorization 
   assert.equal(typeof handlers[2], "function", "the existing strict-mode deny gate remains in place");
   assert.equal(handlers[3], restoreRequestBudget);
   assert.equal(typeof handlers[4], "function", "the restore handler remains after the budget");
+
+  const createHandlers = routes.get("/backups");
+  assert.equal(createHandlers[0], authenticate);
+  assert.equal(createHandlers[1], requireBackupAccess);
+  assert.equal(createHandlers[3], backupCreateRequestBudget,
+    "manual backup creation must have a dedicated operation budget after authorization");
+  assert.equal(typeof createHandlers[4], "function", "the create handler remains after its request budget");
 });
 
 test("restore request budget follows authorization and preserves success and refusal responses", async (t) => {

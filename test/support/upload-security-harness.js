@@ -168,7 +168,7 @@ function testDeadQuotaOwnerEnv(...processIds) {
   return { ROOTARK_TEST_DEAD_QUOTA_OWNER_PIDS: ids.join(",") };
 }
 
-async function createHarness(t, { chunkSessions = [], preloadSource = "", waitForReady = true, readyTimeout = SERVER_BOOT_TIMEOUT_MS, uploaderPermissions = {}, secondUploaderHasFolderAccess = false, appDataMode = "json", envOverrides = {}, deterministicQuotaRecovery = false, kernelAssignedPort = waitForReady } = {}) {
+async function createHarness(t, { chunkSessions = [], preloadSource = "", waitForReady = true, readyTimeout = SERVER_BOOT_TIMEOUT_MS, uploaderPermissions = {}, secondUploaderHasFolderAccess = false, secondUploaderCanEditFolder = false, appDataMode = "json", envOverrides = {}, deterministicQuotaRecovery = false, kernelAssignedPort = waitForReady } = {}) {
   if (kernelAssignedPort && (!waitForReady || Object.hasOwn(envOverrides, "PORT"))) {
     throw new Error("kernel-assigned fixture port requires owned readiness and no PORT override");
   }
@@ -188,7 +188,15 @@ async function createHarness(t, { chunkSessions = [], preloadSource = "", waitFo
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify(users));
   fs.writeFileSync(path.join(dir, "data", "folders.json"), JSON.stringify([
     { id: "root", name: "Arquivos atuais", createdBy: "sistema", allowedUsers: [], isRoot: true },
-    { id: FOLDER_ID, name: "Upload safety", createdBy: "uploader", allowedUsers: secondUploaderHasFolderAccess ? ["other-uploader"] : [] },
+    {
+      id: FOLDER_ID,
+      name: "Upload safety",
+      createdBy: "uploader",
+      users: secondUploaderHasFolderAccess
+        ? { "other-uploader": { read: true, edit: secondUploaderCanEditFolder } }
+        : {},
+      allowedUsers: secondUploaderHasFolderAccess ? ["other-uploader"] : [],
+    },
   ]));
   const chunkRoot = path.join(dir, "temp", ".chunks");
   if (process.platform === "win32") {

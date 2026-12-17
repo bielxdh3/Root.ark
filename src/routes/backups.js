@@ -44,6 +44,7 @@ function registerBackupRoutes(app, context) {
     auditLog,
     authenticate,
     backupService,
+    backupCreateRequestBudget,
     getAuditActor,
     requireBackupAccess,
     revalidateBackupAccess,
@@ -51,6 +52,7 @@ function registerBackupRoutes(app, context) {
     restoreService,
     waitForRequestQuiescence,
   } = context;
+  const backupCreationBudget = backupCreateRequestBudget || restoreRequestBudget;
 
   // These are whole-instance archives: an authenticated manager is not an
   // externally attested owner of every account, object, or historic ZIP.
@@ -73,7 +75,7 @@ function registerBackupRoutes(app, context) {
     res.json({ latest: backupService.latestStatus() });
   });
 
-  app.post("/backups", ...access, async (req, res) => {
+  app.post("/backups", ...access, backupCreationBudget, async (req, res) => {
     try {
       const backup = await backupService.createBackup({
         type: "manual",

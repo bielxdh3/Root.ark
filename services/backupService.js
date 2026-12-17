@@ -17,6 +17,7 @@ const strictAudit = require("./strictAuditSnapshot");
 const jsonAuditArchiveStore = require("../repositories/jsonAuditArchiveStore");
 
 const BACKUPS_DIR = resolveRuntimePath("data", "backups");
+const MAX_BACKUP_MANIFEST_BYTES = 4 * 1024 * 1024;
 const SQLITE_BACKUP_STAGE_PREFIX = ".sqlite-backup-";
 const MAX_ORPHAN_SQLITE_BACKUP_STAGES = 128;
 const SQLITE_BACKUP_STAGE_FILES = new Set(["rootark.sqlite", "rootark.sqlite-wal", "rootark.sqlite-shm", strictAudit.SNAPSHOT_NAME]);
@@ -1100,6 +1101,8 @@ function createLockRelease(operation, token) {
 
 async function createZipArchive(archivePath, manifest, files) {
   assertZk10LegacyBackupNotStrict();
+  const serializedManifest = JSON.stringify(manifest, null, 2);
+  const manifestTooLarge = Buffer.byteLength(serializedManifest, "utf8") > MAX_BACKUP_MANIFEST_BYTES;
   const closeTimeoutMs = Math.max(50, Math.min(5000, envNumber("BACKUP_OUTPUT_CLOSE_TIMEOUT_MS", 1000)));
   const cleanupRetries = 2;
   const cleanupDelayMs = 25;
@@ -1183,13 +1186,18 @@ async function createZipArchive(archivePath, manifest, files) {
     try {
       fd = fs.openSync(archivePath, "wx");
       owned = true;
+      if (manifestTooLarge) {
+        throw Object.assign(new Error("Backup manifest exceeds the supported size"), {
+          code: "BACKUP_MANIFEST_TOO_LARGE",
+        });
+      }
       output = fs.createWriteStream(archivePath, { fd, autoClose: true });
       archive = new ZipArchive({ zlib: { level: 9 } });
       output.on("close", () => { outputClosed = true; void finish(); });
       output.on("error", onOutputError);
       archive.on("error", onArchiveError);
       archive.pipe(output);
-      archive.append(JSON.stringify(manifest, null, 2), { name: "backup-manifest.json" });
+      archive.append(serializedManifest, { name: "backup-manifest.json" });
       for (const file of files) {
         if (Buffer.isBuffer(file.contents)) archive.append(file.contents, { name: file.entryPath });
         else {
@@ -1869,6 +1877,7 @@ function latestStatus() {
 module.exports = {
   assertSyncHistoryArchiveCoverage,
   BACKUPS_DIR,
+  MAX_BACKUP_MANIFEST_BYTES,
   LOCK_FILE,
   LOCK_TAKEOVER_DIR,
   RETENTION_TRANSACTIONS_DIR,
