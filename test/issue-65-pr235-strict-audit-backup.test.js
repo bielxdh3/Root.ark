@@ -220,6 +220,7 @@ test("real backup ZIP and whole restore preserve both saved and newer strict aud
   (async()=>{
     console.log("phase:migrate");
     runMigrations({backup:false});
+    audit.validateAuditHmacChainAtStartup();
     console.log("phase:enroll");
     createSyncSqliteAccountWriteFence();
     audit.deferAuditLog(event("original-pending"));
@@ -271,7 +272,7 @@ test("post-audit replacement failure restores live sidecar evidence and main DB 
     const strict=require(${JSON.stringify(path.join(project, "services", "strictAuditSnapshot"))});
     function event(id){return {id,timestamp:"2026-11-02T00:00:00Z",eventType:"auth.login.failed",severity:"warning",actor:{username:"fixture"},action:"login",result:"failure",details:{}}}
     (async()=>{
-      runMigrations({backup:false});createSyncSqliteAccountWriteFence();
+      runMigrations({backup:false});audit.validateAuditHmacChainAtStartup();createSyncSqliteAccountWriteFence();
       audit.deferAuditLog(event("old"));
       const backupEntry=await backup.createBackup({createdBy:"fixture"});
       audit.deferAuditLog(event("new"));
@@ -323,11 +324,9 @@ for (const origin of ["pending", "main", "current", "stored-pending", "stored-ma
         runMigrations({backup:false});createSyncSqliteAccountWriteFence();
         if(mode==="stored-pending"||mode==="stored-main")audit.archiveAuditLogs([event("auth.new")]);
         if(mode==="pending"||mode==="current"||mode==="stored-pending")audit.deferAuditLog(event("auth.old"));
-        else getDb().prepare("INSERT INTO audit_logs " +
-          "(id,event_type,severity,actor_username,actor_ip,target_type,target_id,action,result,timestamp,details_json) " +
-          "VALUES (?,?,?,?,?,?,?,?,?,?,?)").run("reused","auth.old","warning","fixture",null,null,null,"login","failure",
-            "2026-11-02T00:00:00Z",JSON.stringify({details:{},actorRole:null,userAgent:null,targetMetadata:null}));
+        else if(mode!=="stored-main")audit.appendAuditLogs([event("auth.old")]);
         if(mode==="current")audit.archiveAuditLogs([event("auth.old")]);
+        audit.validateAuditHmacChainAtStartup();
         const selected=await backup.createBackup({createdBy:"fixture"});
         if(mode==="current")audit.deferAuditLog(event("auth.old"));
         if(mode.startsWith("stored-")){
@@ -344,8 +343,8 @@ for (const origin of ["pending", "main", "current", "stored-pending", "stored-ma
         if(replay) await restore.restoreBackup(selected.id,{confirmation:"RESTORE"});
         else await assert.rejects(restore.restoreBackup(selected.id,{confirmation:"RESTORE"}),error=>{
           if(mode==="current") assert.equal(error.message,"Current strict audit collision has divergent evidence");
-          else if(mode.startsWith("stored-")) assert.equal(error.code,"AUDIT_INTEGRITY_FAILED",
-            "a live audit chain with deleted acknowledged evidence must fail closed before archive collision handling");
+          else if(mode.startsWith("stored-")||mode==="main") assert.equal(error.code,"AUDIT_INTEGRITY_FAILED",
+            "a broken live audit chain must fail closed before archive collision handling");
           else {
             assert.equal(error.code,"BACKUP_ARCHIVE_INVALID");
             assert.equal(error.message,"Strict audit restore archive is invalid");

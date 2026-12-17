@@ -316,8 +316,8 @@ test("restore accepts a valid SQLite backup whose audit schema predates migratio
       assert.throws(() => auditRepository.persistTerminalRestoreAudit(coordinator),
         /Audit integrity chain schema is missing after migration 12/);
       getDb().prepare("DELETE FROM schema_migrations WHERE version=12").run();
-      getDb().exec("CREATE TABLE rootark_strict_sync_audit_mode (id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode='append_only'));"
-        + "INSERT INTO rootark_strict_sync_audit_mode VALUES (1,'append_only')");
+      assert.equal(getDb().prepare("SELECT mode FROM rootark_strict_sync_audit_mode WHERE id=1").get()?.mode,
+        "append_only", "the restored pre-v12 backup must retain its strict authority marker");
       assert.throws(() => auditRepository.persistTerminalRestoreAudit(coordinator),
         /Strict SQLite restore is missing its audit chain schema/);
       console.log("PRE_V12_AUDIT_RESTORE_OK");
