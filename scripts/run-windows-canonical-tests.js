@@ -509,7 +509,7 @@ function createCanonicalTapLineAcceptor(tracker, fromStderr) {
 }
 
 function canonicalTestArgs(argv) {
-  const args = ["test", "--", "--test-reporter=tap", "--test-concurrency=2"];
+  const args = ["test", "--", "--test-reporter=tap", "--test-concurrency=2", "--require=./scripts/windows-test-stdout-workaround.js"];
   if (argv.length === 0) return args;
   if (argv.length !== 1 || !["--shard=1/2", "--shard=2/2"].includes(argv[0])) {
     throw new Error("Invalid canonical test shard");
@@ -536,15 +536,6 @@ function resolveWindowsTempRoot(environment = process.env, platform = process.pl
     tempDir: isolated,
     cleanup: () => fs.rmSync(isolated, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
   };
-}
-
-function canonicalTestArgs(argv) {
-  const args = ["test", "--", "--test-reporter=tap", "--test-concurrency=2"];
-  if (argv.length === 0) return args;
-  if (argv.length !== 1 || !["--shard=1/2", "--shard=2/2"].includes(argv[0])) {
-    throw new Error("Invalid canonical test shard");
-  }
-  return [...args, `--test-shard=${argv[0].slice("--shard=".length)}`];
 }
 
 function run() {

@@ -26,6 +26,6 @@ test("Windows canonical shards keep a bounded budget beyond the observed active 
     "the hosted job must leave finite setup and shutdown margin after the test deadline");
   assert.equal(Number(idle[1]), 15,
     "preserve the independent no-progress timeout; a hung suite must still fail closed");
-  assert.deepEqual(canonicalTestArgs([]), ["test", "--", "--test-reporter=tap", "--test-concurrency=2"],
+  assert.deepEqual(canonicalTestArgs([]), ["test", "--", "--test-reporter=tap", "--test-concurrency=2", "--require=./scripts/windows-test-stdout-workaround.js"],
     "still execute every canonical test with bounded file concurrency and no filters");
 });

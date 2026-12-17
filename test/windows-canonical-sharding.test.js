@@ -11,9 +11,10 @@ const { canonicalTestArgs, createTapProgressRecorder, parseIssue394AccountRecrea
   parseIssue394AccountRecreateChildDiagnostic, classifyIssue394StartupStderr,
   issue394StartupStderrDetails } = require("../scripts/run-windows-canonical-tests");
 const { requireAllCanonicalShards } = require("../scripts/check-windows-ci-results");
+const ROOT = path.resolve(__dirname, "..");
 
 test("canonical runner defaults to full npm test and accepts only the two fixed shards", () => {
-  const full = ["test", "--", "--test-reporter=tap", "--test-concurrency=2"];
+  const full = ["test", "--", "--test-reporter=tap", "--test-concurrency=2", "--require=./scripts/windows-test-stdout-workaround.js"];
   assert.deepEqual(canonicalTestArgs([]), full);
   for (const shard of ["1/2", "2/2"]) {
     assert.deepEqual(canonicalTestArgs([`--shard=${shard}`]), [...full, `--test-shard=${shard}`]);
@@ -22,6 +23,36 @@ test("canonical runner defaults to full npm test and accepts only the two fixed 
     ["--test-name-pattern=anything"], ["--shard=1/2", "other.test.js"]]) {
     assert.throws(() => canonicalTestArgs(args));
   }
+});
+
+test("Windows canonical tests keep non-ASCII child console output out of TAP frames", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("exercises the Windows Node test-worker IPC path");
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-test-runner-unicode-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fixture = [
+    "const test = require('node:test');",
+    "for (let i = 0; i < 200; i++) {",
+    "  test(`unicode-output-${i}`, () => {",
+    "    setImmediate(() => console.log(`⚠️ fixture warning ${i}`));",
+    "  });",
+    "}",
+  ].join("\n");
+  const fixturePath = path.join(dir, "unicode-stdout.test.js");
+  fs.writeFileSync(fixturePath, fixture);
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const args = ["--test", ...canonicalTestArgs([]).slice(2), fixturePath];
+  const result = spawnSync(process.execPath, args, { cwd: ROOT, env, encoding: "utf8", timeout: 30_000 });
+
+  assert.equal(result.error, undefined, "Unicode stdout fixture must finish within its timeout");
+  assert.equal(result.status, 0,
+    `runner status=${String(result.status)}; summary=${/^# tests 200$/m.test(result.stdout)}; stderrBytes=${Buffer.byteLength(result.stderr || "", "utf8")}`);
+  assert.match(result.stdout, /^# tests 200$/m);
+  assert.match(result.stdout, /^# pass 200$/m);
+  assert.match(result.stdout, /^# fail 0$/m);
 });
 
 test("account recreation failure stages are accepted only for the exact test and fixed labels", () => {
@@ -144,7 +175,9 @@ test("Node's fixed shards partition the same discovered test files without omiss
   const run = (args) => {
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
-    const result = spawnSync(process.execPath, ["--test", ...canonicalTestArgs(args).slice(2)],
+    const runnerArgs = canonicalTestArgs(args).slice(2).map((arg) => arg === "--require=./scripts/windows-test-stdout-workaround.js"
+      ? `--require=${path.join(ROOT, "scripts", "windows-test-stdout-workaround.js")}` : arg);
+    const result = spawnSync(process.execPath, ["--test", ...runnerArgs],
       { cwd: dir, env, encoding: "utf8", timeout: 30_000 });
     assert.equal(result.error, undefined);
     assert.equal(result.status, 0, result.stderr);
