@@ -57,10 +57,10 @@ test("issue 392 F152: Windows addon build rejects unsafe ancestors with sanitize
   assert.doesNotThrow(() => assertTrustedBuildDirectories([directory], ["protected-fixture"]), "the hardened disposable parent should be accepted");
   assert.equal(addEveryoneModify(directory).status, 0, "disposable ACL fixture must be created");
 
-  const failure = assert.throws(
-    () => assertTrustedBuildDirectories([directory], ["everyone-acl-fixture"]),
-    "native addon output must fail closed on an unsafe ancestor"
-  );
+  let failure;
+  try { assertTrustedBuildDirectories([directory], ["everyone-acl-fixture"]); }
+  catch (error) { failure = error; }
+  assert.ok(failure, "native addon output must fail closed on an unsafe ancestor");
   assert.equal(failure.code, "addon_build_path_untrusted");
   assert.match(failure.message, /path=everyone-acl-fixture/);
   assert.match(failure.message, /ancestorDepth=0/);

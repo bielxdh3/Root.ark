@@ -196,7 +196,7 @@ test("issue 392 F152: Windows native jobs run the checkout through the addon ACL
   }
 });
 
-test("issue 392 F152: Windows workspace ACL preparation confines grants to trusted principals", {
+test("issue 392 F152: Windows workspace ACL preparation establishes a trusted guard boundary", {
   skip: process.platform !== "win32",
 }, (t) => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-f152-workspace-"));
@@ -231,4 +231,9 @@ test("issue 392 F152: Windows workspace ACL preparation confines grants to trust
   assert.equal(result.error?.code, undefined, "PowerShell ACL preparation must launch");
   assert.equal(result.status, 0, "PowerShell ACL preparation must succeed");
   assert.equal(result.stdout.trim(), "WORKSPACE_ACL_PREPARED:3");
+
+  const guardProbe = path.join(workspace, "guard-boundary-probe.txt");
+  fs.writeFileSync(guardProbe, "disposable ACL boundary probe\n", "utf8");
+  const { assertTrustedBuildDirectories } = require("../scripts/build-root-session-addon");
+  assert.doesNotThrow(() => assertTrustedBuildDirectories([guardProbe], ["disposable-workspace-file"]));
 });

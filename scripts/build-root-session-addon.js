@@ -63,6 +63,7 @@ function assertTrustedBuildDirectories(directories, labels = []) {
     "            $unsafe = ([long]$rule.FileSystemRights -band $unsafeRights)",
     "            if (($sid -notin $trustedSids) -and ($unsafe -ne 0)) { & $writeDiagnostic ([string]$request.label) $depth 'acl-writable-by-untrusted-principal' 'trusted' 'untrusted' ('0x{0:X}' -f $unsafe) ([bool]$rule.IsInherited) '' '' ''; exit 10 }",
     "          }",
+    "          if ($acl.AreAccessRulesProtected) { break }",
     "        }",
     "        $parent = [System.IO.Path]::GetDirectoryName($candidate)",
     "        if (-not $parent -or $parent -eq $candidate) { break }",
