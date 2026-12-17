@@ -170,3 +170,25 @@ test("issue 392 F136: disposable PostgreSQL workflow pulls an image by digest", 
   const runner = fs.readFileSync(path.join(ROOT, "lab", "issue-65-pg18-ci", "disposable-postgres.js"), "utf8");
   assert.ok(runner.includes(`const image = "${pinnedImage}";`), "lab must inspect and run the exact image pulled by CI");
 });
+
+test("issue 392 F152: Windows native jobs use a private verified workspace", () => {
+  const source = fs.readFileSync(path.join(WORKFLOWS, "security-regression.yml"), "utf8");
+  const document = YAML.parseDocument(source);
+  assert.equal(document.errors.length, 0, "security regression workflow must parse as YAML");
+  const jobs = document.toJS().jobs;
+  const workspace = "${{ env.ROOTARK_CI_WORKSPACE }}";
+  for (const jobName of ["windows-release-gate", "windows-canonical-shards"]) {
+    const steps = jobs[jobName].steps;
+    const stageIndex = steps.findIndex((step) => step.name === "Prepare private runner workspace");
+    const installIndex = steps.findIndex((step) => /\bnpm ci\b/.test(step.run || ""));
+    const buildIndex = steps.findIndex((step) => /npm run build:native/.test(step.run || ""));
+    const cleanupIndex = steps.findIndex((step) => step.name === "Clean private runner workspace");
+    assert.ok(stageIndex >= 0, `${jobName} must stage the checkout under the runner user's private profile`);
+    assert.ok(installIndex > stageIndex, `${jobName} must install dependencies in the staged checkout`);
+    assert.ok(buildIndex > installIndex, `${jobName} must build the addon after staging and install`);
+    assert.equal(steps[installIndex]["working-directory"], workspace);
+    assert.equal(steps[buildIndex]["working-directory"], workspace);
+    assert.ok(cleanupIndex > buildIndex, `${jobName} must clean the staged checkout after its validation`);
+    assert.equal(steps[cleanupIndex].if, "always()");
+  }
+});
