@@ -5,6 +5,18 @@ Latest application-code snapshot for this closure: 2026-10-16 after PR #201 merg
 
 Repository: bielxdh3/root.ark
 
+## 2026-12-16 Issue #63 owner-approved protected-search v1
+
+The owner approved the bounded filename-only v1 in the [2026-12-14 Issue #63 decision](https://github.com/bielxdh3/Root.ark/issues/63#issuecomment-7696130961). Its implementation is present on published `Root/main` at `2676775af084f62aac2b3aa17774e2a3c92b289c`, merged through [PR #425](https://github.com/bielxdh3/Root.ark/pull/425). This supersedes earlier historical entries that described v1 owner decisions or implementation authorization as pending.
+
+- **[V1 IMPLEMENTED / TESTED]** Protected filename queries remain on the authorized client, with a device-bound AES-GCM index, signed-head revalidation, current/latest non-trashed entries, literal NFC matching, and the approved 128-revision batches, eight-revision windows, and 4 MiB serialized JSON payload cap before encryption. Server FTS remains limited to server-readable names; encrypted-marked names are excluded from `/files/search`.
+- **[DOCUMENTED]** [`protected-search-architecture-proposal.md`](architecture/protected-search-architecture-proposal.md) records the accepted v1 and its evidence. [`protected-search-advanced-modes-study.md`](architecture/protected-search-advanced-modes-study.md) studies typo tolerance and content search without implementing them. [`issue-63-protected-search-design-validation.md`](validation/issue-63-protected-search-design-validation.md) maps the approved criteria to current code and tests.
+- **[LOCAL VALIDATION]** Protected-index tests: 19/19; signed-reader batch/cache subset: 2/2; ordinary-search HTTP/FTS route: 1/1; real-Edge protected-result selection under CSP: 1/1. These ran on the unchanged `2676775` application code.
+- **[NOT VALIDATED]** The approved filename-query p95 target is below 500 ms, but the owner has not specified the minimum browser/device. No real-device measurement or manual device acceptance is claimed; these remain recorded limitations, not extra staging/VM/production gates for this task.
+- Issue #63 remains open for the owner to close; this checkpoint does not edit or close it. Any future typo-tolerant or content-search implementation needs its own owner-approved scope and acceptance issue.
+
+**NEXT:** finish hosted CI and OrcAuditor review for the v1 evidence update, then the owner decides whether to close Issue #63. Keep fuzzy matching and content search deferred until a separately scoped decision.
+
 ## 2026-12-06 Issue #66 CFAPI callback checkpoint
 
 - `cfapiConnect` now registers the shared `FETCH_DATA` and `CANCEL_FETCH_DATA` callbacks instead of an empty callback table. `FETCH_DATA` returns a failed `TRANSFER_DATA` completion with a null buffer; this is fail-closed wiring and does not implement hydration.
@@ -930,3 +942,11 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 - [PR #348](https://github.com/bielxdh3/Root.ark/pull/348) adds a forward-only, collision-checked SQLite migration for uppercase-`C` local capability keys, preserves lowercase legacy keys and existing URL lookup, and records the issue's criterion evidence in [`docs/validation/issue-68-criterion-map.md`](validation/issue-68-criterion-map.md). Local filesystem generation binding documentation now includes `ctimeMs`; protected ZK grants remain explicitly distinct from local bearer quotas.
 - Disposable SQLite migration and selective-write validation passed **14/14**; `npm run validate:syntax` checked **952** files with **0 failures**. The scoped HTTP suite could not reach assertions because the Windows protected-fixture ancestry failed its ACL preflight (`Untrusted principal can replace chunk staging path`); no ACL or fixture custody state was changed. No live data migration was run.
 - At this checkpoint PR #348 was Draft with exact-head hosted checks and review pending. Independent owner/recipient custody, production deployment, real recipient-device enrollment and acceptance, post-egress receipt/revocation acceptance, and physical acceptance remain open; issue #68 remains open. Migration 10 does not rewrite separate pre-existing SQLite backups, WAL/SHM or filesystem snapshots, JSON compatibility files, exports, proxy logs, or recipient copies; downgrade requires restoring a pre-migration SQLite backup before using an older binary.
+
+## 2026-12-16 issue #68 conservative quota-default candidate
+
+- [CANDIDATE] New local-file capabilities now default omitted `maxViews` and `maxDownloads` to one each. Explicit integer `0` opts into unlimited use; malformed, fractional, negative, or out-of-range counts fail before creating a capability. The legacy `/share` route keeps its existing omitted-limit behavior. JSON and SQLite HTTP regression cases cover these defaults, explicit unlimited values, malformed counts, and legacy compatibility.
+- [LOCAL VALIDATION] `npm run validate:syntax` checked 982 JavaScript files with 0 failures; targeted `node --check` and `git diff --check` passed. The focused Windows HTTP test did not reach route assertions because its disposable authority fixture rejected the existing ACL ancestry; no ACL checks were weakened. This is an unvalidated local execution path, not a requirement for extra infrastructure or operational acceptance.
+- [NOT A CLOSURE] Issue #68 remains open and partial. This candidate does not add folder/object sets, `list`/`add`/`upload`, cloud or encrypted-file bearer links, anonymous protected-ZK links, or recipient-bound local links. Independent custody, physical-device acceptance, and production proxy/log behavior were not validated in this task and are not treated as barriers to this code change.
+
+**NEXT:** confirm the candidate route tests on the PR's hosted checks and review the remaining unsupported scopes and policy boundaries before any issue-closure decision.

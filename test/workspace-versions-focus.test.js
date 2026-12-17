@@ -58,7 +58,7 @@ test("workspace version and upload flows preserve state and explain upload retri
   let realtimeSocket;
   let deferFolderLoad = false;
   let resolveFolderLoad;
-  let availableFolders = [{ id: "root", name: "Arquivos", isRoot: true }, { id: "archive", name: "Arquivo" }];
+  let availableFolders = [{ id: "root", name: "Arquivos", isRoot: true }, { id: "archive", name: "Arquivo", canEdit: true }];
   let deferListLoad = false;
   let resolveListLoad;
   let nextWindowTimerId = 0;
@@ -301,7 +301,7 @@ test("workspace version and upload flows preserve state and explain upload retri
       versionButton = content.includes('data-action="file-versions"') ? makeButton("file-versions", "example.txt", "root") : null;
       closeButton = content.includes('data-action="close-versions"') ? makeButton("close-versions", "", "") : null;
       folderButton = content.includes('data-action="select-folder"') ? makeButton("select-folder", "", "", "archive") : null;
-      folderSelect = content.includes('id="folder-select"') ? { id: "folder-select", value: content.includes('<option value="archive" selected>') ? "archive" : "root", disabled: /<select[^>]*id="folder-select"[^>]*disabled/.test(content) } : null;
+      folderSelect = content.includes('id="folder-select"') ? { id: "folder-select", value: content.match(/<option value="([^"]+)" selected>/)?.[1] || "root", disabled: /<select[^>]*id="folder-select"[^>]*disabled/.test(content) } : null;
       searchInput = content.includes('name="q" type="search"') ? makeSearchInput(searchForm) : null;
       if (searchForm && searchInput) searchForm.elements.push(searchInput);
       advancedSummary = content.includes("<summary>Filtros avançados</summary>") ? makeAdvancedSummary() : null;
@@ -357,7 +357,7 @@ test("workspace version and upload flows preserve state and explain upload retri
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(folderSelect.value, "root", "a deferred folder refresh reconciles a removed current folder after the upload");
 
-  availableFolders = [{ id: "root", name: "Arquivos", isRoot: true }, { id: "archive", name: "Arquivo" }];
+  availableFolders = [{ id: "root", name: "Arquivos", isRoot: true }, { id: "archive", name: "Arquivo", canEdit: true }];
   realtimeSocket.emit("message", { data: JSON.stringify({ event: "data:changed" }) });
   const restoredFolderTimer = Array.from(windowTimers.entries()).find(([, timer]) => timer.delay === 150);
   assert.ok(restoredFolderTimer, "restoring the fixture folder schedules a refresh");
@@ -673,4 +673,46 @@ test("workspace version and upload flows preserve state and explain upload retri
   uploadFileInput.files = [{ name: "retry-after-pending-refresh-fails.txt", size: 10 }];
   await rootListeners.get("submit")({ target: uploadForm, preventDefault() {} });
   assert.match(uploadProgress.textContent, /atualize a tela e confira a lista antes de reenviar/);
+
+  availableFolders = [
+    { id: "root", name: "Arquivos", isRoot: true },
+    { id: "read-only", name: "Pasta compartilhada", canEdit: false },
+  ];
+  activeElement = body;
+  realtimeSocket.emit("message", { data: JSON.stringify({ event: "data:changed" }) });
+  const readOnlyFolderTimer = Array.from(windowTimers.entries()).find(([, timer]) => timer.delay === 150);
+  assert.ok(readOnlyFolderTimer, "folder permission changes refresh the workspace folder list");
+  windowTimers.delete(readOnlyFolderTimer[0]);
+  readOnlyFolderTimer[1].callback();
+  for (let attempt = 0; attempt < 20 && (uploadMarkup.includes('class="loading-state"') || !uploadMarkup.includes('<option value="read-only"')); attempt += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.match(uploadMarkup, /<option value="read-only"/);
+  folderSelect.value = "read-only";
+  rootListeners.get("change")({ target: folderSelect });
+  for (let attempt = 0; attempt < 20 && (uploadMarkup.includes('class="loading-state"') || !uploadMarkup.includes('<option value="read-only" selected>')); attempt += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(folderSelect.value, "read-only");
+  assert.equal(uploadToolbarButton.disabled, true, "the toolbar does not offer upload in a read-only folder");
+  assert.equal(uploadFileInput.disabled, true, "file selection is disabled in a read-only folder");
+  assert.equal(uploadVersionComment.disabled, true, "upload settings are disabled in a read-only folder");
+  assert.equal(uploadEncryptionLevel.disabled, true, "encryption setup is disabled in a read-only folder");
+  assert.equal(uploadSubmitButton.disabled, true, "submission is disabled in a read-only folder");
+  assert.match(uploadMarkup, /id="upload-dropzone"[^>]*aria-disabled="true"/);
+  assert.match(uploadMarkup, /id="upload-files"[^>]*aria-describedby="upload-folder-permission-note"/);
+  assert.match(uploadMarkup, /id="upload-folder-permission-note"/);
+  assert.match(uploadMarkup, /id="upload-folder-permission-note"[^>]*role="status"/);
+  const readOnlyUploadCount = uploadRequestCount;
+  uploadFileInput.files = [{ name: "denied-read-only.txt", size: 10 }];
+  await rootListeners.get("submit")({ target: uploadForm, preventDefault() {} });
+  assert.equal(uploadRequestCount, readOnlyUploadCount, "a read-only form cannot submit even when invoked directly");
+  const readOnlyDropzone = { classList: { add() {}, remove() {} } };
+  rootListeners.get("drop")({
+    target: { closest(selector) { return selector === "#upload-dropzone" ? readOnlyDropzone : null; } },
+    dataTransfer: { files: [{ name: "denied-drop-read-only.txt", size: 10 }] },
+    preventDefault() {},
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(uploadRequestCount, readOnlyUploadCount, "drag and drop cannot submit into a read-only folder");
 });

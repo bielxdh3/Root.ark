@@ -376,6 +376,39 @@ test("fresh challenges share bounded IP and account throttles", async () => {
   assert.match(last.body.error, /dois fatores/);
 });
 
+test("unrecognized challenge requests do not block a fresh proof", async () => {
+  const originalMax = process.env.TOTP_CHALLENGE_MAX_ATTEMPTS;
+  process.env.TOTP_CHALLENGE_MAX_ATTEMPTS = "5";
+  try {
+    const account = user("fresh-proof-after-invalid-requests");
+    const harness = createHarness([account]);
+    const secret = generateSecret();
+    account.totpEnabled = true;
+    account.totpSecret = encryptSecret(secret, harness.key, `Root.ark/TOTP/${account.username}`);
+    account.totpRecoveryHashes = [];
+    account.totpLastUsedStep = Math.floor(Date.now() / 1000 / 30) - 1;
+
+    const primary = await harness.call("POST", "/auth/login", {
+      username: account.username, password: "password",
+    }, account.username);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const invalid = await harness.call("POST", "/auth/login/2fa", {
+        challengeId: `unrecognized-${attempt}`, code: "000000",
+      }, account.username);
+      assert.equal(invalid.code, 401);
+    }
+
+    const valid = await harness.call("POST", "/auth/login/2fa", {
+      challengeId: primary.body.challengeId,
+      code: hotp(secret, Math.floor(Date.now() / 1000 / 30)),
+    }, account.username);
+    assert.equal(valid.code, 200, valid.body.error);
+  } finally {
+    if (originalMax === undefined) delete process.env.TOTP_CHALLENGE_MAX_ATTEMPTS;
+    else process.env.TOTP_CHALLENGE_MAX_ATTEMPTS = originalMax;
+  }
+});
+
 test("failed login audit identifies an anonymous actor and keeps attempted username separate", async () => {
   const password = "synthetic-password-that-must-not-be-audited";
   const username = "synthetic-missing-user";
@@ -415,7 +448,7 @@ test("invalid login 2FA audit identifies an anonymous actor and omits credential
   assert.doesNotMatch(JSON.stringify(harness.events), new RegExp(secretCode));
 });
 
-test("invalid and rate-limited challenge submissions are audited once per IP window without logging challenge IDs", async () => {
+test("invalid challenge submissions are audited once without consuming proof quotas or logging IDs", async () => {
   const originalMax = process.env.TOTP_CHALLENGE_MAX_ATTEMPTS;
   process.env.TOTP_CHALLENGE_MAX_ATTEMPTS = "5";
   try {
@@ -426,11 +459,10 @@ test("invalid and rate-limited challenge submissions are audited once per IP win
       results.push(await harness.call("POST", "/auth/login/2fa", { challengeId, code: "synthetic-secret-code" }));
     }
 
-    assert.deepEqual(results.slice(0, 5).map((result) => result.code), [401, 401, 401, 401, 401]);
-    assert.deepEqual(results.slice(5).map((result) => result.code), [429, 429]);
+    assert.deepEqual(results.map((result) => result.code), [401, 401, 401, 401, 401, 401, 401]);
     assert.ok(results.every((result) => result.body.error === "Autenticacao de dois fatores invalida."));
     const failures = harness.events.filter(([eventType]) => eventType === "auth.login.challenge.failed");
-    assert.deepEqual(failures.map(([, , , , , details]) => details.reason), ["invalid_challenge", "rate_limited"]);
+    assert.deepEqual(failures.map(([, , , , , details]) => details.reason), ["invalid_challenge"]);
     for (const [, actor, target, , , details] of failures) {
       assert.equal(actor.username, "anonymous");
       assert.equal(actor.ip, harness.ip);

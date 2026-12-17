@@ -14,8 +14,10 @@ const { spawn } = require("node:child_process");
 const test = require("node:test");
 const WebSocket = require("ws");
 const { EventEmitter } = require("node:events");
+const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
 
 const ROOT = path.resolve(__dirname, "..");
+const FIXTURE_BASE = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
 function port() { return new Promise((resolve, reject) => { const server = net.createServer(); server.once("error", reject); server.listen(0, "127.0.0.1", () => { const value = server.address().port; server.close(() => resolve(value)); }); }); }
 function stopChild(child) { if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(); const exited = new Promise((resolve) => child.once("exit", resolve)); child.kill(); return exited; }
 function request(portNumber, requestPath, options = {}) { return new Promise((resolve, reject) => { const req = http.request({ host: "127.0.0.1", port: portNumber, path: requestPath, ...options }, (res) => { let body = ""; res.on("data", (chunk) => { body += chunk; }); res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body })); }); req.once("error", reject); req.end(options.body); }); }
@@ -98,10 +100,15 @@ test("realtime transport declares bounded payload, compression, binary, and burs
 });
 
 test("WebSocket HTTP upgrade enforces cookie, Origin, message, and binary boundaries", { timeout: 20_000 }, async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-realtime-"));
+  const dir = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-realtime-"));
   fs.mkdirSync(path.join(dir, "data"));
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: {}, sessionVersion: 0 }]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
+  const chunkRoot = path.join(dir, "temp", ".chunks");
+  if (process.platform === "win32") {
+    fs.mkdirSync(path.dirname(chunkRoot), { recursive: true });
+    ensureWindowsChunkUploadRoot(chunkRoot);
+  }
   const portNumber = await port();
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, PORT: String(portNumber), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: "ignore", windowsHide: true });
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
@@ -121,18 +128,22 @@ test("WebSocket HTTP upgrade enforces cookie, Origin, message, and binary bounda
 });
 
 test("WebSocket rejects unauthorized upgrades before 101 and caps concurrent peer connections", { timeout: 20_000 }, async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-realtime-upgrade-guard-"));
+  const dir = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-realtime-upgrade-guard-"));
   fs.mkdirSync(path.join(dir, "data"));
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: {}, sessionVersion: 0 }]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
+  const chunkRoot = path.join(dir, "temp", ".chunks");
+  if (process.platform === "win32") {
+    fs.mkdirSync(path.dirname(chunkRoot), { recursive: true });
+    ensureWindowsChunkUploadRoot(chunkRoot);
+  }
   const portNumber = await port();
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: {
     ...process.env,
     PORT: String(portNumber),
     DB_ENABLED: "false",
     ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
-    REALTIME_UPGRADE_MAX_PER_WINDOW: "6",
-    REALTIME_MAX_CONNECTIONS_PER_PEER: "1",
+    REALTIME_UPGRADE_MAX_PER_WINDOW: "20",
     JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
   }, stdio: "ignore", windowsHide: true });
   const sockets = [];
@@ -144,12 +155,21 @@ test("WebSocket rejects unauthorized upgrades before 101 and caps concurrent pee
   const origin = `http://127.0.0.1:${portNumber}`;
   const missing = await websocketUpgrade(portNumber, "", origin); sockets.push(missing.socket); assert.equal(missing.status, 401);
   const wrongOrigin = await websocketUpgrade(portNumber, cookie, "https://evil.test"); sockets.push(wrongOrigin.socket); assert.equal(wrongOrigin.status, 403);
-  const active = await websocketUpgrade(portNumber, cookie, origin); sockets.push(active.socket); assert.equal(active.status, 101); await event(active.socket, "connected");
+  const active = [];
+  for (let index = 0; index < 10; index += 1) {
+    const connection = await websocketUpgrade(portNumber, cookie, origin);
+    sockets.push(connection.socket);
+    assert.equal(connection.status, 101, `default peer connection ${index + 1}`);
+    await event(connection.socket, "connected");
+    active.push(connection.socket);
+  }
   const overCap = await websocketUpgrade(portNumber, cookie, origin); sockets.push(overCap.socket); assert.equal(overCap.status, 429);
-  active.socket.close(); await new Promise((resolve) => active.socket.once("close", resolve));
+  const firstActive = active.shift();
+  const closed = close(firstActive);
+  firstActive.close();
+  await closed;
   const afterRelease = await websocketUpgrade(portNumber, cookie, origin); sockets.push(afterRelease.socket); assert.equal(afterRelease.status, 101); await event(afterRelease.socket, "connected");
   const invalid = await websocketUpgrade(portNumber, "rootark_session=invalid", origin); sockets.push(invalid.socket); assert.equal(invalid.status, 401);
-  const invalidAgain = await websocketUpgrade(portNumber, "rootark_session=invalid", origin); sockets.push(invalidAgain.socket); assert.equal(invalidAgain.status, 429);
 });
 
 test("WebSocket upgrade throttling uses the first untrusted client address across multiple configured proxy hops", { timeout: 20_000 }, async (t) => {

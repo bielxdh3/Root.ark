@@ -106,7 +106,7 @@ test("cross-account JWT/WS invalidations hide private DELETE and WebDAV mutation
   const bob = await login("bob", bobPassword);
   const bobRead = () => request(port, "/files/only-alice.txt?folderId=root",
     { headers: { cookie: bob.cookie, origin: `http://127.0.0.1:${port}` } });
-  assert.equal((await bobRead()).status, 403, "ordinary ACL initially isolates Alice's file");
+  assert.equal((await bobRead()).status, 404, "ordinary ACL initially hides Alice's file");
 
   socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
     headers: { cookie: bob.cookie }, origin: `http://127.0.0.1:${port}` });
@@ -141,7 +141,7 @@ test("cross-account JWT/WS invalidations hide private DELETE and WebDAV mutation
   });
   const activity = waitForInvalidation("trash");
   assert.equal((await request(port, "/files/alice-activity.txt?folderId=root",
-    { headers: { cookie: bob.cookie, origin: `http://127.0.0.1:${port}` } })).status, 403);
+    { headers: { cookie: bob.cookie, origin: `http://127.0.0.1:${port}` } })).status, 404);
   const deleteResult = await request(port, "/delete/alice-activity.txt?folderId=root", {
     method: "POST", headers: { cookie: alice.cookie, origin: `http://127.0.0.1:${port}`,
       "x-csrf-token": alice.csrf, "content-type": "application/json", "content-length": "2" }, body: "{}",
@@ -184,6 +184,6 @@ test("cross-account JWT/WS invalidations hide private DELETE and WebDAV mutation
     assert.ok(!JSON.stringify(message).includes(privateWebDavFile));
     assert.ok(!JSON.stringify(message).includes("alice-activity.txt"));
   }
-  assert.equal((await bobRead()).status, 403,
-    "Bob stays unauthorized to Alice unrelated private file after deletion");
+  assert.equal((await bobRead()).status, 404,
+    "Bob continues to receive a generic not-found response for Alice's private file after deletion");
 });
