@@ -10,10 +10,11 @@ function getLoginSecurityConfig() {
     const value = Number(process.env[name]);
     return Number.isFinite(value) && value >= 0 ? value : fallback;
   };
+  const configuredWindowSeconds = getEnvNumber("LOGIN_RATE_LIMIT_WINDOW", 60);
   return {
-    windowMs: getEnvNumber("LOGIN_RATE_LIMIT_WINDOW", 60) * 1000,
+    windowMs: (configuredWindowSeconds > 0 ? configuredWindowSeconds : 60) * 1000,
     maxAttempts: getEnvNumber("LOGIN_RATE_LIMIT_MAX", 5),
-    blockThreshold: getEnvNumber("LOGIN_BLOCK_THRESHOLD", 10),
+    blockThreshold: getEnvNumber("LOGIN_BLOCK_THRESHOLD", 5),
     blockDurationMs: getEnvNumber("LOGIN_BLOCK_DURATION", 900) * 1000,
     delayBaseMs: getEnvNumber("LOGIN_DELAY_BASE", 1) * 1000,
   };
@@ -36,7 +37,6 @@ function getLoginState(store, key, now, config) {
   }
   if (state.blockedUntil && state.blockedUntil <= now) {
     state.blockedUntil = 0;
-    state.failures = 0;
     state.nextAllowedAt = 0;
   }
   return state;

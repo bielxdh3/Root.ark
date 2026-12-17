@@ -307,12 +307,6 @@ function registerAuthRoutes(app, context) {
     const challengeId = typeof req.body?.challengeId === "string" ? req.body.challengeId : "";
     const code = req.body?.code;
     const challenge = loginChallenges.get(challengeId);
-    if (!verificationRateLimit(req, challenge?.username, () => {
-      auditLog("auth.login.challenge.failed", getAuditActor(req, "anonymous"), { type: "auth", id: "login/2fa" }, "attempted", "failure", {
-        reason: "rate_limited",
-        ip: getRequestIp(req),
-      });
-    })) return genericTotpFailure(res, 429);
     if (!challenge || challenge.expiresAt <= Date.now() || challenge.attempts >= 5) {
       loginChallenges.delete(challengeId);
       if (claimLoginChallengeAudit(req, "invalidChallengeAuditLogged")) {
@@ -323,6 +317,12 @@ function registerAuthRoutes(app, context) {
       }
       return genericTotpFailure(res);
     }
+    if (!verificationRateLimit(req, challenge.username, () => {
+      auditLog("auth.login.challenge.failed", getAuditActor(req, "anonymous"), { type: "auth", id: "login/2fa" }, "attempted", "failure", {
+        reason: "rate_limited",
+        ip: getRequestIp(req),
+      });
+    })) return genericTotpFailure(res, 429);
     challenge.attempts += 1;
     const user = loadUsers().find((entry) => entry.username === challenge.username && !entry.disabled && (entry.sessionVersion || 0) === challenge.sessionVersion);
     if (!user) {

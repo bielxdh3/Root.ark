@@ -124,6 +124,10 @@ test("file trash lifecycle keeps authorization and paths inside a disposable run
     { id: "root", name: "Arquivos atuais", createdBy: "sistema", allowedUsers: [], isRoot: true },
     { id: FOLDER_ID, name: "Trash security", createdBy: "deleter", users: { viewer: { read: true }, manager: { read: true } }, allowedUsers: ["viewer", "manager"] },
   ]));
+  fs.writeFileSync(path.join(sandbox, "data", "file-permissions.json"), JSON.stringify({
+    [`${FOLDER_ID}/authorized.txt`]: { owner: "deleter", public: false, users: {} },
+    [`${FOLDER_ID}/permanent.txt`]: { owner: "deleter", public: false, users: {} },
+  }));
   const port = await getUnusedPort();
   const child = spawn(process.execPath, [SERVER], {
     cwd: sandbox,
@@ -253,6 +257,11 @@ test("trash ownership does not transfer to a same-name account after deletion an
   fs.writeFileSync(path.join(dataDir, "folders.json"), JSON.stringify([
     { id: "root", name: "Root", createdBy: "admin", isRoot: true, allowedUsers: [] },
   ]));
+  const filePermissionsPath = path.join(dataDir, "file-permissions.json");
+  const filePermissions = {
+    "root/original.txt": { owner: "reused-owner", public: false, users: {} },
+  };
+  fs.writeFileSync(filePermissionsPath, JSON.stringify(filePermissions));
 
   const port = await getUnusedPort();
   const env = {
@@ -351,6 +360,8 @@ test("trash ownership does not transfer to a same-name account after deletion an
   const recreatedBytes = Buffer.from("the recreated account can restore its own file\n");
   const recreatedSource = path.join(uploadDir, "recreated.txt");
   fs.writeFileSync(recreatedSource, recreatedBytes);
+  filePermissions["root/recreated.txt"] = { owner: "reused-owner", public: false, users: {} };
+  fs.writeFileSync(filePermissionsPath, JSON.stringify(filePermissions));
   const recreatedMove = await request(port, "/delete/recreated.txt?folderId=root", {
     method: "POST",
     headers: headers(port, recreatedOwner),

@@ -593,6 +593,7 @@ test("a second startup revalidates a live promotion renamed after incoming enume
 test("zero-byte multipart sessions are bounded per account and system", { timeout: 45_000 }, async (t) => {
   const harness = await createHarness(t, {
     secondUploaderHasFolderAccess: true,
+    secondUploaderCanEditFolder: true,
     envOverrides: {
       CHUNK_UPLOAD_QUOTA_PER_ACCOUNT_ENTRIES: "4",
       CHUNK_UPLOAD_QUOTA_SYSTEM_ENTRIES: "6",
@@ -886,6 +887,7 @@ test("a different uploader cannot overwrite or finish another user's chunk sessi
   const originalPart = "owner's first chunk";
   const harness = await createHarness(t, {
     secondUploaderHasFolderAccess: true,
+    secondUploaderCanEditFolder: true,
     chunkSessions: [{ uploadId, files: { "metadata.json": legacyChunkMetadata(uploadId, { totalChunks: 2, encryptionLevel: "none", originalName: "owner-file.txt", fileName: "owner-file.txt", uploadedBy: "uploader" }), "0.part": originalPart } }],
   });
   const otherUploader = await login(harness.port, "other-uploader", harness.password);
@@ -914,7 +916,7 @@ test("case-folded account aliases cannot resume another exact uploader identity"
   fs.writeFileSync(usersPath, JSON.stringify(users));
   const foldersPath = path.join(harness.dir, "data", "folders.json");
   const folders = JSON.parse(fs.readFileSync(foldersPath, "utf8"));
-  folders.find((folder) => folder.id === FOLDER_ID).allowedUsers.push("UPLOADER");
+  folders.find((folder) => folder.id === FOLDER_ID).users = { UPLOADER: { read: true, edit: true } };
   fs.writeFileSync(foldersPath, JSON.stringify(folders));
   const alias = await login(harness.port, "UPLOADER", harness.password);
   const response = await uploadChunk(harness.port, alias, {
@@ -946,7 +948,7 @@ test("v4 quota aliases stay quarantined while an exact-owner legacy session can 
   fs.writeFileSync(usersPath, JSON.stringify(users));
   const foldersPath = path.join(harness.dir, "data", "folders.json");
   const folders = JSON.parse(fs.readFileSync(foldersPath, "utf8"));
-  folders.find((folder) => folder.id === FOLDER_ID).allowedUsers.push("UPLOADER");
+  folders.find((folder) => folder.id === FOLDER_ID).users = { UPLOADER: { read: true, edit: true } };
   fs.writeFileSync(foldersPath, JSON.stringify(folders));
 
   const migrated = new Database(path.join(harness.chunkRoot, ".quota.sqlite"), { readonly: true });

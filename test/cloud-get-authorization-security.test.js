@@ -564,6 +564,10 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.equal(cloud.getObjects.length, headerlessProviderGetsBefore, "headerless denied lookup does not query the cloud provider");
   assert.equal(headerlessAnalyticsCount(), headerlessAnalyticsBefore, "headerless denied lookup does not change analytics");
   assert.equal(fs.readFileSync(path.join(dataDir, "audit-logs.json"), "utf8"), headerlessAuditBefore, "headerless denied lookup does not append audit events");
+  const deniedPreview = await request(port, "/preview/file/public/private.txt", { headers: sameOriginFileHeaders(cookie) });
+  assert.equal(deniedPreview.status, 404, "private previews use the generic response for files without an ACL grant");
+  assert.deepEqual(JSON.parse(deniedPreview.body), { error: "Arquivo nao encontrado" });
+  assert.equal(cloud.getObjects.length, headerlessProviderGetsBefore, "denied previews do not hydrate provider bytes");
 
   const shareEditorBody = JSON.stringify({ username: "editor", password });
   const shareEditorLogin = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(shareEditorBody) }, body: shareEditorBody });
@@ -673,7 +677,8 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
 
   const caseAliasResponse = await request(port, "/files/case-orphan.txt", { headers: sameOriginFileHeaders(cookie) });
   if (process.platform === "win32") {
-    assert.equal(caseAliasResponse.status, 403, caseAliasResponse.body);
+    assert.equal(caseAliasResponse.status, 404, caseAliasResponse.body);
+    assert.deepEqual(JSON.parse(caseAliasResponse.body), { error: "Arquivo nao encontrado" });
     assert.equal(caseAliasResponse.body.includes("stale mixed-case orphan cache"), false, "Windows case aliases of suppressed provider objects remain denied");
     assert.equal(cloud.getObjects.includes("rootark/uploads/root/Case-Orphan.TXT"), false, "case-alias denial happens before provider hydration");
   } else {
@@ -750,7 +755,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.equal(cloud.getObjects.includes("rootark/uploads/root/cloud-only-version-init.txt"), true);
 
   const restoreOrphanFile = await request(port, "/files/restore-orphan.txt", { headers: sameOriginFileHeaders(cookie) });
-  assert.equal(restoreOrphanFile.status, 403, "restore-orphan provider objects are denied despite legacy default-public ACLs");
+  assert.equal(restoreOrphanFile.status, 404, "restore-orphan provider objects are hidden despite legacy default-public ACLs");
   assert.equal(cloud.getObjects.includes("rootark/uploads/root/restore-orphan.txt"), false, "denied restore-orphan downloads never hydrate provider bytes");
   const restoreOrphanToken = await mutate("/file-open-token", "POST", { name: "restore-orphan.txt" });
   assert.equal(restoreOrphanToken.status, 403, "restore-orphan files cannot issue open tokens");
@@ -981,7 +986,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.equal(distinctHistoryFile.status, 200, "a .vN primary history is independent from the unsuffixed file");
   assert.equal(distinctHistoryFile.body, "ordinary suffix with primary history");
   const deniedSuffixFile = await request(port, "/files/denied.v2", { headers: sameOriginFileHeaders(cookie) });
-  assert.equal(deniedSuffixFile.status, 403, "ordinary .vN names retain file authorization");
+  assert.equal(deniedSuffixFile.status, 404, "ordinary .vN names hide inaccessible files");
   assert.equal(cloud.getObjects.includes("rootark/uploads/root/denied.v2"), false, JSON.stringify(cloud.getObjects));
   const ordinaryOpenToken = await mutate("/file-open-token", "POST", { name: "budget.v2" });
   assert.equal(ordinaryOpenToken.status, 200, ordinaryOpenToken.body);
@@ -1236,7 +1241,8 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     revokeFileAccessDuringHydration(name);
     gate.release();
     const response = await read;
-    assert.equal(response.status, 403, `${route} rechecks the current ACL after cache hydration`);
+    assert.equal(response.status, 404, `${route} rechecks the current ACL after cache hydration`);
+    assert.deepEqual(JSON.parse(response.body), { error: "Arquivo nao encontrado" }, `${route} returns the generic inaccessible-file response`);
     assert.equal(response.body.includes("revocation fixture"), false, `${route} does not return content after access is revoked`);
   }
   {

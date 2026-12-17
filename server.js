@@ -105,6 +105,8 @@ const { reserveLoginAttempt, getLoginRejection, getLoginSecurityState, registerF
 const app = express();
 const server = http.createServer(app);
 server.requestTimeout = 5 * 60 * 1000;
+server.headersTimeout = 15 * 1000;
+server.maxConnections = 1000;
 const syncJsonParser = express.json({ limit: "9mb" });
 // Preserve raw numeric text before JSON.parse rounds fractional quota tokens.
 const capabilityQuotaLexemes = Symbol("capabilityQuotaLexemes");
@@ -151,7 +153,7 @@ const REALTIME_HEARTBEAT_MS = parseBoundedNumber("REALTIME_HEARTBEAT_MS", 30 * 1
 const REALTIME_IDLE_TIMEOUT_MS = parseBoundedNumber("REALTIME_IDLE_TIMEOUT_MS", 2 * REALTIME_HEARTBEAT_MS, REALTIME_HEARTBEAT_MS, 60 * 60 * 1000);
 const REALTIME_UPGRADE_MAX_PER_WINDOW = parseBoundedNumber("REALTIME_UPGRADE_MAX_PER_WINDOW", 120, 1, 100_000);
 const REALTIME_UPGRADE_RATE_WINDOW_MS = parseBoundedNumber("REALTIME_UPGRADE_RATE_WINDOW_MS", 60_000, 1000, 10 * 60 * 1000);
-const REALTIME_MAX_CONNECTIONS_PER_PEER = parseBoundedNumber("REALTIME_MAX_CONNECTIONS_PER_PEER", 100, 1, 10_000);
+const REALTIME_MAX_CONNECTIONS_PER_PEER = parseBoundedNumber("REALTIME_MAX_CONNECTIONS_PER_PEER", 10, 1, 10_000);
 const requestedZk10RealtimeStrict = String(process.env.ROOTARK_ZK10_SYNC_CUTOVER_STRICT || "").trim();
 const strictZk10RealtimeEgress = requestedZk10RealtimeStrict !== ""
   && requestedZk10RealtimeStrict !== "0" && requestedZk10RealtimeStrict !== "off";
@@ -355,14 +357,6 @@ const cloudUploadMutationQueue = createCloudTempMutationQueue({
 });
 backupService.setCloudStorage(guardedCloudStorage);
 restoreService.setCloudStorage(cloudStorage);
-registerReadinessRoutes(app, {
-  getReadiness: () => getDeploymentReadiness({
-    env: process.env,
-    masterKeyFile: SERVER_MASTER_KEY_FILE,
-    cloudStatus: cloudStorage.status(),
-    validateTotp: validateTotpPolicy,
-  }),
-});
 
 function shouldUseDatabase() {
   return dbConfig.isDbEnabled();
@@ -3352,6 +3346,14 @@ function hasFolderEditAccess(req, folder) {
   return Boolean(normalizeFolderAccessEntry(folder).users[req.user?.username]?.edit);
 }
 
+function hasWritableFolderContent(req, folder) {
+  if (!folder || !hasFolderAccess(req, folder)) return false;
+  // The shared root remains writable under its existing upload permission;
+  // named folders require edit ownership or an explicit edit grant.
+  if (folder.isRoot || folder.id === ROOT_FOLDER_ID) return true;
+  return hasFolderEditAccess(req, folder);
+}
+
 function serializeFolderForUser(req, folder) {
   const access = normalizeFolderAccessEntry(folder);
   return {
@@ -4181,7 +4183,7 @@ function revalidateEncryptedUploadAuthorization(req, res, folderId) {
     res.status(404).json({ error: "Pasta nao encontrada" });
     return false;
   }
-  if (!req.user?.permissions?.upload || !hasFolderAccess(req, currentFolder)) {
+  if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) {
     res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
     return false;
   }
@@ -4660,7 +4662,7 @@ function hasFileEditAccess(req, folder, fileName, entries = loadFilePermissions(
   if (canManageAccess(req)) return true;
 
   const entry = getFilePermissionEntry(folder.id, fileName, entries);
-  if (!entry) return Boolean(req.user?.permissions?.delete);
+  if (!entry) return false;
 
   const permissions = normalizeFilePermissionEntry(entry);
   // A case-colliding account is not the original file owner and must not
@@ -5688,7 +5690,7 @@ async function ensurePreviewAccess(req, res, scope, rawName, rawFolderId = ROOT_
     res.status(403).json({ error: "Permissao negada: listFiles" });
     return null;
   } else if (!hasFileAccess(req, target.folder, target.name)) {
-    res.status(403).json({ error: "Acesso negado a este arquivo" });
+    res.status(404).json({ error: "Arquivo nao encontrado" });
     return null;
   } else if (isFileInTrash(target.folderId, target.name)) {
     res.status(410).json({ error: "Arquivo esta na lixeira" });
@@ -5721,8 +5723,12 @@ async function ensurePreviewAccess(req, res, scope, rawName, rawFolderId = ROOT_
       return null;
     }
   } else {
-    if (!req.user?.permissions?.listFiles || !hasFileAccess(req, currentFolder, target.name)) {
-      res.status(403).json({ error: "Acesso negado a este arquivo" });
+    if (!req.user?.permissions?.listFiles) {
+      res.status(403).json({ error: "Permissao negada: listFiles" });
+      return null;
+    }
+    if (!hasFileAccess(req, currentFolder, target.name)) {
+      res.status(404).json({ error: "Arquivo nao encontrado" });
       return null;
     }
     if (isFileInTrash(target.folderId, target.name)) {
@@ -6477,7 +6483,7 @@ const uploadChunkRateLimit = rateLimit({
 const uploadChunkPeerRateLimit = rateLimit({
   windowMs: ROUTE_RATE_LIMIT_WINDOW_MS,
   limit: UPLOAD_CHUNK_IP_RATE_LIMIT_MAX,
-  keyGenerator: (req) => rateLimit.ipKeyGenerator(req.socket?.remoteAddress || "unknown"),
+  keyGenerator: (req) => rateLimit.ipKeyGenerator(getClientIp(req) || "unknown"),
   standardHeaders: false,
   legacyHeaders: false,
   handler: (req, res) => {
@@ -6495,6 +6501,7 @@ const pendingRepairRateLimit = createRouteRateLimit();
 const approveRateLimit = createRouteRateLimit();
 const rejectRateLimit = createRouteRateLimit();
 const deleteRateLimit = createRouteRateLimit();
+const backupCreateRateLimit = createRouteRateLimit();
 const backupRestoreRateLimit = createRouteRateLimit();
 const renameRateLimit = createRouteRateLimit();
 const moveRateLimit = createRouteRateLimit();
@@ -6505,8 +6512,8 @@ const fileSearchRateLimit = createRouteRateLimit();
 const webDavPropfindRateLimit = createRouteRateLimit();
 const API_RATE_LIMIT_MAX = parsePositiveIntegerEnv(
   "API_RATE_LIMIT_MAX",
-  Math.min(ROUTE_RATE_LIMIT_MAX * 10, 1_000_000),
-  1_000_000,
+  Math.min(ROUTE_RATE_LIMIT_MAX * 10, 10_000),
+  10_000,
 );
 const apiRequestRateLimit = rateLimit({
   windowMs: ROUTE_RATE_LIMIT_WINDOW_MS,
@@ -6573,7 +6580,6 @@ app.use((req, res, next) => {
   if (req.secure) res.setHeader("Strict-Transport-Security", "max-age=31536000");
   next();
 });
-app.use(restoreRequestGate.middleware);
 app.use((req, res, next) => {
   if (req.path === "/" || req.path.endsWith(".html")) {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
@@ -6582,12 +6588,6 @@ app.use((req, res, next) => {
   }
   next();
 });
-if ((NODE_ENV === "development" || NODE_ENV === "test")
-  && process.env.ROOTARK_ZK1_CONTENT_CONFIG) {
-  app.get("/zk1-protected-file-lab.html", apiRequestRateLimit, (_req, res) =>
-    res.sendFile(path.join(__dirname, "dev-ui", "zk1-protected-file-lab.html"),
-      { dotfiles: "allow" }));
-}
 app.use(express.static("./public"));
 const loadCurrentUser = (username) => loadUsers().find((user) => user.username === username);
 const loadCurrentAuthenticatedUser = (username) => loadUsers({ failOnDatabaseError: true }).find((user) => user.username === username);
@@ -6604,6 +6604,21 @@ const strictZk10LegacyHttpEgress = requestedZk10LegacyHttpStrict !== ""
 // The account-scoped chunk limiter (possibly SQLite) is deliberately later.
 app.post("/upload-chunk", uploadChunkPeerRateLimit);
 app.use(apiRequestRateLimit);
+app.use(restoreRequestGate.middleware);
+registerReadinessRoutes(app, {
+  getReadiness: () => getDeploymentReadiness({
+    env: process.env,
+    masterKeyFile: SERVER_MASTER_KEY_FILE,
+    cloudStatus: cloudStorage.status(),
+    validateTotp: validateTotpPolicy,
+  }),
+});
+if ((NODE_ENV === "development" || NODE_ENV === "test")
+  && process.env.ROOTARK_ZK1_CONTENT_CONFIG) {
+  app.get("/zk1-protected-file-lab.html", (_req, res) =>
+    res.sendFile(path.join(__dirname, "dev-ui", "zk1-protected-file-lab.html"),
+      { dotfiles: "allow" }));
+}
 app.use((req, res, next) => {
   if (!strictZk10LegacyHttpEgress) return next();
   const simple = (req.method === "POST" || req.method === "PUT")
@@ -7599,7 +7614,7 @@ function handleUploadSingle(req, res, next) {
     const trustedPath = getTrustedUploadStagingPath(req);
     if (trustedPath) fs.rmSync(trustedPath, { force: true });
 
-    res.status(400).json({ error: error.message || "Upload nao concluido" });
+    res.status(400).json({ error: "Upload nao concluido" });
   });
 }
 
@@ -7648,7 +7663,7 @@ function handleChunkUploadSingle(req, res, next) {
     }
     removeAndReleaseChunkUploadIncoming(req);
     req.resume();
-    res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({ error: error.message || "Upload do bloco nao concluido" });
+    res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({ error: "Upload do bloco nao concluido" });
   });
 }
 
@@ -7943,6 +7958,9 @@ function removeChunkUploadIncomingFile(file) {
 function prepareUploadFolder(req, res, next) {
   const folder = getAccessibleFolderOrRespond(req, res, req.query.folderId);
   if (!folder) return;
+  if (!hasWritableFolderContent(req, folder)) {
+    return res.status(403).json({ error: "Permissao negada para editar esta pasta" });
+  }
 
   req.uploadFolder = folder;
   next();
@@ -8279,7 +8297,7 @@ app.get("/files/:name", authenticate, requirePermission("listFiles"), async (req
       folderId: folder.id,
       reason: "hasFileAccess_false",
     });
-    return res.status(403).json({ error: "Acesso negado a este arquivo" });
+    return res.status(404).json({ error: "Arquivo nao encontrado" });
   }
 
   if (getEncryptedFileMetadata(folder.id, name)) {
@@ -8293,7 +8311,7 @@ app.get("/files/:name", authenticate, requirePermission("listFiles"), async (req
   const currentFolder = getFolderById(folder.id);
   if (!currentFolder || !hasFolderAccess(req, currentFolder)) return res.status(404).json({ error: "Pasta nao encontrada" });
   if (!req.user?.permissions?.listFiles || !hasFileAccess(req, currentFolder, name)) {
-    return res.status(403).json({ error: "Acesso negado a este arquivo" });
+    return res.status(404).json({ error: "Arquivo nao encontrado" });
   }
   if (isFileInTrash(folder.id, name)) return res.status(410).json({ error: "Arquivo esta na lixeira" });
   if (getEncryptedFileMetadata(folder.id, name)) return res.status(403).json({ error: "Use a rota de download criptografado para este arquivo" });
@@ -10288,9 +10306,25 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
   let chunkHandoffDurable = false;
   let chunkHandoffPublished = false;
   let chunkFolderLifecycleTimedOut = false;
+  let chunkAuthorizationDenied = false;
   const originalName = path.basename(String(req.body.originalName || ""));
   const chunkIndex = Number(req.body.chunkIndex);
   const totalChunks = Number(req.body.totalChunks);
+
+  if (!refreshAuthenticatedUser(req, res)) {
+    removeAndReleaseChunkUploadIncoming(req);
+    return;
+  }
+  const currentFolder = getFolderById(folderId);
+  if (!currentFolder || !isFolderAvailable(folderId)) {
+    removeAndReleaseChunkUploadIncoming(req);
+    return res.status(404).json({ error: "Pasta nao encontrada" });
+  }
+  if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) {
+    removeAndReleaseChunkUploadIncoming(req);
+    return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
+  }
+  req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(folderId) };
 
   if (!req.file) {
     removeAndReleaseChunkUploadIncoming(req);
@@ -10605,10 +10639,16 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
     let handoffChargeBytes = null;
     try {
       await chunkUploadQuota.withSessionLock(`handoff-folder/${folderId}`, () => runCloudFolderLifecycleMutation(folderId, async () => {
-        if (!refreshAuthenticatedUser(req, res)) return;
+        if (!refreshAuthenticatedUser(req, res)) {
+          chunkAuthorizationDenied = res.statusCode === 401 || res.statusCode === 403;
+          return;
+        }
         const currentFolder = getFolderById(folderId);
         if (!currentFolder || !isFolderAvailable(folderId)) return res.status(404).json({ error: "Pasta nao encontrada" });
-        if (!req.user?.permissions?.upload || !hasFolderAccess(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
+        if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) {
+          chunkAuthorizationDenied = true;
+          return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
+        }
         req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(folderId) };
         finalFileName = getAvailableUploadFileName(metadata.fileName, folderId, true);
         chunkUploadQuota.transition({ operationId: req[CHUNK_UPLOAD_QUOTA_ASSEMBLY_ID], state: "encrypting", chargeBytes: assemblyChargeBytes });
@@ -10688,11 +10728,15 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
       if (publishedPath) fs.rmSync(publishedPath, { force: true });
       removeAndReleaseChunkAssembly(req, sessionDir);
       if (res.headersSent) return;
-      return res.status(error.code === "EEXIST" ? 409 : 400).json({ error: error.code === "EEXIST" ? "O nome de destino mudou durante o envio; reenvie o bloco final." : error.message || "Falha ao criptografar arquivo" });
+      return res.status(error.code === "EEXIST" ? 409 : 400).json({ error: error.code === "EEXIST" ? "O nome de destino mudou durante o envio; reenvie o bloco final." : "Falha ao criptografar arquivo" });
     }
     if (res.headersSent) {
       if (chunkHandoffDurable || chunkHandoffPublished) return;
       if (chunkFolderLifecycleTimedOut) return;
+      if (chunkAuthorizationDenied) {
+        removeAndReleaseChunkAssembly(req, sessionDir);
+        return;
+      }
       fs.rmSync(stagedPath, { force: true });
       if (publishedPath) fs.rmSync(publishedPath, { force: true });
       removeChunkSessionAndReleaseQuota(sessionDir, folderId, uploadId);
@@ -10756,7 +10800,7 @@ const finalizeSimpleUpload = async (req, res) => {
   } catch (error) {
     fs.rmSync(incomingPath, { force: true });
     const status = error.code === "UPLOAD_EXPANDED_SIZE_LIMIT" ? 413 : 400;
-    return res.status(status).json({ error: error.message || "Upload compactado invalido" });
+    return res.status(status).json({ error: "Upload compactado invalido" });
   }
 
   const folderId = req.uploadFolder?.id || ROOT_FOLDER_ID;
@@ -10768,7 +10812,7 @@ const finalizeSimpleUpload = async (req, res) => {
       if (!refreshAuthenticatedUser(req, res)) return;
       let currentFolder = getFolderById(folderId);
       if (!currentFolder || !isFolderAvailable(folderId)) return res.status(404).json({ error: "Pasta nao encontrada" });
-      if (!req.user?.permissions?.upload || !hasFolderAccess(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
+      if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
       req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(folderId) };
       fileName = getAvailableUploadFileName(originalName, folderId, true);
       // This is the authoritative, serialized filename decision. A sync client
@@ -10800,7 +10844,7 @@ const finalizeSimpleUpload = async (req, res) => {
       if (!refreshAuthenticatedUser(req, res)) return;
       currentFolder = getFolderById(folderId);
       if (!currentFolder || !isFolderAvailable(folderId)) return res.status(404).json({ error: "Pasta nao encontrada" });
-      if (!req.user?.permissions?.upload || !hasFolderAccess(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
+      if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
       req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(folderId) };
 
       let encryptionMetadata;
@@ -10839,7 +10883,7 @@ const finalizeSimpleUpload = async (req, res) => {
   } catch (error) {
     fs.rmSync(incomingPath, { force: true });
     if (finalTempPath) fs.rmSync(finalTempPath, { force: true });
-    return res.status(500).json({ error: error.message || "Nao foi possivel finalizar o upload" });
+    return res.status(500).json({ error: "Nao foi possivel finalizar o upload" });
   }
 
   if (res.headersSent) {
@@ -12856,6 +12900,7 @@ registerBackupRoutes(app, {
   auditLog,
   authenticate,
   backupService,
+  backupCreateRequestBudget: backupCreateRateLimit,
   getAuditActor,
   requireBackupAccess,
   revalidateBackupAccess,
@@ -14008,6 +14053,9 @@ app.put("/move", moveRateLimit, authenticate, async (req, res) => {
   if (!hasFileEditAccess(req, fromFolder, name)) {
     return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
   }
+  if (!hasWritableFolderContent(req, toFolder)) {
+    return res.status(403).json({ error: "Permissao negada para editar esta pasta" });
+  }
   if (isFileInTrash(fromFolder.id, name)) return res.status(404).json({ error: "Arquivo nao encontrado" });
   if (isCloudStorageEnabled()) return res.status(503).json({ error: "Movimentacao em nuvem indisponivel ate a reconciliacao segura estar ativa" });
   return runCloudMoveLifecycleMutation(fromFolder.id, toFolder.id, name, async () => {
@@ -14017,7 +14065,7 @@ app.put("/move", moveRateLimit, authenticate, async (req, res) => {
     if (!currentSource || !currentDestination || !isFolderAvailable(currentSource.id) || !isFolderAvailable(currentDestination.id)) {
       return res.status(404).json({ error: "Pasta nao encontrada" });
     }
-    if (!hasFolderAccess(req, currentSource) || !hasFolderAccess(req, currentDestination)) return res.status(403).json({ error: "Acesso negado a esta pasta" });
+    if (!hasFolderAccess(req, currentSource) || !hasWritableFolderContent(req, currentDestination)) return res.status(403).json({ error: "Acesso negado a esta pasta" });
     if (!hasFileEditAccess(req, currentSource, name)) return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
     if (isFileInTrash(currentSource.id, name)) return res.status(404).json({ error: "Arquivo nao encontrado" });
     const sourceFolder = { ...currentSource, ...ensureFolderDirectories(currentSource.id) };
@@ -14028,7 +14076,7 @@ app.put("/move", moveRateLimit, authenticate, async (req, res) => {
     const publishSource = getFolderById(fromFolder.id);
     const publishDestination = getFolderById(toFolder.id);
     if (!publishSource || !publishDestination || !isFolderAvailable(publishSource.id) || !isFolderAvailable(publishDestination.id)) return res.status(404).json({ error: "Pasta nao encontrada" });
-    if (!hasFolderAccess(req, publishSource) || !hasFolderAccess(req, publishDestination) || !hasFileEditAccess(req, publishSource, name)) return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
+    if (!hasFolderAccess(req, publishSource) || !hasWritableFolderContent(req, publishDestination) || !hasFileEditAccess(req, publishSource, name)) return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
     if (isFileInTrash(publishSource.id, name)) return res.status(404).json({ error: "Arquivo nao encontrado" });
     if (!isExistingFile(sourcePath)) return res.status(404).json({ error: "Arquivo nao encontrado" });
 
@@ -14078,6 +14126,21 @@ app.put("/move", moveRateLimit, authenticate, async (req, res) => {
     res.json({ message: "Arquivo movido", fileName: finalName, folderId: destinationFolder.id });
   }, res);
 });
+
+app.use((error, _req, res, next) => {
+  if (res.headersSent) return next(error);
+  const status = Number.isInteger(error?.statusCode) ? error.statusCode : error?.status;
+  const responseStatus = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500;
+  if (responseStatus >= 500) {
+    const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code)
+      ? error.code
+      : "REQUEST_FAILED";
+    console.error(`[http] request failed (${code})`);
+  }
+  return res.status(responseStatus).json({ error: responseStatus >= 500 ? "Internal server error" : "Invalid request" });
+});
+
+app.use((_req, res) => res.status(404).json({ error: "Not found" }));
 
 initData();
 if (!startupRestoreState.restartRequired) {
