@@ -21,3 +21,19 @@ test("syntax validator accepts valid files and rejects invalid or missing files"
   assert.notEqual(run(invalid).status, 0);
   assert.notEqual(run(missing).status, 0);
 });
+
+test("release syntax validator discovers and checks CommonJS .cjs files", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-syntax-cjs-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const scripts = path.join(directory, "scripts");
+  fs.mkdirSync(scripts);
+  const fixtureValidator = path.join(scripts, "validate-syntax.js");
+  const invalidCommonJs = path.join(directory, "invalid.cjs");
+  fs.copyFileSync(validator, fixtureValidator);
+  fs.writeFileSync(invalidCommonJs, "module.exports = ;\n");
+  const initialized = spawnSync("git", ["init", "--quiet"], { cwd: directory, encoding: "utf8" });
+  assert.equal(initialized.status, 0, "the disposable syntax fixture requires a local Git repository");
+
+  const result = spawnSync(process.execPath, [fixtureValidator], { cwd: directory, encoding: "utf8" });
+  assert.notEqual(result.status, 0, "the default release syntax gate must reject invalid .cjs files");
+});

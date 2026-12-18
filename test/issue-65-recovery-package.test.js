@@ -206,6 +206,36 @@ test("roundTripsExactEnvelopeAndDomainSeparatedDigests", async (t) => {
   assert.equal(Buffer.from(envelope.aead.nonce).length, 12);
 });
 
+test("opening a legacy package opts into short-password compatibility without changing new-package policy", async (t) => {
+  const { payload, pinnedWitness, expectedScope } = await fixture();
+  const password = "old-pass";
+  const kdfKey = Buffer.alloc(32, 0x6a);
+  const calls = [];
+  t.mock.method(recoveryKdf, "deriveRecoveryKeyBounded", async (input, options) => {
+    calls.push({ password: input.password, allowLegacyShortPassword: options?.allowLegacyShortPassword === true });
+    return Buffer.from(kdfKey);
+  });
+
+  // The stub represents v1 packages created before the new minimum existed.
+  const envelopeBytes = await createRecoveryPackageV1({ password, payload, pinnedWitness });
+  const opened = await openRecoveryPackageV1({ password, envelopeBytes, expectedScope, pinnedWitness });
+
+  assert.deepEqual(await z.encodeDeterministic(opened), await z.encodeDeterministic(payload));
+  assert.deepEqual(calls, [
+    { password, allowLegacyShortPassword: false },
+    { password, allowLegacyShortPassword: true },
+  ]);
+  kdfKey.fill(0);
+});
+
+test("new recovery packages still reject passwords shorter than twelve characters", async () => {
+  const { payload, pinnedWitness } = await fixture();
+  await assert.rejects(
+    createRecoveryPackageV1({ password: "old-pass", payload, pinnedWitness }),
+    (error) => error.code === "INVALID_RECOVERY_PACKAGE",
+  );
+});
+
 test("roundTripsPackageUsingTheRealBoundedKdfWorker", async () => {
   const { payload, pinnedWitness, expectedScope } = await fixture();
   const envelopeBytes = await createRecoveryPackageV1({ password: "phase-one-password", payload, pinnedWitness });

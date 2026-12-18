@@ -1,4 +1,7 @@
 "use strict";
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(9);
+
 
 // Route-boundary RED/GREEN only: no signed account-wide authority exists in
 // this fixture. Never interpret an HTTP mock as a verified cutover grant.
@@ -44,7 +47,7 @@ async function fixture(t, cutover = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "zk65-w101-cutover-http-"));
   t.after(() => fs.rm(dir, { force: true, recursive: true }));
   const user = {
-    username: "alice", password: bcrypt.hashSync("test-only", 4),
+    username: "alice", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4),
     role: "user", permissions: { listFiles: true, upload: true, delete: true },
     sessionVersion: 0, totpEnabled: false,
   };
@@ -79,7 +82,7 @@ async function fixture(t, cutover = {}) {
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const port = server.address().port;
   const login = await new Promise((resolve, reject) => {
-    const data = Buffer.from(JSON.stringify({ username: "alice", password: "test-only" }));
+    const data = Buffer.from(JSON.stringify({ username: "alice", password: RANDOM_TEST_PASSWORD_1 }));
     const req = http.request({ host: "127.0.0.1", port, path: "/auth/login",
       method: "POST", headers: { "content-type": "application/json", "content-length": data.length },
       signal: AbortSignal.timeout(10_000) }, (res) => {
@@ -109,7 +112,7 @@ const endpoints = [
 
 function endpointBody(method, route) {
   if (method === "GET") return undefined;
-  return route.endsWith("/resume") ? { password: "test-only" } : {};
+  return route.endsWith("/resume") ? { password: RANDOM_TEST_PASSWORD_1 } : {};
 }
 
 test("legacy Sync mode is off by default for a real login JWT", { timeout: 30_000 }, async (t) => {
@@ -117,7 +120,7 @@ test("legacy Sync mode is off by default for a real login JWT", { timeout: 30_00
   assert.equal((await request(f.port, "/sync/v1/objects", "GET", f.token)).status, 200);
   assert.equal((await request(f.port, "/sync/v1/objects/sample", "GET", f.token)).status, 404);
   const resume = await request(f.port, "/sync/v1/devices/device-a/resume", "POST",
-    f.token, { password: "test-only" });
+    f.token, { password: RANDOM_TEST_PASSWORD_1 });
   assert.equal(resume.status, 200, "legacy password-authenticated resume remains functional");
   assert.equal(resume.body.wasPaused, false);
 });

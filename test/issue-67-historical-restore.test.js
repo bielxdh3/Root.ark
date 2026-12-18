@@ -214,10 +214,10 @@ test("#262 P2: v1 signed authorization accepts its original numeric epoch scope"
   const signer = crypto.generateKeyPairSync("ed25519");
   const signature = await zk.signAuthorization(signed, signer.privateKey);
   assert.equal(await zk.verifyAuthorization(signed, signature, signer.publicKey,
-    { epoch: 7 }), true,
+    { epoch: 7, now: 1, claimReplay: async () => true }), true,
   "v1 source epoch 7 and expected numeric epoch 7 must have matching semantics");
   await assert.rejects(zk.verifyAuthorization(signed, signature, signer.publicKey,
-    { epoch: 8 }), (error) => error.code === "SCOPE_MISMATCH");
+    { epoch: 8, now: 1, claimReplay: async () => true }), (error) => error.code === "SCOPE_MISMATCH");
 });
 
 function issue67ZkStaticCoreV2() {
@@ -3716,7 +3716,8 @@ test("#67 P1: captured crypto, Buffer, Hash, HMAC, Cipher, Decipher and nonce pr
       });
     }
     signature = await zk.signAuthorization(manifest, signing.privateKey);
-    verified = await zk.verifyAuthorization(manifest, signature, signing.publicKey);
+    verified = await zk.verifyAuthorization(manifest, signature, signing.publicKey,
+      { now: 1, claimReplay: async () => true });
     coreDigest = await zk.buildManifestCoreDigest(core);
     derived = zk.hkdfSha256({ ikm: key, salt: hkdfSalt, info: aad, length: 32 });
     sealed = zk.aesGcmSeal({ key, nonce, aad, plaintext });

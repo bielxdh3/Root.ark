@@ -1,3 +1,7 @@
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(25);
+const RANDOM_TEST_PASSWORD_2 = randomTestPassword(24);
+
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
@@ -305,7 +309,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   const token = crypto.randomBytes(24).toString("hex");
   const expiredViewerToken = crypto.randomBytes(24).toString("hex");
   const expiredPasswordViewerId = crypto.randomBytes(16).toString("hex");
-  const expiredViewerPasswordHash = bcrypt.hashSync("synthetic-viewer-password", 4);
+  const expiredViewerPasswordHash = bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4);
   const expiredViewerShareExpiresAt = new Date(Date.now() + 60_000).toISOString();
   const port = await getUnusedPort();
   const dataDir = path.join(sandbox, "data");
@@ -375,7 +379,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   const expiredViewerPasswordAccess = await request(port, `/share/${expiredViewerToken}/password`, "POST", {
     origin: `http://127.0.0.1:${port}`,
     "content-type": "application/json",
-  }, JSON.stringify({ password: "synthetic-viewer-password" }));
+  }, JSON.stringify({ password: RANDOM_TEST_PASSWORD_1 }));
   assert.equal(expiredViewerPasswordAccess.status, 200, "valid password access establishes the signed session used by the viewer-expiry regression");
   const expiredViewerPasswordSetCookies = Array.isArray(expiredViewerPasswordAccess.headers["set-cookie"])
     ? expiredViewerPasswordAccess.headers["set-cookie"]
@@ -468,7 +472,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   const rangedPreviewToken = crypto.randomBytes(24).toString("hex");
   const protectedPreviewToken = crypto.randomBytes(24).toString("hex");
   const crossTokenPasswordToken = crypto.randomBytes(24).toString("hex");
-  const protectedPreviewPasswordHash = bcrypt.hashSync("preview-fixture-password", 4);
+  const protectedPreviewPasswordHash = bcrypt.hashSync(RANDOM_TEST_PASSWORD_2, 4);
   const protectedPreviewExpiresAt = new Date(Date.now() + 60_000).toISOString();
   const prototypeViewerToken = crypto.randomBytes(24).toString("hex");
   const prototypeUnmeteredViewerToken = crypto.randomBytes(24).toString("hex");
@@ -900,7 +904,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   const protectedPreviewAccess = await request(port, "/share/" + protectedPreviewToken + "/password", "POST", {
     origin: "http://127.0.0.1:" + port,
     "content-type": "application/json",
-  }, JSON.stringify({ password: "preview-fixture-password" }));
+  }, JSON.stringify({ password: RANDOM_TEST_PASSWORD_2 }));
   assert.equal(protectedPreviewAccess.status, 200, protectedPreviewAccess.body);
   const protectedPreviewSetCookies = Array.isArray(protectedPreviewAccess.headers["set-cookie"])
     ? protectedPreviewAccess.headers["set-cookie"]
