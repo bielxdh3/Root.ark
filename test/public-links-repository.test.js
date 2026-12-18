@@ -257,4 +257,50 @@ test("SQLite enforces public share view and download limits across concurrent pr
   repository.savePublicLinks({ [importedFallbackToken]: importedFallbackLink });
   assert.equal(repository.getPublicLinkByToken(importedFallbackToken), null,
     "a stale whole-map write cannot reactivate a digest-tombstoned link");
+
+  await t.test("a stale digest-keyed save cannot reactivate a legacy-key revoked link", () => {
+    const legacyKeyToken = "5".repeat(48);
+    const managementId = crypto.createHash("sha256").update(legacyKeyToken).digest("hex");
+    const legacyKeyLink = { ...ownedLink, fileName: "legacy-key-revoked.txt" };
+    const staleDigestSnapshot = { [managementId]: legacyKeyLink };
+
+    repository.savePublicLinks({ [legacyKeyToken]: legacyKeyLink });
+    assert.equal(repository.revokePublicLink(legacyKeyToken, "exact-owner").status, "ok");
+    repository.savePublicLinks(staleDigestSnapshot);
+
+    assert.equal(repository.getPublicLinkByToken(legacyKeyToken), null,
+      "the public bearer lookup must honor revocation recorded under the legacy key");
+    assert.equal(getDb().prepare("SELECT 1 FROM public_links WHERE token = ? AND revoked_at IS NULL")
+      .get(managementId), undefined,
+    "a stale digest snapshot must not create a second active storage row");
+    assert.equal(repository.consumePublicLinkQuota(legacyKeyToken, { kind: "view" }).status, "missing");
+  });
+
+  await t.test("legacy-key revocation suppresses an already-active digest alias on reads", () => {
+    const legacyKeyToken = "4".repeat(48);
+    const managementId = crypto.createHash("sha256").update(legacyKeyToken).digest("hex");
+    const now = new Date().toISOString();
+    const link = {
+      ...ownedLink,
+      fileName: "legacy-revocation-read.txt",
+      createdAt: now,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    repository.savePublicLinks({ [legacyKeyToken]: link });
+    assert.equal(repository.revokePublicLink(legacyKeyToken, "exact-owner").status, "ok");
+    getDb().prepare(`INSERT INTO public_links
+      (token, folder_id, file_name, created_by, created_at, expires_at, max_views, views,
+       password_hash, metadata_json, permissions_json, revoked_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(
+      managementId, link.folderId, link.fileName, link.createdBy, link.createdAt,
+      link.expiresAt, link.maxViews, link.views, link.passwordHash, JSON.stringify(link), null
+    );
+
+    assert.deepEqual({
+      lookup: repository.getPublicLinkByToken(legacyKeyToken),
+      quota: repository.consumePublicLinkQuota(legacyKeyToken, { kind: "view" }).status,
+      increment: repository.incrementPublicLinkViews(legacyKeyToken, link),
+    }, { lookup: null, quota: "missing", increment: null });
+  });
 });
