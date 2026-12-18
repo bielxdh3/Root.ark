@@ -1,3 +1,7 @@
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(25);
+const RANDOM_TEST_PASSWORD_2 = randomTestPassword(24);
+
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
@@ -411,7 +415,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   const token = crypto.randomBytes(24).toString("hex");
   const expiredViewerToken = crypto.randomBytes(24).toString("hex");
   const expiredPasswordViewerId = crypto.randomBytes(16).toString("hex");
-  const expiredViewerPasswordHash = bcrypt.hashSync("synthetic-viewer-password", 4);
+  const expiredViewerPasswordHash = bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4);
   const expiredViewerShareExpiresAt = new Date(Date.now() + 60_000).toISOString();
   const port = await getUnusedPort();
   const dataDir = path.join(sandbox, "data");
@@ -483,7 +487,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   const expiredViewerPasswordAccess = await request(port, `/share/${expiredViewerToken}/password`, "POST", {
     origin: `http://127.0.0.1:${port}`,
     "content-type": "application/json",
-  }, JSON.stringify({ password: "synthetic-viewer-password" }));
+  }, JSON.stringify({ password: RANDOM_TEST_PASSWORD_1 }));
   assert.equal(expiredViewerPasswordAccess.status, 200, "valid password access establishes the signed session used by the viewer-expiry regression");
   const expiredViewerPasswordSetCookies = Array.isArray(expiredViewerPasswordAccess.headers["set-cookie"])
     ? expiredViewerPasswordAccess.headers["set-cookie"]
@@ -575,8 +579,8 @@ test("public-share audit logs correlate by token digest without storing the bear
   const unboundPreviewToken = crypto.randomBytes(24).toString("hex");
   const rangedPreviewToken = crypto.randomBytes(24).toString("hex");
   const protectedPreviewToken = crypto.randomBytes(24).toString("hex");
-  const crossShareToken = crypto.randomBytes(24).toString("hex");
-  const protectedPreviewPasswordHash = bcrypt.hashSync("preview-fixture-password", 4);
+  const crossTokenPasswordToken = crypto.randomBytes(24).toString("hex");
+  const protectedPreviewPasswordHash = bcrypt.hashSync(RANDOM_TEST_PASSWORD_2, 4);
   const protectedPreviewExpiresAt = new Date(Date.now() + 60_000).toISOString();
   const prototypeViewerToken = crypto.randomBytes(24).toString("hex");
   const prototypeUnmeteredViewerToken = crypto.randomBytes(24).toString("hex");
@@ -593,7 +597,7 @@ test("public-share audit logs correlate by token digest without storing the bear
     [unboundPreviewToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", expiresAt: new Date(Date.now() + 60_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 2, activeViewers: {} },
     [rangedPreviewToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", expiresAt: new Date(Date.now() + 60_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, activeViewers: {} },
     [protectedPreviewToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", passwordHash: protectedPreviewPasswordHash, expiresAt: protectedPreviewExpiresAt, views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, activeViewers: {} },
-    [crossShareToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", passwordHash: protectedPreviewPasswordHash, expiresAt: protectedPreviewExpiresAt, views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, activeViewers: {} },
+    [crossTokenPasswordToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", passwordHash: protectedPreviewPasswordHash, expiresAt: protectedPreviewExpiresAt, views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, activeViewers: {} },
     [prototypeViewerToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", expiresAt: new Date(Date.now() + 60_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, activeViewers: {} },
     [prototypeUnmeteredViewerToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", expiresAt: new Date(Date.now() + 60_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 0, activeViewers: {} },
     [rangedFileToken]: { folderId: "root", fileName: previewFileName, createdBy: "admin", expiresAt: new Date(Date.now() + 60_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 1, activeViewers: {} },
@@ -825,9 +829,13 @@ test("public-share audit logs correlate by token digest without storing the bear
 
   const timedOutDownloadCalls = [];
   const timedOutDownloadTimers = [];
+  const timedOutDownloadResponses = [
+    { fileName: "shared-audit-fixture.txt", expiresAt: new Date(Date.now() + 60_000).toISOString(), remainingViews: null, remainingDownloads: 1, canPreview: false, size: 24 },
+    { remainingViews: null, remainingDownloads: 0 },
+  ];
   const timedOutDownloadElements = runSharePageScript(sharePage.body, (url, options) => {
     timedOutDownloadCalls.push({ url, options });
-    return Promise.resolve({ status: 200, ok: true, json: async () => ({ fileName: "shared-audit-fixture.txt", expiresAt: new Date(Date.now() + 60_000).toISOString(), remainingViews: null, remainingDownloads: 1, canPreview: false, size: 24 }) });
+    return Promise.resolve({ status: 200, ok: true, json: async () => timedOutDownloadResponses.shift() });
   }, (callback, delayMs) => {
     timedOutDownloadTimers.push({ callback, delayMs });
     return timedOutDownloadTimers.length;
@@ -840,9 +848,16 @@ test("public-share audit logs correlate by token digest without storing the bear
     await timedOutDownloadTimers[attempt].callback();
   }
   assert.equal(timedOutDownloadTimers.length, 80, "the receipt wait stops after the configured 20-second bound");
-  assert.equal(timedOutDownloadCalls.length, 1, "a missing receipt never triggers a stale status query");
-  assert.equal(timedOutDownloadElements.get("downloadButton").disabled, true, "the download button remains disabled until a page reload after timeout");
-  assert.match(timedOutDownloadElements.get("status").textContent, /recarregue a pagina para atualizar os limites/i);
+  assert.equal(timedOutDownloadCalls.length, 2, "a missing receipt triggers one authoritative status refresh after the bounded wait");
+  assert.equal(timedOutDownloadCalls[1].url, `/share/${token}/status`);
+  assert.equal(timedOutDownloadCalls[1].options.method, "POST");
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(timedOutDownloadElements.get("meta").innerHTML.includes("0 downloads restantes"), true,
+    "the status refresh applies the current download limit");
+  assert.equal(timedOutDownloadElements.get("downloadButton").disabled, true,
+    "the exhausted limit remains disabled after fallback confirmation");
+  assert.match(timedOutDownloadElements.get("status").textContent, /limite de downloads atingido/i);
 
   const expiredRefreshResponses = [
     { status: 401, ok: false, json: async () => ({ passwordRequired: true, error: "Senha necessaria." }) },
@@ -1013,7 +1028,7 @@ test("public-share audit logs correlate by token digest without storing the bear
   const protectedPreviewAccess = await request(port, "/share/" + protectedPreviewToken + "/password", "POST", {
     origin: "http://127.0.0.1:" + port,
     "content-type": "application/json",
-  }, JSON.stringify({ password: "preview-fixture-password" }));
+  }, JSON.stringify({ password: RANDOM_TEST_PASSWORD_2 }));
   assert.equal(protectedPreviewAccess.status, 200, protectedPreviewAccess.body);
   const protectedPreviewSetCookies = Array.isArray(protectedPreviewAccess.headers["set-cookie"])
     ? protectedPreviewAccess.headers["set-cookie"]
@@ -1029,13 +1044,13 @@ test("public-share audit logs correlate by token digest without storing the bear
   const passwordCookieExpiresAt = Date.parse(String(protectedPasswordSetCookie).match(/Expires=([^;]+)/i)?.[1] || "");
   assert.ok(Number.isFinite(passwordCookieExpiresAt) && passwordCookieExpiresAt <= Date.parse(protectedPreviewExpiresAt), "password-session cookie cannot outlive its share link");
   const protectedPasswordCookieValue = protectedPasswordCookie.slice(protectedPasswordCookie.indexOf("=") + 1);
-  const crossTokenPasswordAttempt = await request(port, "/share/" + crossShareToken + "/password", "POST", {
+  const crossTokenPasswordAttempt = await request(port, "/share/" + crossTokenPasswordToken + "/password", "POST", {
     origin: "http://127.0.0.1:" + port,
-    cookie: "rootark_share_pwd_" + opaqueShareCookieId(crossShareToken) + "=" + protectedPasswordCookieValue,
+    cookie: "rootark_share_pwd_" + opaqueShareCookieId(crossTokenPasswordToken) + "=" + protectedPasswordCookieValue,
     "content-type": "application/json",
   }, JSON.stringify({ password: "" }));
   assert.equal(crossTokenPasswordAttempt.status, 401, "a valid password session for one share cannot authorize a different share with the same password hash");
-  const crossTokenLinkAfterAttempt = readPublicShare(publicLinksPath, crossShareToken);
+  const crossTokenLinkAfterAttempt = readPublicShare(publicLinksPath, crossTokenPasswordToken);
   assert.equal(crossTokenLinkAfterAttempt.views, 0);
   assert.deepEqual(crossTokenLinkAfterAttempt.activeViewers, {});
   assert.equal(forgedPasswordFileAccess.status, 401, "a client-forged password cookie cannot obtain protected share content");

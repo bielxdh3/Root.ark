@@ -6,6 +6,9 @@ try {
   if (error?.code !== "ENOENT") throw error;
 }
 
+const { parsePort } = require("./services/serverPort");
+const PORT = parsePort(process.env.PORT);
+
 // Refuse explicitly invalid rate-limit storage before importing the service
 // dependency graph. Invalid configuration is a startup security boundary,
 // not something that may wait on background initialization or external I/O.
@@ -190,7 +193,6 @@ if (JWT_SECRET.length < 32 || JWT_SECRET === "rootark_secret_change_in_productio
   throw new Error("JWT_SECRET deve ser definido explicitamente com pelo menos 32 caracteres seguros.");
 }
 validateTotpPolicy();
-const PORT = Number(process.env.PORT || 3000);
 const TRUSTED_PROXIES = parseTrustedProxies(process.env.TRUSTED_PROXIES);
 const SESSION_COOKIE_OPTIONS = { httpOnly: true, sameSite: "lax", secure: isSessionCookieSecure(process.env), path: "/" };
 if (process.env.NODE_ENV === "production" && !SESSION_COOKIE_OPTIONS.secure) {
