@@ -48,5 +48,8 @@
   "overrides": {
     "minimatch": "^11.0.10"
   },
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "yaml": "2.9.1"
+  }
 }

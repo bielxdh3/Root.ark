@@ -10,13 +10,13 @@ const { checkCompleteTap } = require("./no-skip-tap");
 const { removeVerifiedDisposablePg } = require("./verified-anonymous-pg-cleanup");
 
 const root = path.resolve(__dirname, "../..");
-const image = "postgres:18.6-alpine3.24";
+const image = "postgres:18.6-alpine3.24@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5";
 const database = "gatefixture";
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function requirePg18Version(version) {
-  // Container tags are mutable. Refuse a replaced tag which no longer runs
-  // the explicitly approved PostgreSQL 18.6 database release.
+  // The image is pinned by digest. Also refuse a release mismatch if its
+  // reported server version does not match the approved PostgreSQL 18.6 lab.
   if (version !== "18.6") throw Error("ZK65_PG_IMAGE_VERSION_MISMATCH");
   return true;
 }
