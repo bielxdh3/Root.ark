@@ -266,3 +266,69 @@ test("issue 392 archive retention serializes stale snapshots with concurrent arc
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 4 });
   }
 });
+
+test("issue 392 retention keeps a pending audit event readable when archive commit fails", { timeout: 20_000 }, () => {
+  const directory = process.platform === "win32"
+    ? path.join(process.env.LOCALAPPDATA || os.homedir(), `rootark-issue392-audit-rollback-${crypto.randomUUID()}`)
+    : fs.mkdtempSync(path.join(os.tmpdir(), "rootark-issue392-audit-rollback-"));
+  if (process.platform === "win32") ensureWindowsChunkUploadRoot(directory);
+  const databasePath = path.join(directory, "main.sqlite");
+  const event = { id: "pending-retention-event", eventType: "auth.login.failed", severity: "warning",
+    actor: { username: "fixture-user" }, action: "login", result: "failure",
+    timestamp: "2026-12-18T00:00:00.000Z", details: { reason: "fixture" } };
+  const script = `
+    const assert = require("node:assert/strict");
+    const Database = require("better-sqlite3");
+    const database = require(${JSON.stringify(path.join(ROOT, "db"))});
+    require(${JSON.stringify(path.join(ROOT, "db", "migrations.js"))}).runMigrations({ backup: false });
+    const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
+    const event = ${JSON.stringify(event)};
+    audit.ensurePendingAuditDatabase();
+    audit.deferAuditLog(event);
+    const journalPath = database.getDatabasePath() + ".audit-private/pending.sqlite";
+    const journal = new Database(journalPath);
+    journal.exec("CREATE TRIGGER reject_archive BEFORE INSERT ON archived_audit "
+      + "BEGIN SELECT RAISE(ABORT, 'fixture archive failure'); END");
+    journal.close();
+
+    assert.throws(() => audit.archiveAuditLogs([event], { appendOnly: true }), /fixture archive failure/);
+    database.closeDb();
+
+    const reopened = database.getDb();
+    assert.equal(reopened.prepare("SELECT id FROM audit_logs WHERE id=?").get(event.id)?.id, event.id,
+      "a committed primary append must remain the durable copy when the later archive transaction rolls back");
+    assert.equal(audit.loadAuditLogs().logs.filter(({ id }) => id === event.id).length, 1,
+      "the event must remain readable after reopening the SQLite connections");
+    const pending = new Database(journalPath, { readonly: true, fileMustExist: true });
+    try {
+      assert.equal(pending.prepare("SELECT COUNT(*) AS count FROM pending_audit WHERE id=?").get(event.id).count, 0);
+      assert.equal(pending.prepare("SELECT COUNT(*) AS count FROM archived_audit WHERE id=?").get(event.id).count, 0);
+    } finally { pending.close(); }
+
+    const writableJournal = new Database(journalPath);
+    writableJournal.exec("DROP TRIGGER reject_archive");
+    writableJournal.close();
+    audit.archiveAuditLogs([event], { appendOnly: true });
+    database.closeDb();
+    assert.equal(audit.loadArchivedAuditLogs().logs.filter(({ id }) => id === event.id).length, 1,
+      "retrying retention must archive the already-committed event once");
+    database.closeDb();
+  `;
+  try {
+    const result = spawnSync(process.execPath, ["-e", script], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        DB_ENABLED: "true",
+        DB_WRITE_LEGACY_JSON: "false",
+        DATABASE_URL: databasePath,
+      },
+      encoding: "utf8",
+      timeout: 15_000,
+      windowsHide: true,
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 4 });
+  }
+});

@@ -242,14 +242,18 @@ function archiveAuditLogs(logs, { appendOnly = false } = {}) {
   if (!Array.isArray(logs) || !logs.length) return;
   try {
     const primary = getDb();
+    if (appendOnly) {
+      // Commit pending events before sidecar cleanup can outlive an archive rollback.
+      ensureAuditHmacChainForAppend(primary);
+      const found = getAuditChainEventsById(primary, logs.map(({ id }) => id));
+      const needsAppend = logs.filter(({ id }) => !found.has(id) || found.get(id).source === "pending");
+      if (needsAppend.length) appendAuditLogs(needsAppend);
+    }
     primary.transaction(() => {
       assertNoStrictAuditRestore();
       let known;
       if (appendOnly) {
         ensureAuditHmacChainForAppend(primary);
-        const found = getAuditChainEventsById(primary, logs.map(({ id }) => id));
-        const needsAppend = logs.filter(({ id }) => !found.has(id) || found.get(id).source === "pending");
-        if (needsAppend.length) appendAuditLogs(needsAppend);
         known = new Map([...getAuditChainEventsById(primary, logs.map(({ id }) => id))]
           .map(([id, entry]) => [id, entry.log]));
       } else {
