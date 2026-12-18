@@ -570,6 +570,7 @@ test("public-share management requires a radio choice before dialog confirmation
     "async function managePublicShares() {",
     "\n  async function previewFile(",
   )})`, {
+    shareManagementActive: false,
     api: { get: async () => ({ shares: [{ id: "opaque-id", fileName: "report.txt" }] }) },
     dialogConfirm: async (options) => { dialogs.push(options); return null; },
     esc: (value) => String(value == null ? "" : value),
@@ -584,6 +585,69 @@ test("public-share management requires a radio choice before dialog confirmation
   assert.match(dialogs[0].content, /Escolha um link para revogar/);
   assert.match(dialogs[0].content, /<input id="managed-share-0" type="radio" name="shareId" value="opaque-id" required>/,
     "native form validation keeps the dialog open until a link is selected");
+});
+
+test("public-share management blocks reentry until its first flow exits", async () => {
+  const firstId = "a".repeat(64);
+  const secondId = "b".repeat(64);
+  const dialogs = [];
+  const deletes = [];
+  let readCount = 0;
+  let resolveFirstConfirmation;
+  let markConfirmationShown;
+  const confirmationShown = new Promise((resolve) => { markConfirmationShown = resolve; });
+  const shares = [firstId, secondId].map((id) => ({ id, fileName: "report.txt" }));
+  const managePublicShares = vm.runInNewContext(`(${extractFunction(
+    workspaceSource,
+    "async function managePublicShares() {",
+    "\n  async function previewFile(",
+  )})`, {
+    shareManagementActive: false,
+    api: {
+      get: async () => {
+        readCount += 1;
+        return { shares: readCount <= 2 ? [shares[readCount - 1]] : [] };
+      },
+      delete: async (path) => deletes.push(path),
+    },
+    date: () => "18/12/2026",
+    dialogConfirm: async (options) => {
+      dialogs.push(options);
+      if (dialogs.length === 1) return { get: () => firstId };
+      if (dialogs.length === 2) {
+        markConfirmationShown();
+        return new Promise((resolve) => { resolveFirstConfirmation = resolve; });
+      }
+      if (dialogs.length === 3) {
+        // A second flow submitting its list would resolve the first dialog too.
+        resolveFirstConfirmation?.({ get: () => secondId });
+        return { get: () => secondId };
+      }
+      return false;
+    },
+    esc: (value) => String(value == null ? "" : value),
+    reportError: (error) => { throw error; },
+    ui: { toast() {} },
+  });
+
+  const firstFlow = managePublicShares();
+  await Promise.race([
+    confirmationShown,
+    firstFlow.then(() => { throw new Error("the first flow exited before showing its confirmation"); }),
+  ]);
+  const reenteredFlow = managePublicShares();
+  await reenteredFlow;
+  const readsWhileFirstFlowWasOpen = readCount;
+  const dialogsWhileFirstFlowWasOpen = dialogs.length;
+  resolveFirstConfirmation(false);
+  await firstFlow;
+
+  assert.equal(readsWhileFirstFlowWasOpen, 1, "reentry must be blocked before a second GET");
+  assert.equal(dialogsWhileFirstFlowWasOpen, 2, "the pending confirmation must stay the only open flow");
+  assert.deepEqual(deletes, [], "a list selection must not confirm the pending revocation");
+
+  await managePublicShares();
+  assert.equal(readCount, 2, "the guard is released after the first flow exits");
 });
 
 test("owner can distinguish duplicate share rows in selection and confirmation", async () => {
@@ -607,6 +671,7 @@ test("owner can distinguish duplicate share rows in selection and confirmation",
     "async function managePublicShares() {",
     "\n  async function previewFile(",
   )})`, {
+    shareManagementActive: false,
     api: {
       get: async () => ({ shares: readCount++ === 0 ? duplicateShares : [] }),
       delete: async (path) => deletes.push(path),

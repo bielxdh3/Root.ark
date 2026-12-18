@@ -739,6 +739,8 @@
     } catch (error) { reportError(error); }
   }
 
+  let shareManagementActive = false;
+
   async function shareFile(name, folderId) {
     const form = await dialogConfirm({ title: "Criar link público", eyebrow: "COMPARTILHAR ARQUIVO", confirmLabel: "Gerar link", content: '<p>Qualquer pessoa com o link poderá acessar o arquivo dentro dos limites definidos.</p><label class="field-row"><span>Expira em</span><select class="field" name="expiresInMinutes"><option value="15">15 minutos</option><option value="60" selected>1 hora</option><option value="1440">24 horas</option><option value="10080">7 dias</option></select></label><label class="field-row"><span>Visualizações máximas (0 = ilimitadas)</span><input class="field" name="maxViews" type="number" min="0" max="1000" value="0"></label><label class="field-row"><span>Downloads máximos (0 = ilimitados)</span><input class="field" name="maxDownloads" type="number" min="0" max="1000" value="0"></label><label class="field-row"><span>Senha opcional</span><input class="field" name="password" type="password" autocomplete="new-password"></label>' });
     if (!form) return;
@@ -759,6 +761,8 @@
   }
 
   async function managePublicShares() {
+    if (shareManagementActive) return;
+    shareManagementActive = true;
     try {
       while (true) {
         const response = await api.get("/share/manage");
@@ -805,6 +809,7 @@
         ui.toast("Link público revogado.", "success");
       }
     } catch (error) { reportError(error); }
+    finally { shareManagementActive = false; }
   }
 
   async function previewFile(name, scope, folderId) {
