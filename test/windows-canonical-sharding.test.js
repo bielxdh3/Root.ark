@@ -77,6 +77,7 @@ test("Windows canonical tests keep non-ASCII child console output out of TAP fra
   const fixturePath = path.join(dir, "unicode-stdout.test.js");
   fs.writeFileSync(fixturePath, fixture);
   const env = canonicalWindowsTestEnvironment({ ...process.env }, process.platform, dir);
+  delete env.ROOTARK_TEST_WORKER_STDOUT_REDIRECT;
   delete env.NODE_TEST_CONTEXT;
   const args = ["--test", ...canonicalTestArgs([]).slice(2), fixturePath];
   const result = spawnSync(process.execPath, args, { cwd: ROOT, env, encoding: "utf8", timeout: 30_000 });
