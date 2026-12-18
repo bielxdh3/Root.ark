@@ -2676,7 +2676,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
           }
           attempts += 1;
           if (attempts >= 80) {
-            status.textContent = "O servidor ainda nao confirmou o download. Recarregue a pagina para atualizar os limites.";
+            refreshShareAccess().finally(() => { downloadReceiptPending = false; });
             return;
           }
           setTimeout(waitForDownloadReceipt, 250);

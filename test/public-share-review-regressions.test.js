@@ -151,6 +151,22 @@ function currentPublicShareStatusHandler({ token, link, alias }) {
   return handler;
 }
 
+function currentPublicSharePageScript() {
+  const render = vm.runInNewContext(`(() => {
+    ${extractNextFunction(serverSource, "function publicShareTokenDigest(token) {")}
+    ${extractFunction(
+      serverSource,
+      "function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {",
+      "\nfunction buildPublicShareUrl",
+    )}
+    return renderPublicSharePage;
+  })()`, { crypto });
+  const html = render("a".repeat(48), "test-nonce");
+  const script = html.match(/<script nonce="test-nonce">([\s\S]*?)<\/script>/);
+  assert.ok(script, "rendered share page should include its client script");
+  return script[1];
+}
+
 function currentPublicShareRevokeHandler({ publicLinksRepository, publicLinksFile, fileSystem = fs, auditEvents, broadcasts }) {
   const routeStart = serverSource.indexOf('app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission("listFiles"), (req, res) => {');
   assert.notEqual(routeStart, -1, "missing public-share management revoke route");
@@ -407,6 +423,78 @@ test("capability status refresh reads a JSON storage key only through a validate
   handler({ params: { token }, headers: {} }, rawKeyResponse);
   assert.equal(rawKeyResponse.statusCode, 404,
     "the internal storage key must remain unavailable as a public share token");
+});
+
+test("public-share download confirmation refreshes limits when the receipt cookie is unavailable", async () => {
+  const token = "a".repeat(48);
+  const accessPayload = {
+    fileName: "report.txt",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    permissions: ["view", "preview", "download"],
+    canPreview: true,
+    remainingViews: 2,
+    remainingDownloads: 2,
+  };
+  const refreshedLimits = { remainingViews: 2, remainingDownloads: 1 };
+  const timers = [];
+  const requests = [];
+  const elements = new Map();
+  const makeElement = () => {
+    const classes = new Set();
+    return {
+      listeners: {},
+      classList: {
+        add: (name) => classes.add(name),
+        remove: (name) => classes.delete(name),
+        toggle(name, force) {
+          if (force) classes.add(name);
+          else classes.delete(name);
+        },
+      },
+      dataset: {},
+      addEventListener(name, callback) { this.listeners[name] = callback; },
+      focus() {},
+      replaceChildren() {},
+    };
+  };
+  const getElementById = (id) => {
+    if (!elements.has(id)) elements.set(id, makeElement());
+    return elements.get(id);
+  };
+
+  vm.runInNewContext(currentPublicSharePageScript(), {
+    document: { cookie: "", getElementById },
+    window: {
+      location: { href: `https://example.test/share/${token}`, hash: "", origin: "https://example.test" },
+      history: { replaceState() {} },
+    },
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      const body = url.endsWith("/status") ? refreshedLimits : accessPayload;
+      return { ok: true, status: 200, json: async () => body };
+    },
+    setTimeout: (callback) => { timers.push(callback); },
+  });
+
+  await new Promise((resolve) => setImmediate(resolve));
+  const downloadButton = getElementById("downloadButton");
+  const submit = getElementById("shareDownloadForm").listeners.submit;
+  assert.equal(typeof submit, "function");
+  submit({ preventDefault() {} });
+
+  let polls = 0;
+  while (timers.length > 0 && polls < 100) {
+    timers.shift()();
+    polls += 1;
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.ok(requests.some(({ url }) => url === `/share/${token}/status`),
+    "the client should use the status endpoint after the receipt cookie is not observed");
+  assert.equal(downloadButton.disabled, false,
+    "a successful status refresh should re-enable downloads while quota remains");
+  assert.match(getElementById("meta").innerHTML, /1 downloads restantes/,
+    "the UI should show the refreshed remaining download count");
 });
 
 test("share management confirms a durable fallback revoke when JSON cleanup fails", () => {

@@ -953,6 +953,7 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 
 ### 2026-12-17 review follow-up — PR #434
 
+- [TRANSITION COMPATIBILITY] Pages rendered after this update use the existing `/status` request to refresh quotas when the opaque download-receipt cookie is not observed. A tab that already loaded older HTML keeps its old cookie-name lookup; reload it to receive the status-query fallback before another download attempt.
 - [IMPLEMENTED / LOCAL VALIDATION] Digest-only legacy-link revocation now records an SQLite management-digest tombstone. Reads, quota imports, and stale whole-map saves honor it. `node --test test/public-links-repository.test.js` passed, and the owner HTTP revocation/tombstone regression passed 1/1.
 - [IMPLEMENTED / LOCAL VALIDATION] Capability password sessions now use the stable alias identity for new cookies and preserve still-valid prior cookies across JSON key rekeying with authenticated encryption. Audit events use a stable non-authorizing identifier across raw and stored token forms. The duplicate-link manager shows a matching identifier during creation, selection, and confirmation. `node --test test/public-share-review-regressions.test.js` passed 10/10.
 - [HOSTED VALIDATION PENDING] Exact-head CI and OrcAuditor review remain pending for the pushed follow-up. The PR and Issue #68 remain open; this checkpoint does not claim production, multi-host, or recipient-bound acceptance.
