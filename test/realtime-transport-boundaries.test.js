@@ -437,13 +437,18 @@ test("WebDAV stops dispatch when the TOTP policy becomes invalid after startup",
 });
 
 test("WebDAV enabled MOVE preserves same-folder files and fails closed for hostile destinations", { timeout: 20_000 }, async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-webdav-move-"));
+  const dir = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-webdav-move-"));
   fs.mkdirSync(path.join(dir, "data"));
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: { upload: true }, sessionVersion: 0 }]));
   fs.mkdirSync(path.join(dir, "uploads"));
   fs.writeFileSync(path.join(dir, "uploads", "source.txt"), "source");
   fs.writeFileSync(path.join(dir, "uploads", "replace.txt"), "replacement");
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
+  const chunkRoot = path.join(dir, "temp", ".chunks");
+  if (process.platform === "win32") {
+    fs.mkdirSync(path.dirname(chunkRoot), { recursive: true });
+    ensureWindowsChunkUploadRoot(chunkRoot);
+  }
   const portNumber = await port();
   const journalRenameRetryMarker = path.join(dir, "journal-rename-retry-injected.txt");
   const childBootstrap = `

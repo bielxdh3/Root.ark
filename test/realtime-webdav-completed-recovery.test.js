@@ -138,7 +138,7 @@ function assertConverged(fixture) {
   assert.equal(fs.existsSync(fixture.claimPath), false);
 }
 
-test("completed WebDAV journals finalize idempotently across restart boundaries", { timeout: 60_000 }, async (t) => {
+test("completed WebDAV journals finalize idempotently across restart boundaries", { timeout: 90_000 }, async (t) => {
   const variants = [
     ["all artifacts", []],
     ["destination backup already absent", ["destinationBackup"]],

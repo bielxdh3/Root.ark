@@ -117,14 +117,14 @@ Targets: minSdk 29 (proposed in the architecture doc, owner to confirm), compile
 ## Build requirements
 
 - JDK 17
-- Android SDK with the base `platforms;android-35` package (not an extension-only platform) and `build-tools;34.0.0` plus `build-tools;35.0.0`. AGP 8.7.3 may resolve 34.0.0 even when 35.0.0 is installed. Install the packages through Android Studio's SDK Manager or `sdkmanager` and review any required SDK license prompts.
-- A Gradle 8.10.2 distribution (the version used by CI), or Android Studio configured to use that version.
+- Android SDK with the base `platforms;android-35` package (not an extension-only platform) and `build-tools;34.0.0` plus `build-tools;35.0.0`. AGP 8.8.2 may resolve 34.0.0 even when 35.0.0 is installed. Install the packages through Android Studio's SDK Manager or `sdkmanager` and review any required SDK license prompts.
+- A Gradle 8.14 distribution (the version used by CI), or Android Studio configured to use that version.
 
-The Gradle wrapper (`gradlew`, `gradle/wrapper/`) is not checked in. Generate it once with a local Gradle 8.10+ install:
+The Gradle wrapper (`gradlew`, `gradle/wrapper/`) is not checked in. Generate it once with a local Gradle 8.14+ install:
 
 ```
 cd android
-gradle wrapper --gradle-version 8.10.2
+gradle wrapper --gradle-version 8.14
 ```
 
 Then:
@@ -141,7 +141,7 @@ On Windows PowerShell, run the same build after generating the wrapper:
 .\gradlew.bat :core:test :app:assembleDebug
 ```
 
-Alternatively, with Gradle 8.10.2 already installed, run the same task pair as CI directly from `android/` without generating a wrapper:
+Alternatively, with Gradle 8.14 already installed, run the same task pair as CI directly from `android/` without generating a wrapper:
 
 ```
 gradle --no-daemon :core:test :app:assembleDebug
