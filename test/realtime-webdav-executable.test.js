@@ -1,3 +1,6 @@
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(8);
+
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
@@ -34,7 +37,7 @@ function createWebDavFixture(prefix) {
   const dir = fs.mkdtempSync(path.join(fixtureBase, prefix));
   fs.mkdirSync(path.join(dir, "data"));
   fs.mkdirSync(path.join(dir, "uploads"));
-  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync("password", 10), role: "admin", permissions: { upload: true }, sessionVersion: 0 }]));
+  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: { upload: true }, sessionVersion: 0 }]));
   try { fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction"); } catch {}
   return dir;
 }
@@ -49,7 +52,7 @@ test("PROPFIND rejects malformed and unsupported non-empty bodies while empty re
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
   await ready(child, port, t.signal);
-  const authorization = `Basic ${Buffer.from("agent:password").toString("base64")}`;
+  const authorization = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   assert.equal((await request(port, "/dav", { method: "PROPFIND", headers: { authorization, "content-type": "application/xml" }, body: "<broken" })).status, 400);
   assert.equal((await request(port, "/dav", { method: "PROPFIND", headers: { authorization, "content-type": "application/json" }, body: "{}" })).status, 400);
   assert.equal((await request(port, "/dav", { method: "PROPFIND", headers: { authorization, depth: "0" } })).status, 207);
@@ -61,7 +64,7 @@ test("chunked PUT over the byte limit removes its staging artifact", { timeout: 
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
   await ready(child, port, t.signal);
-  const authorization = `Basic ${Buffer.from("agent:password").toString("base64")}`;
+  const authorization = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   const result = await request(port, "/dav/too-large.bin", { method: "PUT", headers: { authorization }, body: Buffer.alloc(8 * 1024 * 1024 + 1) });
   assert.equal(result.status, 413);
   const incoming = path.join(dir, "temp", ".incoming");
@@ -75,7 +78,7 @@ test("aborted PUT removes its incoming staging file", { timeout: 20_000 }, async
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
   await ready(child, port, t.signal);
-  const authorization = `Basic ${Buffer.from("agent:password").toString("base64")}`;
+  const authorization = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   await new Promise((resolve) => {
     const req = http.request({ host: "127.0.0.1", port, path: "/dav/aborted.bin", method: "PUT", headers: { authorization, "transfer-encoding": "chunked" } });
     req.once("error", () => resolve());
@@ -289,7 +292,7 @@ test("configured WebSocket rate boundary is enforced at runtime", { timeout: 20_
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port, { WEBDAV_ENABLED: "false", REALTIME_MAX_MESSAGES_PER_WINDOW: "2", REALTIME_RATE_WINDOW_MS: "1000" }), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
   await ready(child, port, t.signal);
-  const body = JSON.stringify({ username: "agent", password: "password" });
+  const body = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_1 });
   const login = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, body });
   const cookie = login.headers["set-cookie"].map((item) => item.split(";", 1)[0]).join("; ");
   const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie }, origin: `http://127.0.0.1:${port}` });
@@ -317,7 +320,7 @@ test("file rename notifies active workspace sessions over WebSocket", { timeout:
   });
   await ready(child, port, t.signal);
 
-  const loginBody = JSON.stringify({ username: "agent", password: "password" });
+  const loginBody = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_1 });
   const login = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(loginBody) }, body: loginBody });
   assert.equal(login.status, 200);
   const cookies = login.headers["set-cookie"].map((item) => item.split(";", 1)[0]);
