@@ -38,6 +38,9 @@ const EXTRA_SOURCES = Object.freeze([
   // never treated as proof of file provenance or legacy cutover readiness.
   { kind: "sync-resume-grants", table: "sync_resume_factor_spend_grant", columns: ["username", "replay_digest", "code_mac", "device_id", "pause_fence", "committed_at"], order: "username, replay_digest", json: [] },
 ]);
+const AUDIT_CHAIN_MIGRATION_VERSION = 12;
+const AUDIT_CHAIN_TABLES = new Set(["audit_chain_state", "audit_chain_enrollment"]);
+const AUDIT_CHAIN_COLUMNS = new Set(["seq", "prev_hash", "hmac"]);
 const FTS_SHADOW = Object.freeze(["data", "idx", "content", "docsize", "config"]
   .map((suffix) => `file_search_index_${suffix}`));
 const KNOWN_TABLES = new Set([...SOURCES, ...EXTRA_SOURCES].map((entry) => entry.table)
@@ -141,16 +144,29 @@ function inspectTable(db, source, secret, extra = false) {
 }
 
 function inspectRegisteredSqlCoverage(db, secret, originalObservations) {
+  const schemaVersion = db.prepare("SELECT MAX(version) AS version FROM schema_migrations").get()?.version;
+  if (!Number.isSafeInteger(schemaVersion) || schemaVersion < 1
+    || schemaVersion > AUDIT_CHAIN_MIGRATION_VERSION) refuse();
+  const auditChainInstalled = schemaVersion >= AUDIT_CHAIN_MIGRATION_VERSION;
+  const extraSources = auditChainInstalled ? EXTRA_SOURCES : EXTRA_SOURCES
+    .filter((source) => !AUDIT_CHAIN_TABLES.has(source.table))
+    .map((source) => source.table === "audit_logs"
+      ? { ...source, columns: source.columns.filter((column) => !AUDIT_CHAIN_COLUMNS.has(column)) }
+      : source);
+  const registeredSources = [...SOURCES, ...extraSources];
   const schema = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','view','trigger') ORDER BY name")
     .all();
   if (schema.length > 128 || schema.some((entry) =>
     entry.type !== "table" || !KNOWN_TABLES.has(entry.name)
       || (typeof entry.sql !== "string" && !entry.name.startsWith("sqlite_")))) refuse();
+  if (!auditChainInstalled && schema.some((entry) => AUDIT_CHAIN_TABLES.has(entry.name))) refuse();
   const found = new Set(schema.map((entry) => entry.name));
-  if ([...SOURCES, ...EXTRA_SOURCES].some((source) => !found.has(source.table))
+  if (registeredSources.some((source) => !found.has(source.table))
     || FTS_SHADOW.some((name) => !found.has(name))) refuse();
   for (const [table, spec] of Object.entries(KNOWN_COLUMNS)) {
-    const known = new Set(spec.split(" "));
+    if (!auditChainInstalled && AUDIT_CHAIN_TABLES.has(table)) continue;
+    const known = new Set(spec.split(" ").filter((column) =>
+      auditChainInstalled || table !== "audit_logs" || !AUDIT_CHAIN_COLUMNS.has(column)));
     const actual = db.prepare(`PRAGMA table_info("${table}")`).all();
     if (!actual.length || actual.some((column) => !known.has(column.name))) refuse();
   }
@@ -159,7 +175,7 @@ function inspectRegisteredSqlCoverage(db, secret, originalObservations) {
   // Validate declared FKs even when the writer had foreign_keys=OFF. This
   // cannot establish the correctness of application references without FKs.
   if (db.prepare("PRAGMA foreign_key_check").get() !== undefined) refuse();
-  const extras = EXTRA_SOURCES.map((source) => inspectTable(db, source, secret, true));
+  const extras = extraSources.map((source) => inspectTable(db, source, secret, true));
   const fingerprint = crypto.createHmac("sha256", secret)
     .update("rootark-zk1-live-legacy-registered-sql/v1\0")
     .update(JSON.stringify(schema.map((row) => [row.type, row.name, row.sql])))
