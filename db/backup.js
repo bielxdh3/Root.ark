@@ -37,12 +37,15 @@ function backupDatabase(options = {}) {
     return { skipped: true, reason: "database_not_found", databasePath };
   }
 
-  fs.mkdirSync(backupsDir, { recursive: true });
+  // VACUUM INTO uses the process umask, so keep its destination private before file creation.
+  fs.mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") fs.chmodSync(backupsDir, 0o700);
   const backupPath = path.join(backupsDir, `rootark-${getTimestamp()}.sqlite`);
   const source = new Database(databasePath, { readonly: true, fileMustExist: true });
   try {
     const quotedBackupPath = backupPath.replace(/'/g, "''");
     source.exec(`VACUUM INTO '${quotedBackupPath}'`);
+    if (process.platform !== "win32") fs.chmodSync(backupPath, 0o600);
   } finally {
     source.close();
   }

@@ -37,3 +37,35 @@ test("issue 392 F167 creates a standalone SQLite snapshot that includes committe
     snapshot.close();
   }
 });
+
+test("SQLite backup files keep private Unix modes under umask 022", {
+  skip: process.platform === "win32",
+}, (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-f167-sqlite-backup-mode-"));
+  const databasePath = path.join(directory, "private.sqlite");
+  const backupsDir = path.join(directory, "backups");
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  const previousUmask = process.umask(0o022);
+  try {
+    fs.mkdirSync(backupsDir);
+    const source = new Database(databasePath);
+    try {
+      source.exec("CREATE TABLE proof (value TEXT NOT NULL);");
+    } finally {
+      source.close();
+    }
+    fs.chmodSync(databasePath, 0o600);
+    assert.equal(fs.statSync(databasePath).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(backupsDir).mode & 0o777, 0o755);
+
+    const result = backupDatabase({ databasePath, backupsDir });
+    assert.equal(result.skipped, false);
+    assert.equal(fs.statSync(result.backupPath).mode & 0o777, 0o600,
+      "SQLite snapshot must stay private under a permissive process umask");
+    assert.equal(fs.statSync(backupsDir).mode & 0o777, 0o700,
+      "SQLite backup directory must stay private under a permissive process umask");
+  } finally {
+    process.umask(previousUmask);
+  }
+});
