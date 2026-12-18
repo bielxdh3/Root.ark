@@ -19,6 +19,25 @@ function validConfig(masterKeyFile) {
   });
 }
 
+function readyResponse({ env = {}, masterKeyFile } = {}) {
+  const routes = {};
+  resilience.registerReadinessRoutes({ get(route, ...handlers) { routes[route] = handlers.at(-1); } }, {
+    getReadiness: () => resilience.getDeploymentReadiness({
+      env: { NODE_ENV: "production", JWT_SECRET: "j".repeat(32), TOTP_POLICY: "optional", ...env },
+      masterKeyFile,
+      cloudStatus: { provider: "local", enabled: false },
+      validateTotp: () => ({ mode: "optional" }),
+    }),
+  });
+  const response = {
+    statusCode: 200,
+    status(code) { this.statusCode = code; return this; },
+    json(value) { this.value = value; },
+  };
+  routes["/ready"]({}, response);
+  return response;
+}
+
 test("readiness fails closed for missing critical configuration and accepts a complete local profile", () => {
   const missing = resilience.getDeploymentReadiness({
     env: { JWT_SECRET: "short" },
@@ -31,7 +50,7 @@ test("readiness fails closed for missing critical configuration and accepts a co
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-phase14-config-"));
   try {
     const masterKeyFile = path.join(directory, "master.key");
-    fs.writeFileSync(masterKeyFile, "a".repeat(64));
+    fs.writeFileSync(masterKeyFile, "a".repeat(64), { mode: 0o600 });
     assert.equal(validConfig(masterKeyFile).ok, true);
     assert.equal(resilience.getDeploymentReadiness({ env: { JWT_SECRET: "x".repeat(32), TOTP_POLICY: "optional" }, masterKeyFile, cloudStatus: { provider: "s3", enabled: true, s3: {} }, validateTotp: () => ({}) }).checks.provider, "missing_or_invalid");
   } finally {
@@ -52,6 +71,74 @@ test("deployment readiness fails when the session cookie would not be Secure", (
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("/ready rejects a legacy persisted master key with POSIX mode 0644", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-master-key-readiness-mode-"));
+  const masterKeyFile = path.join(directory, "server-master.key");
+  const keyBytes = "c".repeat(64);
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  let keyDescriptor = null;
+  try {
+    fs.writeFileSync(masterKeyFile, keyBytes, { mode: 0o600 });
+    fs.chmodSync(masterKeyFile, 0o644);
+    keyDescriptor = fs.openSync(masterKeyFile, "r");
+    const modeBeforeProbe = fs.fstatSync(keyDescriptor).mode & 0o777;
+    assert.notEqual(modeBeforeProbe, 0o600);
+
+    Object.defineProperty(process, "platform", { ...platformDescriptor, value: "linux" });
+    const response = readyResponse({ masterKeyFile });
+
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.value.checks.masterKey, "missing_or_invalid");
+    assert.equal(fs.readFileSync(keyDescriptor, "utf8"), keyBytes);
+    assert.equal(fs.fstatSync(keyDescriptor).mode & 0o777, modeBeforeProbe);
+  } finally {
+    if (keyDescriptor !== null) fs.closeSync(keyDescriptor);
+    Object.defineProperty(process, "platform", platformDescriptor);
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("/ready uses runtime precedence for invalid environment keys", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-master-key-readiness-precedence-"));
+  const masterKeyFile = path.join(directory, "server-master.key");
+  try {
+    fs.writeFileSync(masterKeyFile, "d".repeat(64), { mode: 0o600 });
+    const response = readyResponse({ env: { SERVER_MASTER_KEY: "invalid" }, masterKeyFile });
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.value.checks.masterKey, "missing_or_invalid");
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("/ready rejects non-canonical Base64 master keys accepted by a permissive decode", () => {
+  const nonCanonical = "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWF=";
+  assert.equal(Buffer.from(nonCanonical, "base64").length, 32);
+  assert.notEqual(Buffer.from(nonCanonical, "base64").toString("base64"), nonCanonical);
+
+  const response = readyResponse({ env: { SERVER_MASTER_KEY: nonCanonical } });
+  assert.equal(response.statusCode, 503);
+  assert.equal(response.value.checks.masterKey, "missing_or_invalid");
+});
+
+test("/ready does not create a missing persisted master key", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-master-key-readiness-no-create-"));
+  const masterKeyFile = path.join(directory, "server-master.key");
+  try {
+    const response = readyResponse({ masterKeyFile });
+    assert.equal(response.statusCode, 503);
+    assert.equal(fs.existsSync(masterKeyFile), false);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("share cookie policy remains Secure behind a proxy when deployment requires it", () => {
+  assert.equal(resilience.isShareCookieSecure({ secure: false }, { SESSION_COOKIE_SECURE: "true" }), true);
+  assert.equal(resilience.isShareCookieSecure({ secure: true }, { NODE_ENV: "development" }), true);
+  assert.equal(resilience.isShareCookieSecure({ secure: false }, { NODE_ENV: "development" }), false);
 });
 
 test("provider errors are bounded to safe categories without provider secrets", () => {

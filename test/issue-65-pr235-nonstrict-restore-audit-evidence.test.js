@@ -118,7 +118,8 @@ const makeEvent = (id, eventType = "auth.login.failed") => ({
         .run(JSON.stringify(makeEvent("A-before-backup", "auth.login.success")), "A-before-backup");
     } finally { journal.close(); }
   } else if (scenario === "late-divergent") {
-    audit.saveAuditLogs({ logs: [makeEvent("A-before-backup", "auth.login.success")] });
+    getDb().prepare("UPDATE audit_logs SET event_type=? WHERE id=?")
+      .run("auth.login.success", "A-before-backup");
   } else if (scenario === "oversized") {
     audit.saveAuditLogs({ logs: [{ ...makeEvent("B-after-backup"),
       details: { payload: "Z".repeat(70 * 1024) } }] });

@@ -55,6 +55,12 @@ test("realWorkerReturns32ByteKeyUnderFixedProfile", async () => {
   key.fill(0);
 });
 
+test("opens legacy recovery packages with short passwords under the same bounded Argon2 profile", async () => {
+  const key = await deriveRecoveryKeyBounded({ password: "legacy-pass", salt }, { allowLegacyShortPassword: true });
+  assert.equal(key.length, 32);
+  key.fill(0);
+});
+
 test("returnsKdfBusyWithoutQueueingSecondDerivation", async (t) => {
   let worker;
   let starts = 0;
@@ -136,11 +142,16 @@ test("mapsWorkerStartupErrorExitTimeoutAndAllocationFailureToRecoveryKdfFailed",
 
 test("rejectsInvalidPasswordAndSaltBeforeStartingWorker", async (t) => {
   let starts = 0;
-  t.mock.method(workerThreads, "Worker", fakeWorkerClass(() => {
+  t.mock.method(workerThreads, "Worker", fakeWorkerClass((worker) => {
     starts += 1;
+    setImmediate(() => worker.emit("error", new Error("unexpected worker start")));
   }));
 
   await assert.rejects(deriveRecoveryKeyBounded({ password: "", salt }));
+  await assert.rejects(
+    deriveRecoveryKeyBounded({ password: "short", salt }),
+    (error) => error instanceof RootarkZkError && error.code === "INVALID_RECOVERY_PACKAGE",
+  );
   await assert.rejects(deriveRecoveryKeyBounded({ password: "x".repeat(1025), salt }));
   await assert.rejects(deriveRecoveryKeyBounded({ password, salt: Buffer.alloc(15) }));
   assert.equal(starts, 0);

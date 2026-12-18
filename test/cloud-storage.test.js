@@ -212,16 +212,24 @@ test("bounded GET rejects parent replacement before NO_REPLACE and never cleans 
 
 test("Google Drive escapes lookup values and uses a deterministic duplicate", async () => {
   const queries = [];
+  const pageTokens = [];
   const key = "rootark/uploads/folder'one/safe.txt";
   const owned = (id) => ({ id, parents: ["parent"], appProperties: { rootArkKey: key, rootArkFolderId: "folder'one", rootArkArea: "uploads" } });
   const drive = { files: {
-    list: async ({ q }) => { queries.push(q); return { data: { files: [owned("z"), owned("a")] } }; },
+    list: async ({ q, pageToken }) => {
+      queries.push(q);
+      pageTokens.push(pageToken);
+      return pageToken
+        ? { data: { files: [owned("a")] } }
+        : { data: { nextPageToken: "page-2", files: [owned("z")] } };
+    },
     get: async ({ fileId }) => ({ data: owned(fileId) }),
     delete: async ({ fileId }) => { assert.equal(fileId, "a"); },
   } };
   const storage = createCloudStorage({ provider: "gdrive", gdrive: { folderId: "parent" }, createGoogleDriveClient: async () => drive });
   assert.equal(await storage.remove("folder'one", "safe.txt"), true);
   assert.match(queries[0], /folder\\'one/);
+  assert.deepEqual(pageTokens, [undefined, "page-2"]);
 });
 
 test("Google Drive keeps backslash and apostrophe inside exact list and inventory query literals", async () => {

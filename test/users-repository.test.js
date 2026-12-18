@@ -5,6 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-user-generation-"));
+process.env.DB_ENABLED = "true";
 process.env.DATABASE_URL = path.join(directory, "rootark.sqlite");
 
 const { closeDb } = require("../db");

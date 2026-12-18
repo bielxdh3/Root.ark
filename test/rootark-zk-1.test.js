@@ -466,13 +466,24 @@ test("Ed25519 authorization rejects altered signatures and substitutions", async
   const manifest = sample();
   const signature = await z.signAuthorization(manifest, keys.privateKey);
   assert.equal(signature.length, 64);
-  assert.equal(await z.verifyAuthorization(manifest, signature, keys.publicKey), true);
+  const replayProtected = { now: 1, claimReplay: async () => true };
+  await assert.rejects(z.verifyAuthorization(manifest, signature, keys.publicKey),
+    (error) => error.code === "REPLAY_STATE_REQUIRED");
+  assert.equal(await z.verifyAuthorization(manifest, signature, keys.publicKey, replayProtected), true);
   assert.equal(await z.verifyAuthorization(manifest, signature, keys.publicKey, {
-    epoch: BigInt(manifest.epoch),
+    ...replayProtected, epoch: BigInt(manifest.epoch),
   }), true, "a v1 numeric epoch and an equivalent bigint match the signed scope");
   await assert.rejects(z.verifyAuthorization(manifest, signature, keys.publicKey, {
-    epoch: BigInt(manifest.epoch) + 1n,
+    ...replayProtected, epoch: BigInt(manifest.epoch) + 1n,
   }), (error) => error.code === "SCOPE_MISMATCH");
+  const expiringManifest = { ...manifest, expiry: 10n };
+  const expiringSignature = await z.signAuthorization(expiringManifest, keys.privateKey);
+  await assert.rejects(z.verifyAuthorization(expiringManifest, expiringSignature, keys.publicKey, {
+    now: 10, claimReplay: async () => true,
+  }), (error) => error.code === "AUTHORIZATION_EXPIRED");
+  await assert.rejects(z.verifyAuthorization(manifest, signature, keys.publicKey, {
+    now: 1, claimReplay: async () => false,
+  }), (error) => error.code === "REPLAY_DETECTED");
   const altered = Buffer.from(signature);
   altered[0] ^= 1;
   await assert.rejects(z.verifyAuthorization(manifest, altered, keys.publicKey), (error) => error.code === "AUTHENTICATION_FAILED" && error.classification === z.SECURITY_CLASS.AUTHENTICATION);

@@ -22,6 +22,7 @@ if (ROOTARK_RESTORE_INSTANCE_COUNT !== "1") {
 }
 const express = require("express");
 const { shouldDeferZk1JsonParsing } = require("./src/middlewares/zk1DeferredJsonParsing");
+const { refreshRealtimeUser: refreshRealtimeUserSession, registerRealtimePongHandler } = require("./src/services/realtimeSessions");
 const { rateLimit } = require("express-rate-limit");
 const UploadChunkSlidingWindowStore = require("./src/middlewares/uploadChunkSlidingWindowStore");
 const SqliteSlidingWindowStore = require("./src/middlewares/sqliteSlidingWindowStore");
@@ -44,6 +45,11 @@ const { Transform } = require("node:stream");
 const { scheduleAutomaticBackups } = require("./services/backupScheduler");
 const { assertZk10LegacyBackupNotStrict, isZk10LegacyBackupStrict } = require("./src/services/zk10LegacyBackupDeny");
 const { getServerMasterKey: readServerMasterKey } = require("./services/serverMasterKey");
+const { buildFileEncryptionAad, decryptBuffer, encryptBuffer } = require("./src/services/fileEncryption");
+const {
+  getLegacySharePasswordSessionMac,
+  getSharePasswordSessionMac: makeSharePasswordSessionMac,
+} = require("./src/services/sharePasswordSessionMac");
 const {
   assertSafeChunkUploadAncestors,
   createChunkUploadQuota,
@@ -97,7 +103,7 @@ const { createRealtimeUpgradeGuard } = require("./src/realtime/upgradeGuard");
 const { createRequirePermission } = require("./src/middlewares/permissions");
 const { parseIndependentCatalogConnectOrigins } = require("./src/zk1-catalog-connect-csp");
 const { isTotpRequired, validateTotpPolicy } = require("./src/services/totpPolicy");
-const { getDeploymentReadiness, isSessionCookieSecure, registerReadinessRoutes, sanitizeLogValue } = require("./src/services/deploymentResilience");
+const { getDeploymentReadiness, isSessionCookieSecure, isShareCookieSecure, registerReadinessRoutes, sanitizeLogValue } = require("./src/services/deploymentResilience");
 const { createWebDavCredentialCache } = require("./src/services/webdavCredentialCache");
 const { runZk10LegacyWebDavOperation } = require("./src/services/zk10LegacyWebDavRouteGuard");
 const { reserveLoginAttempt, getLoginRejection, getLoginSecurityState, registerFailedLoginAttempt, resetLoginUsernameState } = require("./src/services/loginProtection");
@@ -175,7 +181,7 @@ const wss = new WebSocket.Server({ server, path: "/ws", maxPayload: REALTIME_MAX
 const realtimeHeartbeat = setInterval(() => {
   for (const socket of wss.clients) {
     if (socket.isAlive === false || Date.now() - socket.lastActivityAt > REALTIME_IDLE_TIMEOUT_MS) socket.terminate();
-    else { socket.isAlive = false; socket.ping(); }
+    else { socket.isAlive = false; socket.awaitingRealtimePong = true; socket.ping(); }
   }
 }, REALTIME_HEARTBEAT_MS);
 server.once("close", () => clearInterval(realtimeHeartbeat));
@@ -597,14 +603,7 @@ function runCloudMoveLifecycleMutation(fromFolderId, toFolderId, fileName, work,
 }
 
 function refreshRealtimeUser(socket) {
-  if (!Number.isFinite(socket.user?.expiresAt) || Date.now() >= socket.user.expiresAt) {
-    socket.close(1008, "Sessao expirada");
-    return false;
-  }
-  const user = loadCurrentUser(socket.user?.username);
-  if (user && !user.disabled && (user.sessionVersion || 0) === socket.user?.sessionVersion) return true;
-  socket.close(1008, "Sessao revogada");
-  return false;
+  return refreshRealtimeUserSession(socket, loadCurrentUser);
 }
 
 function sendRealtime(socket, event, payload = {}) {
@@ -1829,8 +1828,8 @@ function appendAuditLogUnlocked(log, sqliteAudit) {
     entries.logs = retained;
   }
 
-  archiveAuditLogs(expired, !sqliteAudit);
   try {
+    archiveAuditLogs(expired, !sqliteAudit);
     saveAuditLogs(entries);
   } catch (error) {
     // The backup can acquire BEGIN IMMEDIATE after our initial writer probe.
@@ -2084,14 +2083,7 @@ function getSharePasswordCookieName(token, req = null) {
 }
 
 function getSharePasswordSessionMac(token, passwordHash, expiresAtMs) {
-  return crypto.createHmac("sha256", JWT_SECRET)
-    .update("rootark:share-password-session:v1\0", "utf8")
-    .update(token, "utf8")
-    .update("\0", "utf8")
-    .update(String(passwordHash), "utf8")
-    .update("\0", "utf8")
-    .update(String(expiresAtMs), "utf8")
-    .digest();
+  return makeSharePasswordSessionMac(JWT_SECRET, token, passwordHash, expiresAtMs);
 }
 
 function setSharePasswordCookie(req, res, token, link) {
@@ -2101,10 +2093,10 @@ function setSharePasswordCookie(req, res, token, link) {
   if (!passwordHash || !Number.isFinite(linkExpiresAtMs) || expiresAtMs <= Date.now()) return;
 
   const mac = getSharePasswordSessionMac(shareRouteId(req, token), passwordHash, expiresAtMs).toString("base64url");
-  res.cookie(getSharePasswordCookieName(token, req), `v1.${expiresAtMs}.${mac}`, {
+  res.cookie(getSharePasswordCookieName(token, req), `v2.${expiresAtMs}.${mac}`, {
     httpOnly: true,
     sameSite: req.capabilityAlias ? "strict" : "lax",
-    secure: req.secure,
+    secure: isShareCookieSecure(req),
     expires: new Date(expiresAtMs),
   });
 }
@@ -2122,31 +2114,38 @@ function hasValidSharePasswordSession(req, token, link) {
     return false;
   }
 
-  const match = /^v1\.(\d{1,16})\.([A-Za-z0-9_-]{43})$/.exec(cookieValue);
+  const match = /^v([12])\.(\d{1,16})\.([A-Za-z0-9_-]{43})$/.exec(cookieValue);
   if (!match) return false;
 
-  const expiresAtMs = Number(match[1]);
+  const version = Number(match[1]);
+  const expiresAtMs = Number(match[2]);
   const linkExpiresAtMs = new Date(link.expiresAt).getTime();
   if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now() || !Number.isFinite(linkExpiresAtMs) || expiresAtMs > linkExpiresAtMs) {
     return false;
   }
 
-  const providedMac = Buffer.from(match[2], "base64url");
-  if (providedMac.length !== 32 || providedMac.toString("base64url") !== match[2]) return false;
+  const providedMac = Buffer.from(match[3], "base64url");
+  if (providedMac.length !== 32 || providedMac.toString("base64url") !== match[3]) return false;
 
   const passwordHash = link.passwordHash || link.password_hash;
-  const expectedMac = getSharePasswordSessionMac(shareRouteId(req, token), passwordHash, expiresAtMs);
-  if (crypto.timingSafeEqual(providedMac, expectedMac)) return true;
+  const expectedMacs = version === 1
+    ? [
+      getLegacySharePasswordSessionMac(JWT_SECRET, token, passwordHash, expiresAtMs),
+      getLegacySharePasswordSessionMac(JWT_SECRET, shareRouteId(req, token), passwordHash, expiresAtMs),
+    ]
+    : [
+      getSharePasswordSessionMac(shareRouteId(req, token), passwordHash, expiresAtMs),
+      getSharePasswordSessionMac(token, passwordHash, expiresAtMs),
+    ];
+  if (expectedMacs.some((expectedMac) => crypto.timingSafeEqual(providedMac, expectedMac))) return true;
   if (!req?.capabilityAlias || link.shareKind !== "capability-v1") return false;
-  // SQLite sessions previously used the resolved, non-bearer storage key as their MAC input.
-  if (/^C[a-f0-9]{64}$/.test(token || "")) {
-    const storageKeyMac = getSharePasswordSessionMac(token, passwordHash, expiresAtMs);
-    if (crypto.timingSafeEqual(providedMac, storageKeyMac)) return true;
-  }
+
   const transition = decryptSharePasswordSessionToken(link.passwordSessionTokenTransition);
   if (!transition || expiresAtMs > transition.transitionUntil) return false;
-  const legacyMac = getSharePasswordSessionMac(transition.token, passwordHash, expiresAtMs);
-  return crypto.timingSafeEqual(providedMac, legacyMac);
+  const transitionMac = version === 1
+    ? getLegacySharePasswordSessionMac(JWT_SECRET, transition.token, passwordHash, expiresAtMs)
+    : getSharePasswordSessionMac(transition.token, passwordHash, expiresAtMs);
+  return crypto.timingSafeEqual(providedMac, transitionMac);
 }
 
 function getShareFailurePage(message = "Este link nao esta disponivel.") {
@@ -2246,7 +2245,7 @@ function setShareViewerCookie(req, res, token, viewerId, expiresAt) {
   res.cookie(`rootark_share_${shareCookieId(req, token)}`, viewerId, {
     httpOnly: true,
     sameSite: "strict",
-    secure: req.secure,
+    secure: isShareCookieSecure(req),
     maxAge,
   });
 }
@@ -2256,7 +2255,7 @@ function setShareDownloadReceiptCookie(req, res, token) {
   res.cookie(`rootark_share_dl_${alias}`, crypto.randomBytes(16).toString("base64url"), {
     httpOnly: false,
     sameSite: "strict",
-    secure: req.secure,
+    secure: isShareCookieSecure(req),
     maxAge: 5 * 60 * 1000,
     // The fragment landing page stays at /share/c after the exchange. Its
     // JavaScript must be able to observe the receipt; an alias-only cookie
@@ -4232,19 +4231,6 @@ async function getUserEncryptionKey(username) {
   return pbkdf2Async(serverSecret, userSalt, ENCRYPTION_ITERATIONS, 32, "sha256");
 }
 
-function encryptBuffer(buffer, key) {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const encrypted = Buffer.concat([cipher.update(buffer), cipher.final()]);
-  return { encrypted, iv, authTag: cipher.getAuthTag() };
-}
-
-function decryptBuffer(buffer, key, iv, authTag) {
-  const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "hex"));
-  decipher.setAuthTag(Buffer.from(authTag, "hex"));
-  return Buffer.concat([decipher.update(buffer), decipher.final()]);
-}
-
 async function resolveEncryptionKeys(level, req, password, metadata = null) {
   const owner = metadata?.accessControl?.owner || metadata?.uploadedBy || req.user?.username;
   if (level === "server-key") return [{ key: getServerMasterKey(), type: "server" }];
@@ -4259,10 +4245,15 @@ async function resolveEncryptionKeys(level, req, password, metadata = null) {
     if (!password || String(password).length < 8) throw new Error("Senha obrigatoria com no minimo 8 caracteres");
     const salt = metadata?.salt ? Buffer.from(metadata.salt, "hex") : null;
     const derived = await deriveKeyFromPassword(password, salt);
-    return [
-      { key: getServerMasterKey(), type: "server" },
-      { key: derived.key, type: "password", salt: derived.salt },
-    ];
+    try {
+      return [
+        { key: getServerMasterKey(), type: "server" },
+        { key: derived.key, type: "password", salt: derived.salt },
+      ];
+    } catch (error) {
+      derived.key.fill(0);
+      throw error;
+    }
   }
   return [];
 }
@@ -4276,77 +4267,109 @@ async function encryptFileInPlace(filePath, options) {
     throw new Error("Expiracao criptografada invalida");
   }
 
+  const owner = options.req.user.username;
+  const fileEncryptionContextId = crypto.randomBytes(16).toString("base64url");
+  const aad = buildFileEncryptionAad({
+    fileEncryptionContextId,
+    uploadedBy: owner,
+    accessControl: { owner },
+  });
   let buffer = fs.readFileSync(filePath);
   const layers = [];
-  const keys = await resolveEncryptionKeys(level, options.req, options.password);
+  let keys = [];
+  try {
+    keys = await resolveEncryptionKeys(level, options.req, options.password);
 
-  for (const layer of keys) {
-    const encrypted = encryptBuffer(buffer, layer.key);
-    buffer = encrypted.encrypted;
-    layers.push({
-      type: layer.type,
-      iv: encrypted.iv.toString("hex"),
-      authTag: encrypted.authTag.toString("hex"),
-    });
-    if (layer.salt) layers[layers.length - 1].salt = layer.salt.toString("hex");
-  }
+    for (const layer of keys) {
+      const previous = buffer;
+      const encrypted = encryptBuffer(previous, layer.key, aad);
+      buffer = encrypted.encrypted;
+      previous.fill(0);
+      layers.push({
+        type: layer.type,
+        iv: encrypted.iv.toString("hex"),
+        authTag: encrypted.authTag.toString("hex"),
+      });
+      if (layer.salt) layers[layers.length - 1].salt = layer.salt.toString("hex");
+    }
 
-  if (typeof options.revalidateBeforeWrite !== "function") {
-    throw new Error("Encrypted upload requires an authorization revalidation callback");
-  }
-  const authorizedToWrite = await options.revalidateBeforeWrite();
-  if (!authorizedToWrite) {
-    const error = new Error("Encrypted upload authorization changed before encryption output was written");
-    error.code = "ENCRYPTED_UPLOAD_AUTHORIZATION_CHANGED";
-    throw error;
-  }
+    if (typeof options.revalidateBeforeWrite !== "function") {
+      throw new Error("Encrypted upload requires an authorization revalidation callback");
+    }
+    const authorizedToWrite = await options.revalidateBeforeWrite();
+    if (!authorizedToWrite) {
+      const error = new Error("Encrypted upload authorization changed before encryption output was written");
+      error.code = "ENCRYPTED_UPLOAD_AUTHORIZATION_CHANGED";
+      throw error;
+    }
 
-  fs.writeFileSync(filePath, buffer);
-  return {
-    originalFilename: options.originalName,
-    fileName: options.fileName,
-    folderId: options.folderId,
-    uploadedBy: options.req.user.username,
-    uploadedAt: new Date().toISOString(),
-    size: options.originalSize,
-    encryptedSize: buffer.length,
-    encryptionLevel: level,
-    algorithm: "aes-256-gcm",
-    keyDerivation: level === "password" || level === "dual" ? "pbkdf2" : null,
-    iterations: level === "password" || level === "dual" ? ENCRYPTION_ITERATIONS : null,
-    salt: layers.find((layer) => layer.salt)?.salt || null,
-    layers,
-    accessControl: {
-      owner: options.req.user.username,
-      authorizedUsers: [options.req.user.username],
-      requiresPassword: level === "password" || level === "dual",
-      expiresAt: expiresInDays ? new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000).toISOString() : null,
-    },
-    metadata: {
-      mimeType: options.mimeType || getMimeType(options.originalName),
-      isEncrypted: true,
-      canPreview: false,
-    },
-  };
+    fs.writeFileSync(filePath, buffer);
+    return {
+      originalFilename: options.originalName,
+      fileName: options.fileName,
+      folderId: options.folderId,
+      uploadedBy: owner,
+      uploadedAt: new Date().toISOString(),
+      size: options.originalSize,
+      encryptedSize: buffer.length,
+      encryptionLevel: level,
+      encryptionVersion: 2,
+      fileEncryptionContextId,
+      algorithm: "aes-256-gcm",
+      keyDerivation: level === "password" || level === "dual" ? "pbkdf2" : null,
+      iterations: level === "password" || level === "dual" ? ENCRYPTION_ITERATIONS : null,
+      salt: layers.find((layer) => layer.salt)?.salt || null,
+      layers,
+      accessControl: {
+        owner,
+        authorizedUsers: [owner],
+        requiresPassword: level === "password" || level === "dual",
+        expiresAt: expiresInDays ? new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000).toISOString() : null,
+      },
+      metadata: {
+        mimeType: options.mimeType || getMimeType(options.originalName),
+        isEncrypted: true,
+        canPreview: false,
+      },
+    };
+  } finally {
+    for (const layer of keys) if (layer.key instanceof Uint8Array) layer.key.fill(0);
+    buffer.fill(0);
+  }
 }
 
 async function decryptEncryptedFileBuffer(encryptedBuffer, metadata, req, password) {
   let buffer = encryptedBuffer;
   const layers = Array.isArray(metadata.layers) ? metadata.layers.slice().reverse() : [];
 
-  for (const layer of layers) {
-    let key;
-    if (layer.type === "server") key = getServerMasterKey();
-    if (layer.type === "user") key = await getUserEncryptionKey(metadata.accessControl?.owner || metadata.uploadedBy);
-    if (layer.type === "password") {
-      if (!password) throw new Error("Senha obrigatoria");
-      key = (await deriveKeyFromPassword(password, Buffer.from(layer.salt || metadata.salt, "hex"))).key;
+  try {
+    const aad = metadata.encryptionVersion === 2 ? buildFileEncryptionAad(metadata) : undefined;
+    if (metadata.encryptionVersion !== undefined
+      && metadata.encryptionVersion !== 1 && metadata.encryptionVersion !== 2) {
+      throw new Error("Versao de criptografia invalida");
     }
-    if (!key) throw new Error("Camada de criptografia invalida");
-    buffer = decryptBuffer(buffer, key, layer.iv, layer.authTag);
+    for (const layer of layers) {
+      let key;
+      if (layer.type === "server") key = getServerMasterKey();
+      if (layer.type === "user") key = await getUserEncryptionKey(metadata.accessControl?.owner || metadata.uploadedBy);
+      if (layer.type === "password") {
+        if (!password) throw new Error("Senha obrigatoria");
+        key = (await deriveKeyFromPassword(password, Buffer.from(layer.salt || metadata.salt, "hex"))).key;
+      }
+      if (!key) throw new Error("Camada de criptografia invalida");
+      try {
+        const encrypted = buffer;
+        buffer = decryptBuffer(encrypted, key, layer.iv, layer.authTag, aad);
+        encrypted.fill(0);
+      } finally {
+        if (key instanceof Uint8Array) key.fill(0);
+      }
+    }
+    return buffer;
+  } catch (error) {
+    buffer.fill(0);
+    throw error;
   }
-
-  return buffer;
 }
 
 function revalidateEncryptedUploadAuthorization(req, res, folderId) {
@@ -7230,7 +7253,7 @@ wss.on("connection", (socket, req) => {
   socket.isAlive = true;
   socket.lastActivityAt = Date.now();
   socket.on("error", () => {});
-  socket.on("pong", () => { socket.isAlive = true; socket.lastActivityAt = Date.now(); });
+  registerRealtimePongHandler(socket, refreshRealtimeUser);
   socket.realtimeRate = { startedAt: Date.now(), count: 0 };
   sendRealtime(socket, "connected", { username: user.username });
 
@@ -13442,7 +13465,7 @@ app.post("/share/c/exchange", shareRateLimit, requireSameOriginPublicShareMutati
       savePublicLinks(nextLinks);
     }
     res.cookie(`rootark_cap_${alias}`, cookie, {
-      httpOnly: true, sameSite: "strict", secure: req.secure,
+      httpOnly: true, sameSite: "strict", secure: isShareCookieSecure(req),
       path: "/share", expires: new Date(until),
     });
     return res.status(200).json({ handle: alias });

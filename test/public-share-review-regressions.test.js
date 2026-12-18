@@ -8,10 +8,15 @@ const vm = require("node:vm");
 const test = require("node:test");
 const { publicLinkStorageKey } = require("../db/capabilityTokenStorage");
 const { publicShareJsonKey } = require("./support/publicShareJson");
+const {
+  getLegacySharePasswordSessionMac,
+  getSharePasswordSessionMac: makeSharePasswordSessionMac,
+} = require("../src/services/sharePasswordSessionMac");
 
 const ROOT = path.resolve(__dirname, "..");
 const serverSource = fs.readFileSync(path.join(ROOT, "server.js"), "utf8");
 const workspaceSource = fs.readFileSync(path.join(ROOT, "public", "client", "rootark-workspace.js"), "utf8");
+const deploymentResilienceSource = fs.readFileSync(path.join(ROOT, "src", "services", "deploymentResilience.js"), "utf8");
 
 function extractFunction(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker);
@@ -20,6 +25,12 @@ function extractFunction(source, startMarker, endMarker) {
   assert.notEqual(end, -1, `missing function boundary: ${endMarker}`);
   return source.slice(start, end).trim();
 }
+
+const isShareCookieSecure = vm.runInNewContext(`(() => {
+  ${extractFunction(deploymentResilienceSource, "function isSessionCookieSecure(env = process.env) {", "\nfunction isShareCookieSecure")}
+  ${extractFunction(deploymentResilienceSource, "function isShareCookieSecure(req, env = process.env) {", "\nfunction getDeploymentReadiness")}
+  return isShareCookieSecure;
+})()`, { process });
 
 function extractNextFunction(source, startMarker) {
   const start = source.indexOf(startMarker);
@@ -81,6 +92,8 @@ function currentSharePasswordSessionReader(secret) {
     Buffer,
     JWT_SECRET: secret,
     crypto,
+    getLegacySharePasswordSessionMac,
+    makeSharePasswordSessionMac,
   });
 }
 
@@ -96,6 +109,8 @@ function currentSharePasswordSessionIssuer(secret) {
     JWT_SECRET: secret,
     SHARE_PASSWORD_SESSION_MS: 60 * 60_000,
     crypto,
+    makeSharePasswordSessionMac,
+    isShareCookieSecure,
   });
 }
 
@@ -277,6 +292,44 @@ test("public-share password session accepts its legacy raw-token cookie name", (
   assert.equal(valid, true, "migration must preserve a valid password session created under the legacy cookie name");
 });
 
+test("capability password session accepts a v1 alias MAC issued before the HKDF upgrade", () => {
+  const secret = "disposable-pre-upgrade-alias-session-secret";
+  const storageKey = publicLinkStorageKey(`C${"b".repeat(47)}`);
+  const alias = "c".repeat(32);
+  const passwordHash = "disposable-password-hash";
+  const expiresAtMs = Date.now() + 30_000;
+  const mac = getLegacySharePasswordSessionMac(secret, alias, passwordHash, expiresAtMs).toString("base64url");
+  const valid = currentSharePasswordSessionReader(secret)({
+    capabilityAlias: alias,
+    headers: { cookie: `rootark_share_pwd_${alias}=v1.${expiresAtMs}.${mac}` },
+  }, storageKey, {
+    shareKind: "capability-v1",
+    passwordHash,
+    expiresAt: new Date(expiresAtMs + 30_000).toISOString(),
+  });
+
+  assert.equal(valid, true, "an unexpired alias-bound v1 session from the pre-merge head remains usable");
+});
+
+test("capability password session accepts the v2 storage-token MAC from the master-key release", () => {
+  const secret = "disposable-v2-password-session-secret";
+  const token = publicLinkStorageKey(`C${"d".repeat(47)}`);
+  const alias = "e".repeat(32);
+  const passwordHash = "disposable-password-hash";
+  const expiresAtMs = Date.now() + 30_000;
+  const mac = makeSharePasswordSessionMac(secret, token, passwordHash, expiresAtMs).toString("base64url");
+  const valid = currentSharePasswordSessionReader(secret)({
+    capabilityAlias: alias,
+    headers: { cookie: `rootark_share_pwd_${alias}=v2.${expiresAtMs}.${mac}` },
+  }, token, {
+    shareKind: "capability-v1",
+    passwordHash,
+    expiresAt: new Date(expiresAtMs + 30_000).toISOString(),
+  });
+
+  assert.equal(valid, true, "a valid pre-alias v2 session bound to the resolved token remains usable");
+});
+
 test("capability password session survives the JSON storage-key migration", () => {
   const secret = "disposable-capability-password-transition-secret";
   const token = `C${"e".repeat(47)}`;
@@ -323,6 +376,7 @@ test("capability password session survives the JSON storage-key migration", () =
   assert.notEqual(storedToken, token, "the persisted capability key is non-bearer storage material");
   assert.equal(legacyValid, true, "a still-valid session issued before rekeying remains accepted after JSON migration");
   assert.equal(cookieName, `rootark_share_pwd_${alias}`);
+  assert.match(cookieValue, /^v2\./, "new password sessions use the HKDF-derived v2 format");
   assert.equal(newSessionValid, true, "new capability password sessions use the stable alias across JSON migration");
   assert.equal(tamperedWindowValid, false, "the legacy session window is authenticated with the encrypted token");
   assert.equal(JSON.stringify(migrated[storedToken]).includes(token), false,

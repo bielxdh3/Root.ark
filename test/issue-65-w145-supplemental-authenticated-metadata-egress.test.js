@@ -71,7 +71,7 @@ async function fixture(t, strict) {
   // Actual production-format server-key AES-256-GCM fixture, not a fake file
   // or an error response standing in for plaintext egress.
   const key = crypto.randomBytes(32);
-  fs.writeFileSync(path.join(data, "server-master.key"), key.toString("hex"));
+  fs.writeFileSync(path.join(data, "server-master.key"), key.toString("hex"), { mode: 0o600 });
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
   const sealed = Buffer.concat([cipher.update(Buffer.from(SECRET)), cipher.final()]);
