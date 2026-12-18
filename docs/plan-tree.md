@@ -960,6 +960,15 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 
 **NEXT:** finish exact-head CI and the requested OrcAuditor review; preserve the remaining Issue #68 gates below.
 
+### 2026-12-18 OrcAuditor P2 — PR #434 dialog cancellation
+
+- **[CONFIRMED P2 / RED-GREEN]** A close request for the revocation dialog reused `#app-dialog.returnValue = "confirm"` from link selection and could reach `DELETE /share/manage/:id`. `RootarkUI.dialog` now clears `returnValue` for each opening. `test/public-share-dialog-return-value.test.js` failed on the prior behavior and passed after the fix.
+- **[BROWSER REGRESSION]** Added `test/public-share-management-escape-browser.test.js` with the real workspace and dialog. It is **skipped locally** because Playwright is unavailable; Orca browser use is disabled, loopback binding was denied, and the bounded headless fixture did not mount. No real-browser result is claimed.
+- **[LOCAL VALIDATION]** The focused public-share suites reported **18 passed, 0 failed, 1 skipped** (the browser test). `node --check` passed for the changed UI file and both new tests. Final staged `git diff --check` passed. Exact-head hosted CI is pending.
+- **[LIMITS]** Issue #68 remains open and partial. No server route, other share behavior, issue state, or `experiments/issue242-webrtc` content changed. No merge or deployment was performed.
+
+**NEXT:** push the focused correction to PR #434, confirm exact-head CI, reply to the P2 thread, then request `/orcauditor review` when CI is green.
+
 ## 2026-12-16 issue #68 conservative quota-default candidate
 
 - [CANDIDATE] New local-file capabilities now default omitted `maxViews` and `maxDownloads` to one each. Explicit integer `0` opts into unlimited use; malformed, fractional, negative, or out-of-range counts fail before creating a capability. The legacy `/share` route keeps its existing omitted-limit behavior. JSON and SQLite HTTP regression cases cover these defaults, explicit unlimited values, malformed counts, and legacy compatibility.

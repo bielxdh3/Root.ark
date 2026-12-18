@@ -265,6 +265,7 @@
     const opts = options || {};
     const element = document.getElementById("app-dialog");
     if (!element) return Promise.resolve(null);
+    element.returnValue = "";
     const opener = document.activeElement;
     const focusFallback = document.getElementById("main");
     element.innerHTML = [
