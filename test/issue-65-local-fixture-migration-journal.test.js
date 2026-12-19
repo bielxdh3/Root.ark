@@ -545,7 +545,6 @@ test("journal temp cleanup preserves a replacement when file identity aliases", 
   const f = fixture(t);
   const originalLink = fs.linkSync;
   const originalOpen = fs.openSync;
-  const originalFstat = fs.fstatSync;
   const originalClose = fs.closeSync;
   const originalLstat = fs.lstatSync;
   let replacedTemp;
@@ -553,9 +552,7 @@ test("journal temp cleanup preserves a replacement when file identity aliases", 
   fs.linkSync = (from, to) => {
     originalLink(from, to);
     if (to !== f.journal) return;
-    const publishedTempFd = originalOpen(from, "r");
-    try { publishedTempIdentity = originalFstat(publishedTempFd); }
-    finally { originalClose(publishedTempFd); }
+    publishedTempIdentity = originalLstat(to);
     fs.rmSync(from, { force: true });
     const replacementFd = originalOpen(from, "wx", 0o600);
     try { fs.writeFileSync(replacementFd, "synthetic aliased foreign temp"); }
