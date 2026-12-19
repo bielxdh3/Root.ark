@@ -2,7 +2,6 @@ const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
-const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
@@ -13,17 +12,6 @@ const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
 const MIGRATIONS = path.join(ROOT, "db", "migrations");
 const SEARCH_INDEX = path.join(ROOT, "repositories", "fileSearchIndexRepository");
-
-function getUnusedPort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const port = server.address().port;
-      server.close((error) => error ? reject(error) : resolve(port));
-    });
-  });
-}
 
 function request(port, requestPath, { method = "GET", headers = {}, body = "" } = {}) {
   return new Promise((resolve, reject) => {
@@ -39,15 +27,14 @@ function request(port, requestPath, { method = "GET", headers = {}, body = "" } 
   });
 }
 
-async function waitForServer(port, child, outputTail) {
+async function waitForServer(child, outputTail) {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) {
       throw new Error(`disposable search server exited before listening: ${describeChildExit(child, outputTail)}`);
     }
-    try {
-      if ((await request(port, "/login.html")).status === 200) return;
-    } catch {}
+    const match = outputTail.text().match(/Servidor rodando em http:\/\/(?:\[[^\]]+\]|[^:\s]+):(\d+)/);
+    if (match) return Number(match[1]);
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
   throw new Error(`disposable search server did not listen: ${describeChildExit(child, outputTail)}`);
@@ -117,17 +104,16 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
   seedOutput.push(`${seeded.stdout || ""}${seeded.stderr || ""}`);
   assert.equal(seeded.status, 0, `disposable SQLite FTS fixture must initialize\n${seedOutput.text()}`);
 
-  const port = await getUnusedPort();
   child = spawn(process.execPath, [SERVER], {
     cwd: sandbox,
-    env: { ...baseEnv, PORT: String(port) },
+    env: { ...baseEnv, PORT: "0" },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
   const serverOutput = createRedactedOutputTail({ secrets });
   child.stdout.on("data", (chunk) => serverOutput.push(chunk));
   child.stderr.on("data", (chunk) => serverOutput.push(chunk));
-  await waitForServer(port, child, serverOutput);
+  const port = await waitForServer(child, serverOutput);
 
   const anonymous = await request(port, "/files/search?folderId=root&q=ordinary");
   assert.equal(anonymous.status, 401, anonymous.body);
