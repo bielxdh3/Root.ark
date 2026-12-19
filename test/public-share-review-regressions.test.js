@@ -425,7 +425,7 @@ test("capability status refresh reads a JSON storage key only through a validate
     "the internal storage key must remain unavailable as a public share token");
 });
 
-test("public-share download confirmation refreshes limits when the receipt cookie is unavailable", async () => {
+async function createPublicShareDownloadPage(statusLimits) {
   const token = "a".repeat(48);
   const accessPayload = {
     fileName: "report.txt",
@@ -435,7 +435,6 @@ test("public-share download confirmation refreshes limits when the receipt cooki
     remainingViews: 2,
     remainingDownloads: 2,
   };
-  const refreshedLimits = { remainingViews: 2, remainingDownloads: 1 };
   const timers = [];
   const requests = [];
   const elements = new Map();
@@ -461,40 +460,89 @@ test("public-share download confirmation refreshes limits when the receipt cooki
     if (!elements.has(id)) elements.set(id, makeElement());
     return elements.get(id);
   };
+  const document = { cookie: "", getElementById };
+  const script = currentPublicSharePageScript();
+  const receiptId = script.match(/let receiptId = "([^"]+)"/)?.[1];
+  assert.ok(receiptId, "the rendered page should use a receipt identifier");
 
-  vm.runInNewContext(currentPublicSharePageScript(), {
-    document: { cookie: "", getElementById },
+  vm.runInNewContext(script, {
+    document,
     window: {
       location: { href: `https://example.test/share/${token}`, hash: "", origin: "https://example.test" },
       history: { replaceState() {} },
     },
     fetch: async (url, options) => {
       requests.push({ url, options });
-      const body = url.endsWith("/status") ? refreshedLimits : accessPayload;
+      const body = url.endsWith("/status") ? statusLimits : accessPayload;
       return { ok: true, status: 200, json: async () => body };
     },
     setTimeout: (callback) => { timers.push(callback); },
   });
 
   await new Promise((resolve) => setImmediate(resolve));
-  const downloadButton = getElementById("downloadButton");
-  const submit = getElementById("shareDownloadForm").listeners.submit;
-  assert.equal(typeof submit, "function");
-  submit({ preventDefault() {} });
+  return {
+    document,
+    downloadButton: getElementById("downloadButton"),
+    meta: getElementById("meta"),
+    receiptId,
+    requests,
+    status: getElementById("status"),
+    submit: getElementById("shareDownloadForm").listeners.submit,
+    timers,
+    token,
+  };
+}
 
+async function waitForDownloadStatusRefresh(page) {
   let polls = 0;
-  while (timers.length > 0 && polls < 100) {
-    timers.shift()();
+  while (!page.requests.some(({ url }) => url.endsWith("/status")) && page.timers.length > 0 && polls < 100) {
+    page.timers.shift()();
     polls += 1;
   }
   await new Promise((resolve) => setImmediate(resolve));
-
-  assert.ok(requests.some(({ url }) => url === `/share/${token}/status`),
+  assert.ok(page.requests.some(({ url }) => url === `/share/${page.token}/status`),
     "the client should use the status endpoint after the receipt cookie is not observed");
-  assert.equal(downloadButton.disabled, false,
-    "a successful status refresh should re-enable downloads while quota remains");
-  assert.match(getElementById("meta").innerHTML, /1 downloads restantes/,
-    "the UI should show the refreshed remaining download count");
+}
+
+test("public-share download stays pending when status reports the previous quota", async () => {
+  const page = await createPublicShareDownloadPage({ remainingViews: 2, remainingDownloads: 2 });
+  page.submit({ preventDefault() {} });
+  await waitForDownloadStatusRefresh(page);
+
+  assert.match(page.meta.innerHTML, /2 downloads restantes/,
+    "the UI should retain the quota reported while the first download is pending");
+  assert.equal(page.downloadButton.disabled, true,
+    "a stale status response must not allow a second download while the first has no receipt");
+  assert.match(page.status.textContent, /nao foi confirmado/i,
+    "the UI should state that the pending download is still unconfirmed");
+
+  let retryPrevented = false;
+  page.submit({ preventDefault() { retryPrevented = true; } });
+  assert.equal(retryPrevented, true,
+    "a second submit must remain blocked until the first download receipt is observed");
+});
+
+test("public-share download refreshes quota but stays pending until its receipt arrives", async () => {
+  const page = await createPublicShareDownloadPage({ remainingViews: 2, remainingDownloads: 1 });
+  page.submit({ preventDefault() {} });
+  await waitForDownloadStatusRefresh(page);
+
+  assert.match(page.meta.innerHTML, /1 downloads restantes/,
+    "the UI should show the latest quota from the status endpoint");
+  assert.equal(page.downloadButton.disabled, true,
+    "a quota update alone must not confirm that the first download has started");
+  assert.match(page.status.textContent, /nao foi confirmado/i,
+    "the UI should keep the download's unconfirmed state visible");
+
+  page.document.cookie = `rootark_share_dl_${page.receiptId}=confirmed`;
+  const pollForReceipt = page.timers.shift();
+  assert.equal(typeof pollForReceipt, "function",
+    "the client should continue checking for the receipt after refreshing the quota");
+  pollForReceipt();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(page.downloadButton.disabled, false,
+    "the client may allow a new download after observing and refreshing the receipt");
 });
 
 test("share management confirms a durable fallback revoke when JSON cleanup fails", () => {

@@ -2589,7 +2589,9 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         contentBox.classList.remove("hidden");
         const allowedOperations = Array.isArray(data.permissions) ? data.permissions : ["view", "preview", "download"];
         fileName.textContent = data.fileName || "Arquivo compartilhado";
-        status.textContent = "Link valido ate " + new Date(data.expiresAt).toLocaleString("pt-BR") + ".";
+        status.textContent = downloadReceiptPending && !readDownloadReceipt()
+          ? "O download ainda nao foi confirmado. Aguarde antes de tentar novamente."
+          : "Link valido ate " + new Date(data.expiresAt).toLocaleString("pt-BR") + ".";
         meta.innerHTML = [
           data.fileType ? '<span class="pill">' + String(data.fileType).replace(/[&<>"']/g, (char) => "&#" + char.charCodeAt(0) + ";") + '</span>' : "",
           typeof data.size === "number" ? '<span class="pill">' + formatSize(data.size) + '</span>' : "",
@@ -2599,7 +2601,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         downloadForm.hidden = !allowedOperations.includes("download");
         previewButton.hidden = !data.canPreview || !allowedOperations.includes("preview");
         previewButton.classList.toggle("hidden", previewButton.hidden);
-        downloadButton.disabled = data.remainingDownloads === 0;
+        downloadButton.disabled = downloadReceiptPending || data.remainingDownloads === 0;
       }
 
       async function refreshShareAccess() {
@@ -2628,10 +2630,14 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
             throw new Error("Share access refresh failed");
           }
           renderAccess({ ...currentShareAccess, ...data });
-          if (data.remainingDownloads === 0) status.textContent = "Limite de downloads atingido.";
+          if (data.remainingDownloads === 0 && (!downloadReceiptPending || readDownloadReceipt())) {
+            status.textContent = "Limite de downloads atingido.";
+          }
         } catch {
           downloadButton.disabled = true;
-          status.textContent = capabilityLanding
+          status.textContent = downloadReceiptPending && !readDownloadReceipt()
+            ? "O download ainda nao foi confirmado. Aguarde antes de tentar novamente."
+            : capabilityLanding
             ? "A sessao temporaria expirou. Abra novamente o link original."
             : "Nao foi possivel atualizar os limites. Recarregue a pagina.";
         }
@@ -2699,20 +2705,27 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         downloadReceiptPending = true;
         const previousReceipt = readDownloadReceipt();
         let attempts = 0;
+        let statusRefreshAttempted = false;
         downloadButton.disabled = true;
         status.textContent = "Download solicitado. Atualizando os limites...";
         const waitForDownloadReceipt = () => {
           const receipt = readDownloadReceipt();
           if (receipt && receipt !== previousReceipt) {
-            refreshShareAccess().finally(() => { downloadReceiptPending = false; });
+            refreshShareAccess().finally(() => {
+              downloadReceiptPending = false;
+              downloadButton.disabled = currentShareAccess?.remainingDownloads === 0;
+            });
             return;
           }
           attempts += 1;
-          if (attempts >= 80) {
-            refreshShareAccess().finally(() => { downloadReceiptPending = false; });
+          if (attempts >= 80 && !statusRefreshAttempted) {
+            statusRefreshAttempted = true;
+            refreshShareAccess().finally(() => {
+              setTimeout(waitForDownloadReceipt, 1000);
+            });
             return;
           }
-          setTimeout(waitForDownloadReceipt, 250);
+          setTimeout(waitForDownloadReceipt, statusRefreshAttempted ? 1000 : 250);
         };
         setTimeout(waitForDownloadReceipt, 250);
       });
