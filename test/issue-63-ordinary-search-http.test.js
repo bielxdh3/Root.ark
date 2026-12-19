@@ -21,7 +21,7 @@ function request(port, requestPath, { method = "GET", headers = {}, body = "" } 
       res.on("data", (chunk) => { responseBody += chunk; });
       res.on("end", () => resolve({ status: res.statusCode, body: responseBody, headers: res.headers }));
     });
-    req.setTimeout(10_000, () => req.destroy(new Error("request timed out")));
+    req.setTimeout(10_000, () => req.destroy(new Error(`request timed out: ${method} ${requestPath}`)));
     req.once("error", reject);
     req.end(body);
   });

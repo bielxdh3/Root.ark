@@ -21,7 +21,9 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
     const releaseReaderPath = path.join(directory, "release-reader");
     const readerFinishedPath = path.join(directory, "reader-finished");
     const writerStartedPath = path.join(directory, "writer-started");
+    const writerGoPath = path.join(directory, "writer-go");
     const writerBlockedPath = path.join(directory, "writer-blocked");
+    const writerDeferReturnedPath = path.join(directory, "writer-defer-returned");
     const writerDonePath = path.join(directory, "writer-done");
     const seed = {
       id: "snapshot-seed",
@@ -119,10 +121,17 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       const fs = require("node:fs");
       const database = require(${JSON.stringify(path.join(ROOT, "db"))});
       const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
+      audit.ensurePendingAuditDatabase();
       fs.writeFileSync(${JSON.stringify(writerStartedPath)}, "started");
+      const startDeadline = Date.now() + 15000;
+      while (!fs.existsSync(${JSON.stringify(writerGoPath)})) {
+        if (Date.now() >= startDeadline) throw new Error("Timed out waiting to start the audit writer");
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
       try {
         try {
           audit.deferAuditLog(${JSON.stringify(concurrent)});
+          fs.writeFileSync(${JSON.stringify(writerDeferReturnedPath)}, "returned");
         } catch (error) {
           if (error?.code !== "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE") throw error;
           fs.writeFileSync(${JSON.stringify(writerBlockedPath)}, error.code);
@@ -159,6 +168,15 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
     });
 
     try {
+      writer = spawn(process.execPath, ["-e", writerScript], {
+        cwd: ROOT,
+        env,
+        windowsHide: true,
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      writer.stderr.setEncoding("utf8").on("data", (chunk) => { writerError += chunk; });
+      await waitForFile(writerStartedPath, writer, 10_000, "the independent SQLite writer to prepare its journal");
+
       reader = spawn(process.execPath, ["-e", readerScript], {
         cwd: ROOT,
         env,
@@ -169,22 +187,19 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       reader.stderr.setEncoding("utf8").on("data", (chunk) => { readerError += chunk; });
       await waitForFile(readerReadyPath, reader, 10_000, "the audit reader to reach its state query");
 
-      writer = spawn(process.execPath, ["-e", writerScript], {
-        cwd: ROOT,
-        env,
-        windowsHide: true,
-        stdio: ["ignore", "ignore", "pipe"],
-      });
-      writer.stderr.setEncoding("utf8").on("data", (chunk) => { writerError += chunk; });
-      await waitForFile(writerStartedPath, writer, 10_000, "the independent SQLite writer to start");
-
-      const writerDeadline = Date.now() + 2_000;
+      fs.writeFileSync(writerGoPath, "start");
+      const writerOutcomeDeadline = Date.now() + 10_000;
       while (writer.exitCode === null && !fs.existsSync(writerBlockedPath)
-        && !fs.existsSync(writerDonePath) && Date.now() < writerDeadline) {
+        && !fs.existsSync(writerDeferReturnedPath) && !fs.existsSync(writerDonePath)
+        && Date.now() < writerOutcomeDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
+      assert.ok(fs.existsSync(writerBlockedPath) || fs.existsSync(writerDeferReturnedPath)
+        || fs.existsSync(writerDonePath), `the independent writer must report its defer attempt\n${writerError}`);
       assert.ok(fs.existsSync(writerBlockedPath),
         "a sidecar defer must not change the audit history while its verified read is in progress");
+      assert.equal(fs.existsSync(writerDeferReturnedPath), false,
+        "the sidecar defer must not return while the verified read holds its reservation");
       assert.equal(fs.existsSync(writerDonePath), false, "the deferred event must wait until the read releases its reservation");
       fs.writeFileSync(releaseReaderPath, "continue");
 
@@ -205,6 +220,8 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
         await waitForExit(reader, 5_000, "the audit reader cleanup").catch(() => {});
       }
       if (writer && writer.exitCode === null) {
+        fs.writeFileSync(writerGoPath, "cleanup");
+        fs.writeFileSync(readerFinishedPath, "cleanup");
         fs.writeFileSync(releaseReaderPath, "continue");
         await waitForExit(writer, 5_000, "the SQLite writer cleanup").catch(() => {});
         if (writer.exitCode === null) writer.kill();
