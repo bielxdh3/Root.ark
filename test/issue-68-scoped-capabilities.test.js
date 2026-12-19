@@ -27,7 +27,11 @@ function getReportedPort(output) {
 
 function request(port, requestPath, { method = "GET", headers = {}, body = "", signal } = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, path: requestPath, method, headers, signal }, (res) => {
+    const req = http.request({
+      host: "127.0.0.1", port, path: requestPath, method, headers, signal,
+      // Node 22's global agent pools keep-alive sockets, which race this short-lived child server's idle close.
+      agent: false,
+    }, (res) => {
       const chunks = [];
       res.on("data", (chunk) => chunks.push(chunk));
       res.on("end", () => {

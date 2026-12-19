@@ -123,7 +123,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
         const normalized = String(sql).replace(/\\s+/g, " ").trim();
         if (!paused && this === db
           && normalized === "SELECT seq, head_hash, head_id, state_hmac FROM audit_chain_state WHERE id=1"
-          && ++stateReadCount === 2) {
+          && ++stateReadCount === 1) {
           const originalGet = statement.get.bind(statement);
           return new Proxy(statement, {
             get(target, property) {
