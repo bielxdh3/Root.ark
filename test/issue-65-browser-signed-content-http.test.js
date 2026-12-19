@@ -211,7 +211,9 @@ async function runProtectedHttpFixture(t, { lateClockOnly = false,
     deviceId: device.device_id,
     manifestRevision: signedHead.revision, manifestDigest: await manifestDigest(),
     epoch: signedHead.current_epoch, nowSeconds: 1400 };
-  const metadata = { ...scopeWire, object_id: randomId(),
+  const metadata = { ...scopeWire,
+    // This public test ID contains "cek" as ordinary text, not key material.
+    object_id: lateClockOnly ? "MmtTHFd3cekJnZqf_Q6eMQ" : randomId(),
     version_id: randomId(), parent_version_id: null,
     epoch: signedHead.current_epoch, kind: "file" };
   const cek = await file.generateFileCek();
@@ -368,7 +370,16 @@ async function runProtectedHttpFixture(t, { lateClockOnly = false,
   assert.equal(JSON.stringify(backup).includes("hidden-file.txt"), false);
   assert.equal(backupWire.includes("segredo local"), false);
   assert.equal(backupWire.includes("hidden-file.txt"), false);
-  assert.equal(backupWire.includes("cek"), false);
+  const backupPayload = JSON.parse(backupWire);
+  assert.deepEqual(Object.keys(backupPayload).sort(), ["authorization", "signatureBase64"]);
+  assert.deepEqual(Object.keys(backupPayload.authorization).sort(), [
+    "account_id", "compartment_id", "keyring_id", "device_id", "operation", "object_id",
+    "expected_object_revision", "manifest_revision", "manifest_digest", "epoch", "nonce",
+    "issued_at", "expires_at", "ciphertext_digest",
+  ].sort());
+  assert.equal(backupPayload.authorization.object_id, metadata.object_id);
+  assert.equal(metadata.object_id.includes("cek"), lateClockOnly);
+  assert.equal(Object.hasOwn(backupPayload.authorization, "cek"), false);
   const ownerBacked = await browser.postProtectedCiphertextBackupRead({
     origin, request: await browser.signProtectedContentOperation({
       ...parameters, operation: "get", objectId: metadata.object_id,
