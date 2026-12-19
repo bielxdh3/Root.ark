@@ -297,8 +297,8 @@ test("WebDAV Basic failures share normal login IP and username throttles", { tim
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
   await ready(portNumber);
   const wrong = `Basic ${Buffer.from("agent:wrong-password").toString("base64")}`;
-  assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: wrong, "x-forwarded-for": "198.51.100.10" } })).status, 401);
-  assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: wrong, "x-forwarded-for": "198.51.100.10" } })).status, 429);
+  assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: wrong, "x-forwarded-for": "198.51.100.10", "x-forwarded-proto": "https" } })).status, 401);
+  assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: wrong, "x-forwarded-for": "198.51.100.10", "x-forwarded-proto": "https" } })).status, 429);
   const loginBody = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_2 });
   const login = await request(portNumber, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(loginBody), "x-forwarded-for": "198.51.100.11" }, body: loginBody });
   assert.equal(login.status, 429, "a different trusted client IP cannot bypass the shared per-username progressive delay");
