@@ -29,6 +29,8 @@ const ISSUE65_FIXTURE_PATH = "test/issue-65-zk10-strict-legacy-upload-ingress.te
 const ISSUE65_FIXTURE_TITLE_HASH = hash(ISSUE65_FIXTURE_TITLE);
 const ISSUE65_FIXTURE_PATH_HASH = hash(ISSUE65_FIXTURE_PATH);
 const ISSUE65_FIXTURE_DIAGNOSTIC = /^# ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_FILE_OPEN code=ENOENT fixtureId=([a-f0-9]{16})$/;
+const ISSUE392_AUDIT_TEMP_TITLE_HASH = hash("issue 392 audit fixture does not reuse an existing temp directory");
+const ISSUE392_AUDIT_TEMP_PATH_HASH = hash("test/issue-392-audit-temp-directory.test.js");
 const ISSUE394_ACCOUNT_RECREATE_TITLE = "deleting and recreating an account does not restore its retained group authorization";
 const ISSUE394_ACCOUNT_RECREATE_PATH = "test/auth-security.test.js";
 const ISSUE394_ACCOUNT_RECREATE_STAGES = new Set(["FIXTURE_SETUP", "PORT_ALLOCATION", "SERVER_START",
@@ -266,6 +268,24 @@ function createTapProgressRecorder(write) {
       write(`FAIL verified ACL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} aclStage=${pending.acl.stage} aclError=${pending.acl.code} aclTrust=${pending.acl.trust}`);
       verifiedAclOverflowDetails++;
     }
+    if (pending.auditChildSummary) {
+      write("FAIL audit child summary observed=" + pending.auditChildSummary.observed
+        + " hints=" + pending.auditChildSummary.hints
+        + " incomplete=" + pending.auditChildSummary.incomplete);
+    }
+    for (const result of pending.auditChildResults || []) {
+      write("FAIL audit child result index=" + result.index + " nameSha256=" + result.nameHash);
+    }
+    for (const detail of pending.auditChildDetails || []) {
+      let message = "FAIL audit child detail index=" + detail.index
+        + " nameSha256=" + detail.nameHash + " testPathSha256=" + detail.pathHash
+        + " failureType=" + detail.failureType + " code=" + detail.code + " category=" + detail.category;
+      if (detail.locationLine) message += " locationLine=" + detail.locationLine;
+      if (detail.assertionLine) message += " assertionLine=" + detail.assertionLine;
+      if (detail.errorHash) message += " errorSha256=" + detail.errorHash;
+      if (detail.operator) message += " operator=" + detail.operator;
+      write(message);
+    }
     pending = null;
   };
   return {
@@ -418,6 +438,45 @@ function createTapProgressRecorder(write) {
             const frame = /^(.{1,2048}):(\d{1,7}):\d{1,7}$/.exec(wrapped ? wrapped[1] : entry);
             if (frame && sourcePathHash(frame[1]) === pending.sourceHash)
               pending.assertionLine = Number(frame[2]);
+          }
+          // The audit-temp wrapper embeds a hash-only child summary in its
+          // multiline assertion; forward only allowlisted hashes and codes.
+          if (pending.nameHash === ISSUE392_AUDIT_TEMP_TITLE_HASH
+            && pending.pathHash === ISSUE392_AUDIT_TEMP_PATH_HASH) {
+            if (/^  error: \|[-+]?$/.test(line)) {
+              pending.auditChildErrorOpen = true;
+              pending.auditChildResults ||= [];
+              pending.auditChildDetails ||= [];
+            } else if (pending.auditChildErrorOpen) {
+              if (!line.startsWith("    ")) {
+                pending.auditChildErrorOpen = false;
+              } else {
+                const summary = /^    CHILD_FAIL_HASH_V1 observed=(0|[1-9][0-9]{0,6}) hints=(0|[1-9][0-9]{0,2}) incomplete=([01])$/.exec(line);
+                if (summary) {
+                  const observed = Number(summary[1]);
+                  const hints = Number(summary[2]);
+                  if (observed <= 9999999 && hints <= 12) {
+                    pending.auditChildSummary = { observed, hints, incomplete: summary[3] };
+                  }
+                }
+                const result = /^    FAIL test result index=([1-9][0-9]{0,6}) nameSha256=([a-f0-9]{24})$/.exec(line);
+                if (result && Number(result[1]) <= 9999999 && pending.auditChildResults.length < 6) {
+                  pending.auditChildResults.push({ index: Number(result[1]), nameHash: result[2] });
+                }
+                const childDetail = /^    FAIL detail index=([1-9][0-9]{0,6}) nameSha256=([a-f0-9]{24}) testPathSha256=([a-f0-9]{24}|none) failureType=([A-Za-z]{1,40}) code=([A-Z0-9_]{1,40}) category=(assertion|sqlite_busy|filesystem|network_timeout|dependency|runtime|unknown)(?: locationLine=(\d{1,7}))?(?: assertionLine=(\d{1,7}))?(?: errorSha256=([a-f0-9]{24}))?(?: operator=(strictEqual|deepStrictEqual|throws|rejects|match|ok|notStrictEqual))?$/.exec(line);
+                if (childDetail && Number(childDetail[1]) <= 9999999
+                  && SAFE_FAILURE_TYPES.has(childDetail[4]) && SAFE_CODES.has(childDetail[5])
+                  && categoryFor(childDetail[5]) === childDetail[6]
+                  && pending.auditChildDetails.length < 6) {
+                  pending.auditChildDetails.push({
+                    index: Number(childDetail[1]), nameHash: childDetail[2], pathHash: childDetail[3],
+                    failureType: childDetail[4], code: childDetail[5], category: childDetail[6],
+                    locationLine: childDetail[7] || null, assertionLine: childDetail[8] || null,
+                    errorHash: childDetail[9] || null, operator: childDetail[10] || null,
+                  });
+                }
+              }
+            }
           }
           // Keep only bounded, allowlisted process evidence; never print
           // raw YAML, paths, stack traces, or failure text.

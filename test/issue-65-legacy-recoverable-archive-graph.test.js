@@ -7,7 +7,7 @@ const crypto = require("node:crypto");
 const { once } = require("node:events");
 const { ZipArchive } = require("archiver");
 const { DatabaseSync } = require("node:sqlite");
-const { MIGRATIONS } = require("../db/migrations");
+const { applyMigrationsWithHistory } = require("./support/issue-65-migration-fixture");
 const { inspectZk1LiveLegacyRecoverableArchiveGraph: inspect } =
   require("../src/services/zk1LiveLegacyRecoverableArchiveGraph");
 const { withInodeGrowthAfterFstat } = require("./support/issue-65-inode-growth-race");
@@ -29,7 +29,7 @@ function fixture(t) {
   fs.mkdirSync(backupDir, { recursive: true });
   const databasePath = path.join(dataDir, "rootark.sqlite");
   const db = new DatabaseSync(databasePath);
-  for (const migration of MIGRATIONS) migration.up(db);
+  applyMigrationsWithHistory(db);
   db.close();
   return { root, dataDir, backupDir, databasePath, archive: path.join(backupDir, ARCHIVE) };
 }

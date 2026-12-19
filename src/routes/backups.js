@@ -1,5 +1,22 @@
 const { isZk10LegacyBackupStrict } = require("../services/zk10LegacyBackupDeny");
 
+const SAFE_BACKUP_CLIENT_MESSAGES = Object.freeze({
+  BACKUP_ID_INVALID: "Backup ID is invalid",
+  BACKUP_NOT_FOUND: "Backup nao encontrado",
+  BACKUP_ARCHIVE_NOT_FOUND: "Arquivo de backup nao encontrado",
+  BACKUP_LOCKED: "Ja existe uma operacao de backup ou restauracao em andamento. Tente novamente.",
+  RESTORE_CONFIRMATION_INVALID: "Confirmacao invalida. Digite RESTORE para restaurar.",
+  RESTORE_RESTART_REQUIRED: "Reinicie todas as instancias do servidor antes de iniciar outro restore",
+  PROVIDER_INVENTORY_UNKNOWN: "Cloud provider inventory is unknown after restore; reconciliation is required",
+  BACKUP_PROVIDER_BASELINE_UNRESOLVED: "Backup is the unresolved provider inventory baseline and cannot be deleted",
+});
+const SAFE_RESTORE_AUTHORIZATION_MESSAGES = new Set([
+  "Sessao invalida ou expirada",
+  "Permissao negada: manageBackups",
+  "Autorizacao indisponivel",
+  "Autorizacao revogada; a limpeza do backup temporario esta pendente",
+]);
+
 function safeBackupErrorCode(error, fallback = "BACKUP_OPERATION_FAILED") {
   return typeof error?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(error.code) ? error.code : fallback;
 }
@@ -10,7 +27,10 @@ function logBackupFailure(operation, error) {
 
 function respondBackupFailure(res, error, operation, message, clientStatuses = {}, clientMessages = {}) {
   const clientStatus = Object.hasOwn(clientStatuses, error?.code) ? clientStatuses[error.code] : null;
-  if (clientStatus) return res.status(clientStatus).json({ error: clientMessages[error.code] || error.message });
+  if (clientStatus) {
+    const publicMessage = clientMessages[error.code] || SAFE_BACKUP_CLIENT_MESSAGES[error.code] || "Operacao de backup invalida.";
+    return res.status(clientStatus).json({ error: publicMessage });
+  }
 
   logBackupFailure(operation, error);
   const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode <= 599
@@ -197,7 +217,8 @@ function registerBackupRoutes(app, context) {
       } else if (error.code === "RESTORE_AUTHORIZATION_REVOKED") {
         if (error.statusCode >= 500) logBackupFailure("restore-authorization", error);
         res.status(error.statusCode).json({
-          error: error.message,
+          error: SAFE_RESTORE_AUTHORIZATION_MESSAGES.has(error.message)
+            ? error.message : "Autorizacao de restauracao revogada.",
           ...(error.authorizationCleanupPending ? { cleanupPending: true } : {}),
         });
       } else {

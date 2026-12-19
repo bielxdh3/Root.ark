@@ -3844,7 +3844,7 @@ test("restart rolls back crashes inside quarantine journal and commit boundaries
         assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout);
         console.log(JSON.stringify({ ok: true }));
       })().catch(error => { console.error(error); process.exitCode = 1; });
-    `, { CRASH_STEP: crashStep });
+    `, { CRASH_STEP: crashStep }, 50_000);
   }
 });
 

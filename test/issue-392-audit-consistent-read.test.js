@@ -1,0 +1,236 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const test = require("node:test");
+
+const ROOT = path.resolve(__dirname, "..");
+// Each Windows sidecar setup can spend 30s on ACL creation and another 30s on verification.
+const AUDIT_CHILD_STARTUP_TIMEOUT_MS = process.platform === "win32" ? 65_000 : 10_000;
+const AUDIT_READ_TEST_TIMEOUT_MS = process.platform === "win32" ? 170_000 : 20_000;
+
+test("issue 392 audit reads reserve the chain and sidecar while a concurrent event is deferred",
+  { timeout: AUDIT_READ_TEST_TIMEOUT_MS }, async () => {
+    const tempRoot = process.env.ROOTARK_TEST_TMP_DIR
+      || (process.platform === "win32" ? process.env.LOCALAPPDATA || os.homedir() : os.tmpdir());
+    const directory = fs.mkdtempSync(path.join(tempRoot, "rootark-issue392-audit-read-"));
+
+    const databasePath = path.join(directory, "main.sqlite");
+    const readerReadyPath = path.join(directory, "reader-state-ready");
+    const releaseReaderPath = path.join(directory, "release-reader");
+    const readerFinishedPath = path.join(directory, "reader-finished");
+    const writerStartedPath = path.join(directory, "writer-started");
+    const writerGoPath = path.join(directory, "writer-go");
+    const writerBlockedPath = path.join(directory, "writer-blocked");
+    const writerDeferReturnedPath = path.join(directory, "writer-defer-returned");
+    const writerDonePath = path.join(directory, "writer-done");
+    const seed = {
+      id: "snapshot-seed",
+      eventType: "auth.login.success",
+      severity: "info",
+      actor: { username: "fixture-user" },
+      action: "login",
+      result: "success",
+      timestamp: "2026-12-18T00:00:00.000Z",
+      details: { fixture: true },
+    };
+    const concurrent = {
+      id: "snapshot-concurrent",
+      eventType: "auth.login.success",
+      severity: "info",
+      actor: { username: "fixture-user" },
+      action: "login",
+      result: "success",
+      timestamp: "2026-12-18T00:00:01.000Z",
+      details: { fixture: true },
+    };
+    const auditKey = crypto.randomBytes(32).toString("base64");
+    const env = {
+      ...process.env,
+      DB_ENABLED: "true",
+      DB_WRITE_LEGACY_JSON: "false",
+      AUDIT_HMAC_KEY: auditKey,
+      DATABASE_URL: databasePath,
+      ROOTARK_TEST_TMP_DIR: tempRoot,
+    };
+    const envKeys = ["DB_ENABLED", "DB_WRITE_LEGACY_JSON", "AUDIT_HMAC_KEY", "DATABASE_URL"];
+    const previousEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+    let database;
+    try {
+      for (const key of envKeys) process.env[key] = env[key];
+      database = require("../db");
+      require("../db/migrations").runMigrations({ backup: false });
+      require("../repositories/auditRepository").appendAuditLogs([seed]);
+    } finally {
+      database?.closeDb();
+      for (const [key, value] of Object.entries(previousEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    const readerScript = `
+      const fs = require("node:fs");
+      const Database = require("better-sqlite3");
+      const database = require(${JSON.stringify(path.join(ROOT, "db"))});
+      const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
+      const db = database.getDb();
+      const originalPrepare = Database.prototype.prepare;
+      let paused = false;
+      let stateReadCount = 0;
+      Database.prototype.prepare = function (sql, ...args) {
+        const statement = originalPrepare.call(this, sql, ...args);
+        const normalized = String(sql).replace(/\\s+/g, " ").trim();
+        if (!paused && this === db
+          && normalized === "SELECT seq, head_hash, head_id, state_hmac FROM audit_chain_state WHERE id=1"
+          && ++stateReadCount === 2) {
+          const originalGet = statement.get.bind(statement);
+          return new Proxy(statement, {
+            get(target, property) {
+              if (property === "get") return (...values) => {
+                const row = originalGet(...values);
+                paused = true;
+                fs.writeFileSync(${JSON.stringify(readerReadyPath)}, "ready");
+                const deadline = Date.now() + 15000;
+                while (!fs.existsSync(${JSON.stringify(releaseReaderPath)})) {
+                  if (Date.now() >= deadline) throw new Error("Timed out waiting to release consistent audit read");
+                  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+                }
+                return row;
+              };
+              const value = Reflect.get(target, property, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+        }
+        return statement;
+      };
+      let result;
+      try {
+        const logs = audit.loadAuditLogs().logs;
+        result = { paused, ids: logs.map(({ id }) => id) };
+      } catch (error) {
+        result = { paused, errorCode: error?.code || error?.name };
+      } finally {
+        Database.prototype.prepare = originalPrepare;
+        database.closeDb();
+      }
+      process.stdout.write(JSON.stringify(result));
+    `;
+    const writerScript = `
+      const fs = require("node:fs");
+      const database = require(${JSON.stringify(path.join(ROOT, "db"))});
+      const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
+      audit.ensurePendingAuditDatabase();
+      fs.writeFileSync(${JSON.stringify(writerStartedPath)}, "started");
+      const startDeadline = Date.now() + 15000;
+      while (!fs.existsSync(${JSON.stringify(writerGoPath)})) {
+        if (Date.now() >= startDeadline) throw new Error("Timed out waiting to start the audit writer");
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+      try {
+        try {
+          audit.deferAuditLog(${JSON.stringify(concurrent)});
+          fs.writeFileSync(${JSON.stringify(writerDeferReturnedPath)}, "returned");
+        } catch (error) {
+          if (error?.code !== "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE") throw error;
+          fs.writeFileSync(${JSON.stringify(writerBlockedPath)}, error.code);
+          const deadline = Date.now() + 10000;
+          while (!fs.existsSync(${JSON.stringify(readerFinishedPath)})) {
+            if (Date.now() >= deadline) throw new Error("Timed out waiting for the verified audit reader to finish");
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+          }
+          audit.deferAuditLog(${JSON.stringify(concurrent)});
+        }
+        audit.appendAuditLogs([${JSON.stringify(concurrent)}]);
+        fs.writeFileSync(${JSON.stringify(writerDonePath)}, JSON.stringify(audit.loadAuditLogs().logs.map(({ id }) => id)));
+      } finally { database.closeDb(); }
+    `;
+
+    let reader;
+    let writer;
+    let readerOutput = "";
+    let readerError = "";
+    let writerError = "";
+    const waitForFile = async (filename, child, timeoutMs, description) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!fs.existsSync(filename)) {
+        if (child.exitCode !== null) throw new Error(`${description}: ${readerError || readerOutput || writerError}`);
+        if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${description}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    const waitForExit = (child, timeoutMs, description) => new Promise((resolve, reject) => {
+      if (child.exitCode !== null) return resolve({ code: child.exitCode, signal: child.signalCode });
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${description}`)), timeoutMs);
+      child.once("error", (error) => { clearTimeout(timer); reject(error); });
+      child.once("exit", (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+    });
+
+    try {
+      writer = spawn(process.execPath, ["-e", writerScript], {
+        cwd: ROOT,
+        env,
+        windowsHide: true,
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      writer.stderr.setEncoding("utf8").on("data", (chunk) => { writerError += chunk; });
+      await waitForFile(writerStartedPath, writer, AUDIT_CHILD_STARTUP_TIMEOUT_MS,
+        "the independent SQLite writer to prepare its journal");
+
+      reader = spawn(process.execPath, ["-e", readerScript], {
+        cwd: ROOT,
+        env,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      reader.stdout.setEncoding("utf8").on("data", (chunk) => { readerOutput += chunk; });
+      reader.stderr.setEncoding("utf8").on("data", (chunk) => { readerError += chunk; });
+      await waitForFile(readerReadyPath, reader, AUDIT_CHILD_STARTUP_TIMEOUT_MS,
+        "the audit reader to reach its state query");
+
+      fs.writeFileSync(writerGoPath, "start");
+      const writerOutcomeDeadline = Date.now() + 10_000;
+      while (writer.exitCode === null && !fs.existsSync(writerBlockedPath)
+        && !fs.existsSync(writerDeferReturnedPath) && !fs.existsSync(writerDonePath)
+        && Date.now() < writerOutcomeDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.ok(fs.existsSync(writerBlockedPath) || fs.existsSync(writerDeferReturnedPath)
+        || fs.existsSync(writerDonePath), `the independent writer must report its defer attempt\n${writerError}`);
+      assert.ok(fs.existsSync(writerBlockedPath),
+        "a sidecar defer must not change the audit history while its verified read is in progress");
+      assert.equal(fs.existsSync(writerDeferReturnedPath), false,
+        "the sidecar defer must not return while the verified read holds its reservation");
+      assert.equal(fs.existsSync(writerDonePath), false, "the deferred event must wait until the read releases its reservation");
+      fs.writeFileSync(releaseReaderPath, "continue");
+
+      const readerExit = await waitForExit(reader, 10_000, "the audit reader");
+      assert.equal(readerExit.code, 0, readerError || readerOutput || readerExit.signal);
+      fs.writeFileSync(readerFinishedPath, "finished");
+      const writerExit = await waitForExit(writer, 10_000, "the independent SQLite writer");
+      assert.equal(writerExit.code, 0, writerError || writerExit.signal);
+      const readerResult = JSON.parse(readerOutput.trim().split(/\r?\n/).pop());
+      assert.deepEqual(readerResult, { paused: true, ids: [seed.id] },
+        "the read must return one valid pre-defer snapshot");
+      const writerResult = JSON.parse(fs.readFileSync(writerDonePath, "utf8"));
+      assert.deepEqual(writerResult, [seed.id, concurrent.id], "the deferred event must become visible after the verified read releases its reservation");
+    } finally {
+      if (reader && reader.exitCode === null) {
+        fs.writeFileSync(releaseReaderPath, "continue");
+        reader.kill();
+        await waitForExit(reader, 5_000, "the audit reader cleanup").catch(() => {});
+      }
+      if (writer && writer.exitCode === null) {
+        fs.writeFileSync(writerGoPath, "cleanup");
+        fs.writeFileSync(readerFinishedPath, "cleanup");
+        fs.writeFileSync(releaseReaderPath, "continue");
+        await waitForExit(writer, 5_000, "the SQLite writer cleanup").catch(() => {});
+        if (writer.exitCode === null) writer.kill();
+      }
+      fs.rmSync(directory, { recursive: true, force: true, maxRetries: 4 });
+    }
+  });

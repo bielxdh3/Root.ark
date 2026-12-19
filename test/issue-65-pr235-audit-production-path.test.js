@@ -43,6 +43,11 @@ function fixture({ strictWriter = false, database = true, max = 2, now = Date.no
       if (archiveFailure) throw Error("archive unavailable");
       legacyArchiveWrites.push(...logs);
     },
+    appendAuditLogs(logs) {
+      const appended = Array.from(logs);
+      writes.push(appended);
+      events.push(...appended);
+    },
   };
   const context = vm.createContext({
     crypto: { randomUUID: () => "new-audit-id" },
@@ -54,6 +59,7 @@ function fixture({ strictWriter = false, database = true, max = 2, now = Date.no
     AUDIT_LOGS_FILE: "audit.json",
     AUDIT_ARCHIVE_FILE: "archived.json",
     shouldUseDatabase: () => database,
+    shouldWriteLegacyJson: () => false,
     auditRepository: repo,
     broadcastDataChanged(source) { assert.equal(source, "audit"); },
     loadAuditLogs(file) {
@@ -92,7 +98,8 @@ test("SQLite retention archives both aged and count-evicted events in durable si
   ] });
   state.audit("auth.login.failed", {}, null, "login", "failure");
   assert.deepEqual(state.archived.map((entry) => entry.id), ["old", "one"]);
-  assert.deepEqual(state.writes[0].map((entry) => entry.id), ["two", "new-audit-id"]);
+  assert.deepEqual(state.writes[0].map((entry) => entry.id), ["new-audit-id"],
+    "SQLite appends the new event through the incremental repository API");
   assert.deepEqual(state.legacyArchiveWrites, [], "SQLite mode must not duplicate the JSON archive");
 });
 

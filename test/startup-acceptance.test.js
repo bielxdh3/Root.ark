@@ -31,6 +31,9 @@ function sanitize(output, secrets) {
 }
 
 function waitForExit(child, timeoutMs, secrets) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
+  }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`process did not exit within ${timeoutMs}ms`)), timeoutMs);
     child.once("exit", (code, signal) => {
@@ -45,6 +48,18 @@ function waitForExit(child, timeoutMs, secrets) {
     throw new Error(sanitize(error.message, secrets));
   });
 }
+
+test("waitForExit observes a child that exits before it begins waiting", { timeout: 5_000 }, async () => {
+  const child = spawn(process.execPath, ["-e", "process.exit(7)"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", resolve);
+  });
+  assert.deepEqual(await waitForExit(child, 20, []), { code: 7, signal: null });
+});
 
 function startServer({ cwd, port, jwtSecret, envOverrides = {}, preloadPath }) {
   const env = { ...process.env, PORT: String(port), DB_ENABLED: "false" };
@@ -65,6 +80,23 @@ function startServer({ cwd, port, jwtSecret, envOverrides = {}, preloadPath }) {
   child.stdout.on("data", (chunk) => { output += chunk; });
   child.stderr.on("data", (chunk) => { output += chunk; });
   return { child, output: () => output };
+}
+
+async function startServerOnAvailablePort(options, secrets) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const port = await getUnusedPort();
+    const launched = startServer({ ...options, port });
+    try {
+      await waitForServer(port, secrets, TIMEOUT_MS, launched.child);
+      return { ...launched, port };
+    } catch (error) {
+      const addressInUse = launched.child.exitCode !== null && /EADDRINUSE/i.test(launched.output());
+      await stop(launched.child, secrets);
+      if (addressInUse) continue;
+      throw error;
+    }
+  }
+  throw new Error("server repeatedly lost its free localhost port before startup");
 }
 
 async function request(port) {
@@ -102,18 +134,23 @@ async function requestJson(port, method, pathname, body, headers = {}) {
   });
 }
 
-async function waitForServer(port, secrets, timeoutMs = TIMEOUT_MS) {
+async function waitForServer(port, secrets, timeoutMs = TIMEOUT_MS, child = null) {
   const deadline = Date.now() + timeoutMs;
   let lastError;
+  let lastStatus;
   while (Date.now() < deadline) {
+    if (child?.exitCode !== null && child?.exitCode !== undefined) {
+      throw new Error(sanitize(`server exited before returning login page: ${lastError?.message || `exit ${child.exitCode}`}`, secrets));
+    }
     try {
-      return await request(port);
+      lastStatus = await request(port);
+      if (lastStatus === 200) return lastStatus;
     } catch (error) {
       lastError = error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error(sanitize(`server did not become reachable: ${lastError?.message || "unknown error"}`, secrets));
+  throw new Error(sanitize(`server did not return login page with HTTP 200: ${lastError?.message || `last status ${lastStatus ?? "unknown"}`}`, secrets));
 }
 
 async function stop(child, secrets) {
@@ -412,6 +449,8 @@ test("production rejects a seeded published sample password before persisting us
         { username: "seed-admin", password: bcrypt.hashSync("admin123", 10), role: "admin", permissions: {} },
       ]));
       const strongSecret = crypto.randomBytes(48).toString("base64url");
+      const auditHmacKey = useDatabase ? crypto.randomBytes(48).toString("base64url") : null;
+      const secrets = [strongSecret, auditHmacKey].filter(Boolean);
       const port = await getUnusedPort();
       const databasePath = path.join(cwd, "data", "rootark.sqlite");
       const launched = startServer({
@@ -423,13 +462,14 @@ test("production rejects a seeded published sample password before persisting us
           ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
           DB_ENABLED: String(useDatabase),
           DATABASE_URL: databasePath,
+          ...(auditHmacKey ? { AUDIT_HMAC_KEY: auditHmacKey } : {}),
         },
       });
-      subtest.after(async () => { await stop(launched.child, [strongSecret]); fs.rmSync(cwd, { recursive: true, force: true }); });
+      subtest.after(async () => { await stop(launched.child, secrets); fs.rmSync(cwd, { recursive: true, force: true }); });
 
-      const result = await waitForExit(launched.child, TIMEOUT_MS, [strongSecret]);
+      const result = await waitForExit(launched.child, TIMEOUT_MS, secrets);
       assert.notEqual(result.code, 0);
-      assert.match(launched.output(), /Published sample credentials are not allowed/i);
+      assert.match(sanitize(launched.output(), secrets), /Published sample credentials are not allowed/i);
       assert.equal(fs.existsSync(path.join(cwd, "data", "users.local.json")), false, "rejected seed must not be copied into the active JSON user store");
       assert.equal(fs.existsSync(path.join(cwd, "data", "users.json")), true, "operator seed must remain available for recovery");
 
@@ -473,13 +513,18 @@ test("development bootstrap requires explicit strong non-sample passwords", { ti
   const rejectedCwd = createSandbox();
   const acceptedCwd = createSandbox();
   const rejectedPort = await getUnusedPort();
-  const acceptedPort = await getUnusedPort();
   const rejected = startServer({ cwd: rejectedCwd, port: rejectedPort, jwtSecret: secret, envOverrides: { NODE_ENV: "development", ROOTARK_DEV_BOOTSTRAP_DEFAULTS: "true" } });
   const adminPassword = crypto.randomBytes(24).toString("base64url");
   const userPassword = crypto.randomBytes(24).toString("base64url");
-  const accepted = startServer({
+  let accepted;
+  t.after(async () => {
+    await stop(rejected.child, [secret, adminPassword, userPassword]);
+    await stop(accepted?.child, [secret, adminPassword, userPassword]);
+    fs.rmSync(rejectedCwd, { recursive: true, force: true });
+    fs.rmSync(acceptedCwd, { recursive: true, force: true });
+  });
+  accepted = await startServerOnAvailablePort({
     cwd: acceptedCwd,
-    port: acceptedPort,
     jwtSecret: secret,
     envOverrides: {
       NODE_ENV: "development",
@@ -487,19 +532,13 @@ test("development bootstrap requires explicit strong non-sample passwords", { ti
       ROOTARK_DEV_BOOTSTRAP_ADMIN_PASSWORD: adminPassword,
       ROOTARK_DEV_BOOTSTRAP_USER_PASSWORD: userPassword,
     },
-  });
-  t.after(async () => {
-    await stop(rejected.child, [secret, adminPassword, userPassword]);
-    await stop(accepted.child, [secret, adminPassword, userPassword]);
-    fs.rmSync(rejectedCwd, { recursive: true, force: true });
-    fs.rmSync(acceptedCwd, { recursive: true, force: true });
-  });
+  }, [secret, adminPassword, userPassword]);
 
   const rejectedResult = await waitForExit(rejected.child, TIMEOUT_MS, [secret]);
   assert.notEqual(rejectedResult.code, 0);
   assert.match(rejected.output(), /requires distinct passwords of at least 16 characters/i);
   assert.equal(fs.existsSync(path.join(rejectedCwd, "data", "users.local.json")), false);
-  assert.equal(await waitForServer(acceptedPort, [secret, adminPassword, userPassword]), 200);
+  assert.equal(await waitForServer(accepted.port, [secret, adminPassword, userPassword], TIMEOUT_MS, accepted.child), 200);
   const users = JSON.parse(fs.readFileSync(path.join(acceptedCwd, "data", "users.local.json"), "utf8"));
   assert.deepEqual(users.map((user) => user.username), ["admin", "user"]);
   assert.equal(bcrypt.compareSync(adminPassword, users[0].password), true);

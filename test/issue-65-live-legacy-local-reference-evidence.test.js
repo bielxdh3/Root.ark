@@ -10,7 +10,7 @@ const { spawnSync } = require("node:child_process");
 const { DatabaseSync } = require("node:sqlite");
 const { inspectZk1LiveLegacyReferencePreflight: inspect } =
   require("../src/services/zk1LiveLegacyReferencePreflight");
-const { MIGRATIONS } = require("../db/migrations");
+const { applyMigrationsWithHistory } = require("./support/issue-65-migration-fixture");
 const { withInodeGrowthAfterFstat } = require("./support/issue-65-inode-growth-race");
 const { canonicalTestTemp } = require("./support/issue-65-canonical-temp-fixture");
 
@@ -232,7 +232,7 @@ test("full migrated SQLite, real backup archive and real derived/version files c
   fs.mkdirSync(uploadsDir);
   const databasePath = path.join(dataDir, "rootark.sqlite");
   const db = new DatabaseSync(databasePath);
-  for (const migration of MIGRATIONS) migration.up(db);
+  applyMigrationsWithHistory(db);
   const timestamp = "2026-10-23T09:00:00Z";
   db.prepare("INSERT INTO folders (id,name,created_at,updated_at) VALUES (?,?,?,?)")
     .run("root", "Root", timestamp, timestamp);

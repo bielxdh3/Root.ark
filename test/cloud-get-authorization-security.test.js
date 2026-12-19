@@ -10,6 +10,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
 const { createCloudTempMutationQueue } = require("../services/cloudTempMutationQueue");
+const { publicLinkEntryStorageKey } = require("../db/capabilityTokenStorage");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -619,10 +620,11 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.equal(firstShareDownload.status, 200, firstShareDownload.body);
   const secondShareDownload = await downloadRaceSecond;
   assert.equal(secondShareDownload.status, 410, "a concurrent request must not exceed maxDownloads after provider hydration");
-  const limitedShareAfterDownloads = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"))[limitedShareDownloadToken];
+  const limitedShareAfterDownloads = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"))[publicLinkEntryStorageKey(limitedShareDownloadToken)];
   assert.equal(limitedShareAfterDownloads.downloads, 1, "the permitted download count is committed once");
   const linksAfterConcurrentDownload = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"));
-  assert.equal(linksAfterConcurrentDownload[JSON.parse(shareCreatedDuringDownload.body).token].fileName, "share-created-during-download.txt", "a link created during provider hydration is not overwritten by the download counter update");
+  assert.equal(linksAfterConcurrentDownload[publicLinkEntryStorageKey(JSON.parse(shareCreatedDuringDownload.body).token)].fileName,
+    "share-created-during-download.txt", "a link created during provider hydration is not overwritten by the download counter update");
 
   async function assertNameBoundMutationSerializesWithTrash(name, pathName, method, payload, expectedStatus) {
     const gate = cloud.blockList("rootark/uploads/root/");

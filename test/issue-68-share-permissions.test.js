@@ -6,6 +6,7 @@ const http = require("node:http");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
+const { publicLinkEntryStorageKey, publicLinkStorageKey } = require("../db/capabilityTokenStorage");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -152,7 +153,8 @@ function setLinkPermissions(mode, dataDir, token, permissions) {
     const Database = require("better-sqlite3");
     const db = new Database(path.join(dataDir, "rootark.sqlite"));
     try {
-      db.prepare("UPDATE public_links SET permissions_json = ? WHERE token = ?").run(JSON.stringify(permissions), token);
+      db.prepare("UPDATE public_links SET permissions_json = ? WHERE token = ?")
+        .run(JSON.stringify(permissions), publicLinkStorageKey(token));
     } finally {
       db.close();
     }
@@ -160,7 +162,7 @@ function setLinkPermissions(mode, dataDir, token, permissions) {
   }
   const file = path.join(dataDir, "public-links.json");
   const links = JSON.parse(fs.readFileSync(file, "utf8"));
-  links[token].permissions = permissions;
+  links[publicLinkStorageKey(token)].permissions = permissions;
   fs.writeFileSync(file, JSON.stringify(links, null, 2));
 }
 
@@ -169,7 +171,7 @@ function revokeStoredLink(mode, dataDir, token) {
     const Database = require("better-sqlite3");
     const db = new Database(path.join(dataDir, "rootark.sqlite"));
     try {
-      db.prepare("DELETE FROM public_links WHERE token = ?").run(token);
+      db.prepare("DELETE FROM public_links WHERE token = ?").run(publicLinkStorageKey(token));
     } finally {
       db.close();
     }
@@ -177,7 +179,7 @@ function revokeStoredLink(mode, dataDir, token) {
   }
   const file = path.join(dataDir, "public-links.json");
   const links = JSON.parse(fs.readFileSync(file, "utf8"));
-  delete links[token];
+  delete links[publicLinkStorageKey(token)];
   fs.writeFileSync(file, JSON.stringify(links));
 }
 
@@ -191,6 +193,30 @@ function passwordPost(port, origin, token, password) {
     body: payload,
   });
 }
+
+test("issue 392 F023 migrates legacy JSON token keys while preserving existing URLs", { timeout: 60_000 }, async (t) => {
+  const { publicPost, legacyToken, dataDir } = await startFixture(t, "json");
+  const access = await publicPost(legacyToken, "view");
+  assert.equal(access.status, 200, "the previously issued URL remains usable");
+
+  const links = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"));
+  const storageKey = publicLinkStorageKey(legacyToken);
+  assert.ok(/^L[a-f0-9]{64}$/.test(storageKey || ""), "legacy share tokens map to one-way storage verifiers");
+  assert.equal(Object.hasOwn(links, storageKey), true, "the migrated link remains available by its verifier");
+  assert.equal(Object.hasOwn(links, legacyToken), false, "the raw legacy token is removed from JSON storage");
+  assert.equal(links[storageKey].views, 1, "migration preserves and updates link counters");
+});
+
+test("issue 392 F023 share-creation audit records omit bearer tokens", { timeout: 60_000 }, async (t) => {
+  const { authed, dataDir } = await startFixture(t, "json");
+  const created = await authed("/share", { name: FILE_NAME, folderId: "root", expiresInMinutes: 60 });
+  assert.equal(created.status, 201, "the fixture can create a share");
+  const token = JSON.parse(created.body).token;
+  const audit = JSON.parse(fs.readFileSync(path.join(dataDir, "audit-logs.json"), "utf8"));
+  const event = audit.logs.find((entry) => entry.eventType === "share.created");
+  assert.ok(event, "share creation remains auditable");
+  assert.equal(JSON.stringify(event).includes(token), false, "the audit event omits the bearer token");
+});
 
 for (const mode of ["json", "sqlite"]) {
   test(`share link permissions are enforced per operation (${mode} storage)`, { timeout: 60_000 }, async (t) => {
@@ -395,7 +421,7 @@ test("an in-flight download is re-authorized at the final quota reservation (jso
   await sleep(500);
   const linksPath = path.join(dataDir, "public-links.json");
   const beforeRevocation = JSON.parse(fs.readFileSync(linksPath, "utf8"));
-  delete beforeRevocation[revokedToken];
+  delete beforeRevocation[publicLinkStorageKey(revokedToken)];
   fs.writeFileSync(linksPath, JSON.stringify(beforeRevocation));
   const afterRevocation = await pendingRevocation;
   assert.equal(afterRevocation.status, 404, "revoked share must not finish its in-flight download");
@@ -409,8 +435,8 @@ test("an in-flight download is re-authorized at the final quota reservation (jso
   const pendingExhaustion = publicPost(exhaustedToken, "download");
   await sleep(500);
   const beforeExhaustion = JSON.parse(fs.readFileSync(linksPath, "utf8"));
-  beforeExhaustion[exhaustedToken].maxDownloads = 1;
-  beforeExhaustion[exhaustedToken].downloads = 1;
+  beforeExhaustion[publicLinkEntryStorageKey(exhaustedToken)].maxDownloads = 1;
+  beforeExhaustion[publicLinkEntryStorageKey(exhaustedToken)].downloads = 1;
   fs.writeFileSync(linksPath, JSON.stringify(beforeExhaustion));
   const afterExhaustion = await pendingExhaustion;
   assert.equal(afterExhaustion.status, 410, "exhausted share must fail at final reservation");
@@ -483,8 +509,8 @@ test("permissions null and malformed stored values fail closed, legacy absence s
   const badToken = crypto.randomBytes(24).toString("hex");
   const links = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"));
   const base = { folderId: "root", fileName: FILE_NAME, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 0, activeViewers: {} };
-  links[nullToken] = { ...base, permissions: null };
-  links[badToken] = { ...base, permissions: "download" };
+  links[publicLinkStorageKey(nullToken)] = { ...base, permissions: null };
+  links[publicLinkStorageKey(badToken)] = { ...base, permissions: "download" };
   fs.writeFileSync(path.join(dataDir, "public-links.json"), JSON.stringify(links, null, 2));
 
   for (const token of [nullToken, badToken]) {
@@ -510,7 +536,7 @@ for (const mode of ["json", "sqlite"]) {
     const { token } = JSON.parse(absent.body);
     assert.deepEqual(JSON.parse(absent.body).permissions, ALL_OPERATIONS);
     if (mode === "json") {
-      const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"))[token];
+      const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"))[publicLinkStorageKey(token)];
       assert.deepEqual(stored.permissions, ALL_OPERATIONS, "absent field stores an explicit full allowlist");
     }
   });

@@ -20,7 +20,8 @@ function copyMigrationRuntime(fixtureRoot) {
     fs.copyFileSync(path.join(ROOT, "src", file), path.join(fixtureRoot, "src", file));
   }
   fs.mkdirSync(path.join(fixtureRoot, "src", "services"), { recursive: true });
-  for (const file of ["syncResumeAccountProof.js", "syncSqliteAccountWriteFence.js", "zk1PrivateSqlitePath.js"]) {
+  for (const file of ["syncResumeAccountProof.js", "syncSqliteAccountWriteFence.js", "zk1PrivateSqlitePath.js",
+    "auditHmacChain.js"]) {
     fs.copyFileSync(path.join(ROOT, "src", "services", file), path.join(fixtureRoot, "src", "services", file));
   }
 }

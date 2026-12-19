@@ -11,7 +11,12 @@ if (require.main === module) {
 
 const { getDatabasePath, getDb, isDbEnabled, nowIso } = require("./index");
 const { backupDatabase } = require("./backup");
-const { CAPABILITY_TOKEN_PATTERN, capabilityStorageKey } = require("./capabilityTokenStorage");
+const {
+  CAPABILITY_TOKEN_PATTERN,
+  LEGACY_TOKEN_PATTERN,
+  capabilityStorageKey,
+  legacyPublicLinkStorageKey,
+} = require("./capabilityTokenStorage");
 
 const MIGRATIONS = [
   {
@@ -319,6 +324,57 @@ const MIGRATIONS = [
       for (const [rawToken, storageKey] of capabilities) {
         if (storageKey !== rawToken) update.run(storageKey, rawToken);
       }
+    },
+  },
+  {
+    version: 11,
+    name: "public_link_legacy_token_verifiers",
+    up(db) {
+      const rows = db.prepare("SELECT token FROM public_links ORDER BY token").all();
+      const existingTokens = new Set(rows.map((row) => row.token));
+      const legacyTokens = rows
+        .map((row) => row.token)
+        .filter((token) => LEGACY_TOKEN_PATTERN.test(token || "") && !CAPABILITY_TOKEN_PATTERN.test(token || ""))
+        .map((token) => [token, legacyPublicLinkStorageKey(token)]);
+
+      for (const [rawToken, storageKey] of legacyTokens) {
+        if (existingTokens.has(storageKey) && storageKey !== rawToken) {
+          throw new Error("Legacy public link token storage migration conflict");
+        }
+      }
+
+      const update = db.prepare("UPDATE public_links SET token = ? WHERE token = ?");
+      for (const [rawToken, storageKey] of legacyTokens) {
+        if (storageKey && storageKey !== rawToken) update.run(storageKey, rawToken);
+      }
+    },
+  },
+  {
+    version: 12,
+    name: "audit_event_hmac_chain",
+    up(db) {
+      const columns = new Set(db.prepare("PRAGMA table_info(audit_logs)").all()
+        .map((column) => column.name));
+      if (!columns.has("seq")) db.exec("ALTER TABLE audit_logs ADD COLUMN seq INTEGER");
+      if (!columns.has("prev_hash")) db.exec("ALTER TABLE audit_logs ADD COLUMN prev_hash TEXT");
+      if (!columns.has("hmac")) db.exec("ALTER TABLE audit_logs ADD COLUMN hmac TEXT");
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_logs_seq ON audit_logs(seq) WHERE seq IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS audit_chain_state (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          seq INTEGER NOT NULL,
+          head_hash TEXT NOT NULL,
+          head_id TEXT,
+          state_hmac TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS audit_chain_enrollment (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          initialized INTEGER NOT NULL CHECK (initialized IN (0, 1)),
+          enrollment_hmac TEXT
+        );
+        INSERT OR IGNORE INTO audit_chain_enrollment (id, initialized, enrollment_hmac)
+        VALUES (1, 0, NULL);
+      `);
     },
   },
 ];
