@@ -19,6 +19,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
     const databasePath = path.join(directory, "main.sqlite");
     const readerReadyPath = path.join(directory, "reader-state-ready");
     const releaseReaderPath = path.join(directory, "release-reader");
+    const readerFinishedPath = path.join(directory, "reader-finished");
     const writerStartedPath = path.join(directory, "writer-started");
     const writerBlockedPath = path.join(directory, "writer-blocked");
     const writerDonePath = path.join(directory, "writer-done");
@@ -126,8 +127,8 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
           if (error?.code !== "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE") throw error;
           fs.writeFileSync(${JSON.stringify(writerBlockedPath)}, error.code);
           const deadline = Date.now() + 10000;
-          while (!fs.existsSync(${JSON.stringify(releaseReaderPath)})) {
-            if (Date.now() >= deadline) throw new Error("Timed out waiting to retry the deferred audit event");
+          while (!fs.existsSync(${JSON.stringify(readerFinishedPath)})) {
+            if (Date.now() >= deadline) throw new Error("Timed out waiting for the verified audit reader to finish");
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
           }
           audit.deferAuditLog(${JSON.stringify(concurrent)});
@@ -189,6 +190,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
 
       const readerExit = await waitForExit(reader, 10_000, "the audit reader");
       assert.equal(readerExit.code, 0, readerError || readerOutput || readerExit.signal);
+      fs.writeFileSync(readerFinishedPath, "finished");
       const writerExit = await waitForExit(writer, 10_000, "the independent SQLite writer");
       assert.equal(writerExit.code, 0, writerError || writerExit.signal);
       const readerResult = JSON.parse(readerOutput.trim().split(/\r?\n/).pop());
