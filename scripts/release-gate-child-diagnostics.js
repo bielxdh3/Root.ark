@@ -11,6 +11,12 @@ const EXIT = (status) => Number.isInteger(status) && status >= 0 && status <= 25
   ? String(status) : "unknown";
 const SIGNALS = new Set(["SIGABRT", "SIGINT", "SIGKILL", "SIGQUIT", "SIGSEGV", "SIGTERM", "SIGBREAK"]);
 const SPAWN_ERRORS = new Set(["EACCES", "EAGAIN", "EINTR", "EMFILE", "ENOBUFS", "ENOENT", "ENOMEM", "EPERM", "ETIMEDOUT", "EPIPE"]);
+const AUDIT_READ_ERROR_TYPES = new Set(["NONE", "OTHER", "Error", "AggregateError", "AssertionError",
+  "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
+const AUDIT_READ_ERROR_CODES = new Set(["NONE", "OTHER", "ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY",
+  "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED",
+  "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED",
+  "AUDIT_HMAC_KEY_INVALID"]);
 const FOOTER_COUNT = /^# (tests|pass|fail|cancelled|skipped|todo) (0|[1-9][0-9]{0,6})$/;
 const PLAN = /^1\.\.(0|[1-9][0-9]{0,6})$/;
 const PROGRESS = /^(?:ok|not ok) ([1-9][0-9]{0,6}) - /;
@@ -107,6 +113,23 @@ function summarizeUnrecognizedChild(child = {}) {
   return `CHILD_DIAG_V1 exit=${exit} signal=${signal} spawn=${spawn} footer=${footer} progress=${progress} reporter=${reporter} hint=${hint} failCount=${failCount} failTop=${boundedOrdinals(failedTop)} failNested=${boundedOrdinals(failedNested)} window=${sampled ? "sampled" : "complete"}`;
 }
 
+function summarizeIssue392AuditReadDiagnostic(child = {}) {
+  const stdout = typeof child.stdout === "string" ? child.stdout : "";
+  if (child.status === 0 || stdout.length > 16 * 1024 * 1024) return "";
+  const marker = /(?:^|\r?\n)[ \t]*#?[ \t]*ROOTARK_ISSUE392_AUDIT_READ_V1 stage=(writer_startup|reader_ready) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)(?=\r?\n|$)/.exec(stdout);
+  if (!marker) return "";
+  const [, stage, childName, rawExit, signal, rawErrorType, rawErrorCode, rawStateReads, paused] = marker;
+  if ((stage === "writer_startup" && childName !== "writer")
+    || (stage === "reader_ready" && childName !== "reader")) return "";
+  const exitCode = rawExit === "none" ? "none" : Number(rawExit);
+  const stateReads = rawStateReads === "none" ? "none" : Number(rawStateReads);
+  if ((exitCode !== "none" && (!Number.isSafeInteger(exitCode) || exitCode > 0xffffffff))
+    || (stateReads !== "none" && (!Number.isSafeInteger(stateReads) || stateReads > 999999))) return "";
+  const errorType = AUDIT_READ_ERROR_TYPES.has(rawErrorType) ? rawErrorType : "OTHER";
+  const errorCode = AUDIT_READ_ERROR_CODES.has(rawErrorCode) ? rawErrorCode : "OTHER";
+  return `AUDIT_READ_CHILD_V1 stage=${stage} child=${childName} exit=${exitCode} signal=${signal} errorType=${errorType} errorCode=${errorCode} stateReads=${stateReads} paused=${paused}`;
+}
+
 // Optional failed-child identity hints. Reuse the canonical Windows recorder's
 // existing 96-bit SHA-256 name/path digests and finite error categories, but
 // NEVER forward untrusted TAP titles, paths, exception text, stdout or stderr.
@@ -128,6 +151,7 @@ function summarizeFailedChildTests(child = {}) {
   let cursor = marker.index;
   let lines = 0;
   let incomplete = false;
+  const auditReadDiagnostic = summarizeIssue392AuditReadDiagnostic(child);
   while (cursor < stdout.length && lines < 200000) {
     const newline = stdout.indexOf("\n", cursor);
     const end = newline < 0 ? stdout.length : newline;
@@ -152,13 +176,13 @@ function summarizeFailedChildTests(child = {}) {
         + ` subtests=${tracker.state.subtests}`
         + ` lastResultSha256=${tracker.state.lastResultHash}`
         + ` lastSubtestSha256=${tracker.state.lastSubtestHash}`
-        + " hintOnly=1").slice(0, 180);
+        + " hintOnly=1" + (auditReadDiagnostic ? `\n${auditReadDiagnostic}` : "")).slice(0, 3000);
     }
-    return "";
+    return auditReadDiagnostic;
   }
   return (`CHILD_FAIL_HASH_V1 observed=${tracker.state.failures}`
     + ` hints=${safe.length} incomplete=${incomplete ? 1 : 0}\n`
-    + safe.join("\n")).slice(0, 3000);
+    + safe.join("\n") + (auditReadDiagnostic ? `\n${auditReadDiagnostic}` : "")).slice(0, 3000);
 }
 
 module.exports = { summarizeUnrecognizedChild, summarizeFailedChildTests };

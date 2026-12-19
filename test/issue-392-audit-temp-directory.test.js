@@ -25,6 +25,7 @@ test("Windows canonical output keeps hash-only audit child failure details", () 
     "    CHILD_FAIL_HASH_V1 observed=1 hints=1 incomplete=0",
     "    FAIL test result index=1 nameSha256=7de42ea56988b1d501c076c7",
     "    FAIL detail index=1 nameSha256=7de42ea56988b1d501c076c7 testPathSha256=1c53cc36da681d103bdb3884 failureType=testCodeFailure code=ERR_ASSERTION category=assertion locationLine=212 assertionLine=217 operator=strictEqual",
+    "    AUDIT_READ_CHILD_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE stateReads=1 paused=0",
     "    RAW_AUDIT_EVIDENCE_MARKER",
     "  code: 'ERR_ASSERTION'",
     "  operator: 'strictEqual'",
@@ -36,7 +37,32 @@ test("Windows canonical output keeps hash-only audit child failure details", () 
 
   const output = emitted.join("\n");
   assert.match(output, /^FAIL audit child detail index=1 nameSha256=7de42ea56988b1d501c076c7 testPathSha256=1c53cc36da681d103bdb3884 failureType=testCodeFailure code=ERR_ASSERTION category=assertion locationLine=212 assertionLine=217 operator=strictEqual$/m);
+  assert.match(output, /^FAIL audit read child stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE stateReads=1 paused=0$/m);
   assert.doesNotMatch(output, /issue-392-audit-consistent-read\.test\.js|RAW_AUDIT_EVIDENCE_MARKER/);
+});
+
+test("failed audit-read child output is reduced to allowlisted readiness fields", () => {
+  const stdout = [
+    "TAP version 13",
+    "not ok 1 - issue 392 audit reads reserve the chain and sidecar while a concurrent event is deferred",
+    "  ---",
+    "  failureType: 'testCodeFailure'",
+    "  error: |-",
+    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE stateReads=1 paused=0",
+    "    UNTRUSTED_DIAGNOSTIC_TEXT",
+    "  code: 'ERR_TEST_FAILURE'",
+    "  ...",
+    "1..1",
+    "# tests 1",
+    "# pass 0",
+    "# fail 1",
+    "# cancelled 0",
+    "# skipped 0",
+    "# todo 0",
+  ].join("\n");
+  const summary = summarizeFailedChildTests({ status: 1, stdout });
+  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE stateReads=1 paused=0$/m);
+  assert.doesNotMatch(summary, /UNTRUSTED_DIAGNOSTIC_TEXT|issue-392-audit-consistent-read\.test\.js|ROOTARK_ISSUE392_AUDIT_READ_V1/);
 });
 
 test("issue 392 audit fixture does not reuse an existing temp directory", { timeout: AUDIT_FIXTURE_TEST_TIMEOUT_MS }, () => {

@@ -23,6 +23,12 @@ const SAFE_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY",
   "ECONNRESET", "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND"]);
 const SAFE_FAILURE_TYPES = new Set(["testCodeFailure", "hookFailed", "cancelledByParent",
   "uncaughtException", "unhandledRejection", "subtestsFailed"]);
+const SAFE_AUDIT_READ_ERROR_TYPES = new Set(["NONE", "OTHER", "Error", "AggregateError", "AssertionError",
+  "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
+const SAFE_AUDIT_READ_ERROR_CODES = new Set(["NONE", "OTHER", "ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY",
+  "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED",
+  "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED",
+  "AUDIT_HMAC_KEY_INVALID"]);
 const hash = (value) => createHash("sha256").update(value).digest("hex").slice(0, 24);
 const ISSUE65_FIXTURE_TITLE = "strict ZK10 rejects authenticated legacy POST, PUT and chunk multipart before any disk or cloud intent";
 const ISSUE65_FIXTURE_PATH = "test/issue-65-zk10-strict-legacy-upload-ingress.test.js";
@@ -286,6 +292,11 @@ function createTapProgressRecorder(write) {
       if (detail.operator) message += " operator=" + detail.operator;
       write(message);
     }
+    for (const detail of pending.auditReadDiagnostics || []) {
+      write(`FAIL audit read child stage=${detail.stage} child=${detail.child} exit=${detail.exit}`
+        + ` signal=${detail.signal} errorType=${detail.errorType} errorCode=${detail.errorCode}`
+        + ` stateReads=${detail.stateReads} paused=${detail.paused}`);
+    }
     pending = null;
   };
   return {
@@ -473,6 +484,20 @@ function createTapProgressRecorder(write) {
                     failureType: childDetail[4], code: childDetail[5], category: childDetail[6],
                     locationLine: childDetail[7] || null, assertionLine: childDetail[8] || null,
                     errorHash: childDetail[9] || null, operator: childDetail[10] || null,
+                  });
+                }
+                const auditRead = /^    AUDIT_READ_CHILD_V1 stage=(writer_startup|reader_ready) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=(NONE|OTHER|Error|AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError) errorCode=(NONE|OTHER|[A-Z0-9_]{1,40}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)$/.exec(line);
+                if (auditRead && ((auditRead[1] === "writer_startup" && auditRead[2] === "writer")
+                  || (auditRead[1] === "reader_ready" && auditRead[2] === "reader"))
+                  && Number(auditRead[3] === "none" ? 0 : auditRead[3]) <= 0xffffffff
+                  && Number(auditRead[7] === "none" ? 0 : auditRead[7]) <= 999999
+                  && SAFE_AUDIT_READ_ERROR_TYPES.has(auditRead[5])
+                  && SAFE_AUDIT_READ_ERROR_CODES.has(auditRead[6])
+                  && (pending.auditReadDiagnostics?.length || 0) < 1) {
+                  pending.auditReadDiagnostics ||= [];
+                  pending.auditReadDiagnostics.push({
+                    stage: auditRead[1], child: auditRead[2], exit: auditRead[3], signal: auditRead[4],
+                    errorType: auditRead[5], errorCode: auditRead[6], stateReads: auditRead[7], paused: auditRead[8],
                   });
                 }
               }

@@ -252,6 +252,7 @@ function storeJournal(file, record, initial, guard, expectedJournal) {
   checkExpectedJournal();
   const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${crypto.randomBytes(12).toString("hex")}.tmp`);
   const tempIdentity = writeNew(temporary, JSON.stringify(record), guard);
+  let didPublish = false;
   try {
     guard();
     checkExpectedJournal();
@@ -260,6 +261,7 @@ function storeJournal(file, record, initial, guard, expectedJournal) {
       || !sameFile(tempIdentity, staged)) refuse();
     if (initial) fs.linkSync(temporary, file);
     else fs.renameSync(temporary, file);
+    didPublish = true;
     guard();
     const published = fs.lstatSync(file);
     if (!published.isFile() || published.isSymbolicLink()
@@ -270,8 +272,11 @@ function storeJournal(file, record, initial, guard, expectedJournal) {
     guard();
     if (pathPresent(temporary)) {
       const present = fs.lstatSync(temporary);
+      // A published rename consumes its source name; an initial hard link leaves two links.
+      if (didPublish && !initial) refuse();
+      const expectedLinks = didPublish && initial ? 2 : 1;
       if (!present.isFile() || present.isSymbolicLink() || !sameFile(tempIdentity, present)
-        || present.nlink < 1 || present.nlink > 2) refuse();
+        || present.nlink !== expectedLinks) refuse();
       fs.unlinkSync(temporary);
     }
   }

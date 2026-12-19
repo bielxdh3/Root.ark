@@ -12,6 +12,43 @@ const ROOT = path.resolve(__dirname, "..");
 // Each Windows sidecar setup can spend 30s on ACL creation and another 30s on verification.
 const AUDIT_CHILD_STARTUP_TIMEOUT_MS = process.platform === "win32" ? 65_000 : 10_000;
 const AUDIT_READ_TEST_TIMEOUT_MS = process.platform === "win32" ? 170_000 : 20_000;
+const CHILD_ERROR_TYPES = new Set(["AggregateError", "AssertionError", "Error", "EvalError",
+  "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
+const CHILD_ERROR_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY", "SQLITE_LOCKED",
+  "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND",
+  "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"]);
+
+function safeChildError(stderr) {
+  if (!stderr) return { errorType: "NONE", errorCode: "NONE" };
+  const type = /(?:^|\r?\n)(AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError|Error):/.exec(stderr)?.[1];
+  const codes = stderr.match(/\b[A-Z][A-Z0-9_]{1,48}\b/g) || [];
+  return {
+    errorType: type && CHILD_ERROR_TYPES.has(type) ? type : "OTHER",
+    errorCode: codes.find((code) => CHILD_ERROR_CODES.has(code)) || "OTHER",
+  };
+}
+
+function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "") {
+  const error = safeChildError(stderr);
+  let stateReads = "none";
+  let paused = "none";
+  let reportedErrorCode = error.errorCode;
+  if (childName === "reader") {
+    try {
+      const result = JSON.parse(stdout.trim().split(/\r?\n/).pop());
+      if (Number.isSafeInteger(result.stateReadCount) && result.stateReadCount >= 0
+        && result.stateReadCount <= 999999) stateReads = String(result.stateReadCount);
+      if (typeof result.paused === "boolean") paused = result.paused ? "1" : "0";
+      if (typeof result.errorCode === "string") {
+        reportedErrorCode = CHILD_ERROR_CODES.has(result.errorCode) ? result.errorCode : "OTHER";
+      }
+    } catch { /* No structured reader result was emitted. */ }
+  }
+  const exit = Number.isInteger(child.exitCode) && child.exitCode >= 0 && child.exitCode <= 0xffffffff
+    ? String(child.exitCode) : "none";
+  const signal = child.signalCode ? "present" : "none";
+  process.stdout.write(`ROOTARK_ISSUE392_AUDIT_READ_V1 stage=${stage} child=${childName} exit=${exit} signal=${signal} errorType=${error.errorType} errorCode=${reportedErrorCode} stateReads=${stateReads} paused=${paused}\n`);
+}
 
 test("issue 392 audit reads reserve the chain and sidecar while a concurrent event is deferred",
   { timeout: AUDIT_READ_TEST_TIMEOUT_MS }, async () => {
@@ -111,9 +148,9 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       let result;
       try {
         const logs = audit.loadAuditLogs().logs;
-        result = { paused, ids: logs.map(({ id }) => id) };
+        result = { paused, ...(!paused ? { stateReadCount } : {}), ids: logs.map(({ id }) => id) };
       } catch (error) {
-        result = { paused, errorCode: error?.code || error?.name };
+        result = { paused, stateReadCount, errorCode: error?.code || error?.name };
       } finally {
         Database.prototype.prepare = originalPrepare;
         database.closeDb();
@@ -155,10 +192,15 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
     let readerOutput = "";
     let readerError = "";
     let writerError = "";
-    const waitForFile = async (filename, child, timeoutMs, description) => {
+    const waitForFile = async (filename, child, timeoutMs, stage, childName, description) => {
       const deadline = Date.now() + timeoutMs;
       while (!fs.existsSync(filename)) {
-        if (child.exitCode !== null) throw new Error(`${description}: ${readerError || readerOutput || writerError}`);
+        if (child.exitCode !== null || child.signalCode !== null) {
+          reportAuditReadChildExit(stage, childName, child,
+            childName === "reader" ? readerError : writerError,
+            childName === "reader" ? readerOutput : "");
+          throw new Error(`${description}: child exited before readiness`);
+        }
         if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${description}`);
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
@@ -179,7 +221,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       });
       writer.stderr.setEncoding("utf8").on("data", (chunk) => { writerError += chunk; });
       await waitForFile(writerStartedPath, writer, AUDIT_CHILD_STARTUP_TIMEOUT_MS,
-        "the independent SQLite writer to prepare its journal");
+        "writer_startup", "writer", "the independent SQLite writer to prepare its journal");
 
       reader = spawn(process.execPath, ["-e", readerScript], {
         cwd: ROOT,
@@ -190,7 +232,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       reader.stdout.setEncoding("utf8").on("data", (chunk) => { readerOutput += chunk; });
       reader.stderr.setEncoding("utf8").on("data", (chunk) => { readerError += chunk; });
       await waitForFile(readerReadyPath, reader, AUDIT_CHILD_STARTUP_TIMEOUT_MS,
-        "the audit reader to reach its state query");
+        "reader_ready", "reader", "the audit reader to reach its state query");
 
       fs.writeFileSync(writerGoPath, "start");
       const writerOutcomeDeadline = Date.now() + 10_000;
