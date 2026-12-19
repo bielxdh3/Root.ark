@@ -2513,6 +2513,9 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
       <section class="file-box">
         <h2 id="fileName">Validando link...</h2>
         <p class="status" id="status" role="status" aria-live="polite" aria-atomic="true">Aguarde um instante.</p>
+        <div class="actions">
+          <button type="button" class="hidden" id="downloadRecoveryButton">Abrir link original</button>
+        </div>
 
         <div id="passwordBox" class="hidden">
           <p>Este link esta protegido. Digite a senha para continuar.</p>
@@ -2551,6 +2554,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
       let capabilitySecret = "";
       const fileName = document.getElementById("fileName");
       const status = document.getElementById("status");
+      const downloadRecoveryButton = document.getElementById("downloadRecoveryButton");
       const passwordBox = document.getElementById("passwordBox");
       const contentBox = document.getElementById("contentBox");
       const passwordForm = document.getElementById("sharePasswordForm");
@@ -2697,6 +2701,10 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         accessShare(passwordInput.value);
       });
 
+      downloadRecoveryButton.addEventListener("click", () => {
+        window.location.assign(originalShareUrl);
+      });
+
       downloadForm.addEventListener("submit", (event) => {
         if (downloadReceiptPending) {
           event.preventDefault();
@@ -2706,6 +2714,8 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         const previousReceipt = readDownloadReceipt();
         let attempts = 0;
         let statusRefreshAttempted = false;
+        const initialReceiptPollLimit = 80;
+        const statusReceiptPollLimit = 20;
         downloadButton.disabled = true;
         status.textContent = "Download solicitado. Atualizando os limites...";
         const waitForDownloadReceipt = () => {
@@ -2718,11 +2728,19 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
             return;
           }
           attempts += 1;
-          if (attempts >= 80 && !statusRefreshAttempted) {
-            statusRefreshAttempted = true;
-            refreshShareAccess().finally(() => {
-              setTimeout(waitForDownloadReceipt, 1000);
-            });
+          if (attempts >= (statusRefreshAttempted ? statusReceiptPollLimit : initialReceiptPollLimit)) {
+            if (!statusRefreshAttempted) {
+              statusRefreshAttempted = true;
+              attempts = 0;
+              refreshShareAccess().finally(() => {
+                setTimeout(waitForDownloadReceipt, 1000);
+              });
+              return;
+            }
+
+            status.textContent = "O download nao foi confirmado. Abra o link original para revalidar o acesso.";
+            downloadRecoveryButton.classList.remove("hidden");
+            downloadRecoveryButton.focus();
             return;
           }
           setTimeout(waitForDownloadReceipt, statusRefreshAttempted ? 1000 : 250);

@@ -445,6 +445,7 @@ async function createPublicShareDownloadPage(statusLimits) {
       classList: {
         add: (name) => classes.add(name),
         remove: (name) => classes.delete(name),
+        contains: (name) => classes.has(name),
         toggle(name, force) {
           if (force) classes.add(name);
           else classes.delete(name);
@@ -452,13 +453,21 @@ async function createPublicShareDownloadPage(statusLimits) {
       },
       dataset: {},
       addEventListener(name, callback) { this.listeners[name] = callback; },
-      focus() {},
+      focus() { this.focused = true; },
       replaceChildren() {},
     };
   };
   const getElementById = (id) => {
     if (!elements.has(id)) elements.set(id, makeElement());
     return elements.get(id);
+  };
+  const downloadRecoveryButton = getElementById("downloadRecoveryButton");
+  downloadRecoveryButton.classList.add("hidden");
+  const location = {
+    href: `https://example.test/share/${token}`,
+    hash: "",
+    origin: "https://example.test",
+    assign(url) { this.assigned = url; },
   };
   const document = { cookie: "", getElementById };
   const script = currentPublicSharePageScript();
@@ -468,7 +477,7 @@ async function createPublicShareDownloadPage(statusLimits) {
   vm.runInNewContext(script, {
     document,
     window: {
-      location: { href: `https://example.test/share/${token}`, hash: "", origin: "https://example.test" },
+      location,
       history: { replaceState() {} },
     },
     fetch: async (url, options) => {
@@ -483,6 +492,8 @@ async function createPublicShareDownloadPage(statusLimits) {
   return {
     document,
     downloadButton: getElementById("downloadButton"),
+    downloadRecoveryButton,
+    location,
     meta: getElementById("meta"),
     receiptId,
     requests,
@@ -543,6 +554,36 @@ test("public-share download refreshes quota but stays pending until its receipt 
 
   assert.equal(page.downloadButton.disabled, false,
     "the client may allow a new download after observing and refreshing the receipt");
+});
+
+test("public-share download stops polling and offers recovery when no receipt arrives", async () => {
+  const page = await createPublicShareDownloadPage({ remainingViews: 2, remainingDownloads: 2 });
+  page.submit({ preventDefault() {} });
+  await waitForDownloadStatusRefresh(page);
+
+  for (let poll = 0; poll < 20; poll += 1) {
+    const nextPoll = page.timers.shift();
+    assert.equal(typeof nextPoll, "function", `receipt poll ${poll + 1} should be scheduled within the follow-up window`);
+    nextPoll();
+  }
+
+  assert.equal(page.timers.length, 0, "the receipt polling window should stop scheduling timers after it expires");
+  assert.equal(page.downloadButton.disabled, true,
+    "ending the wait must not permit another download without a receipt");
+  assert.match(page.status.textContent, /download nao foi confirmado.*abra o link original/i,
+    "the terminal status should explain how to revalidate the link");
+  assert.equal(page.downloadRecoveryButton.classList.contains("hidden"), false,
+    "a visible recovery action should appear after the wait expires");
+  assert.equal(page.downloadRecoveryButton.focused, true,
+    "keyboard focus should move to the recovery action");
+
+  let retryPrevented = false;
+  page.submit({ preventDefault() { retryPrevented = true; } });
+  assert.equal(retryPrevented, true, "a second download remains blocked until the link is revalidated");
+
+  page.downloadRecoveryButton.listeners.click();
+  assert.equal(page.location.assigned, page.location.href,
+    "the recovery action should reopen the original link");
 });
 
 test("share management confirms a durable fallback revoke when JSON cleanup fails", () => {

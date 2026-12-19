@@ -975,7 +975,15 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 - **[LOCAL VALIDATION]** `node --test test/public-share-dialog-return-value.test.js` passed **2/2**; the same file failed against the prior UI implementation with the unexpected folder DELETE. Targeted `node --check` and `git diff --check` passed.
 - **[HOSTED VALIDATION PENDING]** The local broad suite did not complete because the checkout lacks several installed dependencies. No dependencies were installed or changed. Confirm exact-head CI after push. Issue #68 remains open; no issue edit, merge, or deployment was performed, and no files in `experiments/issue242-webrtc` changed.
 
-**NEXT:** push the focused correction, reply to the P2 thread, confirm exact-head CI, and request `/orcauditor review` only when CI is green.
+**NEXT:** the P3 follow-up below supersedes this checkpoint.
+
+### 2026-12-19 OrcAuditor P3 — bounded public-download receipt wait
+
+- **[CONFIRMED P3 / RED-GREEN]** After the status refresh, a download with no receipt kept scheduling polls indefinitely. The client now ends the follow-up polling window after 20 attempts, keeps the download button disabled, and focuses an explicit action to reopen the original link. The regression failed against the fetched `af5948f1` source because a timer remained scheduled, then passed with the change.
+- **[LOCAL VALIDATION]** `node --test test/public-share-review-regressions.test.js` passed 19/19. `node --check` passed for `server.js` and the regression file; `git diff --check` passed. The repository-wide `npm test -- --test-reporter=dot` run had not returned a summary at this checkpoint.
+- **[HOSTED VALIDATION PENDING]** Exact-head CI and the follow-up OrcAuditor review remain pending for the correction commit. No merge or deployment was performed; Issue #68 remains open.
+
+**NEXT:** confirm exact-head CI, reply to and resolve the P3 thread with the correction commit, then request `/orcauditor review` only when CI is green.
 
 ## 2026-12-16 issue #68 conservative quota-default candidate
 
