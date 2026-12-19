@@ -212,14 +212,17 @@ function registerAuthRoutes(app, context) {
 
   const totpKey = () => getTotpKey();
   const challengeTtlMs = Math.max(60 * 1000, Math.min(10 * 60 * 1000, Number(process.env.TOTP_CHALLENGE_TTL_MS) || 5 * 60 * 1000));
+  const rejectCrossOriginAuthRequest = (req, res) => {
+    if (!isCrossOriginAuthRequest(req, getExpectedOrigin)) return false;
+    auditLog("auth.login.origin_denied", getAuditActor(req, "anonymous"), { type: "auth", id: "login" }, "attempted", "failure", {
+      reason: "origin_denied",
+    });
+    sensitiveAuthResponse(res).status(403).json({ error: "Origem negada" });
+    return true;
+  };
 
   app.post("/auth/login", async (req, res) => {
-    if (isCrossOriginAuthRequest(req, getExpectedOrigin)) {
-      auditLog("auth.login.origin_denied", getAuditActor(req, "anonymous"), { type: "auth", id: "login" }, "attempted", "failure", {
-        reason: "origin_denied",
-      });
-      return sensitiveAuthResponse(res).status(403).json({ error: "Origem negada" });
-    }
+    if (rejectCrossOriginAuthRequest(req, res)) return;
 
     const { username, password } = req.body;
     if (!username || !password) {
@@ -303,6 +306,7 @@ function registerAuthRoutes(app, context) {
   });
 
   app.post("/auth/login/2fa", async (req, res) => {
+    if (rejectCrossOriginAuthRequest(req, res)) return;
     cleanupChallenges();
     const challengeId = typeof req.body?.challengeId === "string" ? req.body.challengeId : "";
     const code = req.body?.code;
