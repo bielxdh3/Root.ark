@@ -8,7 +8,7 @@ const { rateLimit } = require("express-rate-limit");
 const fs = require("node:fs");
 const jwt = require("jsonwebtoken");
 const path = require("node:path");
-const { createAuthenticate } = require("../../src/middlewares/auth");
+const { createAuthenticate, getExpectedOrigin } = require("../../src/middlewares/auth");
 const registerAuthRoutes = require("../../src/routes/auth");
 const registerBackupRoutes = require("../../src/routes/backups");
 const backupService = require("../../services/backupService");
@@ -26,6 +26,7 @@ const app = express();
 app.use(express.json());
 registerAuthRoutes(app, { authenticate, auditLog: () => {}, bcrypt, checkAnomalies: () => {},
   getAuditActor: (_req, username) => ({ username, ip: "127.0.0.1", role: "user" }),
+  getExpectedOrigin,
   jwt, jwtSecret: secret, loadUsers, saveUsers: () => {},
   getTotpKey: () => crypto.randomBytes(32), logAnalyticsEvent: () => {},
   normalizeUserPermissions, qrcode: {}, requirePermission,

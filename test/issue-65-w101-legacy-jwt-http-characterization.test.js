@@ -17,7 +17,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const registerAuthRoutes = require("../src/routes/auth");
-const { createAuthenticate } = require("../src/middlewares/auth");
+const { createAuthenticate, getExpectedOrigin } = require("../src/middlewares/auth");
 const { registerSyncRoutes } = require("../src/routes/sync");
 const { createOperation } = require("../sync-client/rootark-sync-protocol");
 
@@ -78,6 +78,7 @@ test("real /auth/login JWT can read legacy Sync metadata for an ordinary account
   registerAuthRoutes(app, {
     authenticate, auditLog: () => {}, bcrypt, checkAnomalies: () => {},
     getAuditActor: (_req, username) => ({ username, ip: "127.0.0.1", role: "user" }),
+    getExpectedOrigin,
     jwt, jwtSecret, loadUsers, saveUsers: () => {}, getTotpKey: () => Buffer.alloc(32, 1),
     logAnalyticsEvent: () => {}, normalizeUserPermissions, qrcode: {},
     requirePermission, sessionCookieOptions: { httpOnly: true, sameSite: "lax" },

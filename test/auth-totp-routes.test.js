@@ -7,6 +7,7 @@ const crypto = require("node:crypto");
 const jwt = require("jsonwebtoken");
 const test = require("node:test");
 const registerAuthRoutes = require("../src/routes/auth");
+const { getExpectedOrigin } = require("../src/middlewares/auth");
 const { decryptSecret, encryptSecret, generateRecoveryCodes, generateSecret, hotp, verifyRecoveryCodeAsync, verifyTotp } = require("../src/services/totp");
 
 function response() {
@@ -55,6 +56,7 @@ function createHarness(users, options = {}) {
       role: req?.user?.role || null,
       ip: req?.ip || "unknown",
     }),
+    getExpectedOrigin,
     getTotpKey: options.getTotpKey || (() => key),
     jwt,
     jwtSecret: "s".repeat(48),
@@ -67,8 +69,8 @@ function createHarness(users, options = {}) {
     sessionCookieOptions: { httpOnly: true, sameSite: "lax" },
   };
   registerAuthRoutes(app, context);
-  async function call(method, path, body = {}, username = "alice") {
-    const req = { body, user: path.startsWith("/auth/login") ? undefined : { username }, headers: {}, method, path, ip, params: path.includes(":username") ? { username: "alice" } : {} };
+  async function call(method, path, body = {}, username = "alice", headers = {}) {
+    const req = { body, user: path.startsWith("/auth/login") ? undefined : { username }, headers, method, path, ip, params: path.includes(":username") ? { username: "alice" } : {} };
     const res = response();
     for (const handler of routes.get(`${method} ${path}`) || []) {
       let continued = false;
@@ -83,6 +85,36 @@ function createHarness(users, options = {}) {
 function user(username, role = "user") {
   return { username, password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4), role, permissions: role === "admin" ? { manageUsers: true } : {}, sessionVersion: 0 };
 }
+
+test("cross-origin TOTP challenge cannot create a browser session", async () => {
+  const account = user("origin-totp");
+  const secret = generateSecret();
+  const harness = createHarness([account]);
+  account.totpEnabled = true;
+  account.totpSecret = encryptSecret(secret, harness.key, `Root.ark/TOTP/${account.username}`);
+
+  const challenged = await harness.call("POST", "/auth/login", {
+    username: account.username,
+    password: RANDOM_TEST_PASSWORD_1,
+  }, account.username);
+  assert.equal(challenged.body.challengeRequired, true);
+
+  const proof = hotp(secret, Math.floor(Date.now() / 1000 / 30));
+  const denied = await harness.call("POST", "/auth/login/2fa", {
+    challengeId: challenged.body.challengeId,
+    code: proof,
+  }, account.username, { origin: "https://attacker.invalid", "sec-fetch-site": "cross-site" });
+  assert.equal(denied.code, 403);
+  assert.equal(denied.cookies.rootark_session, undefined);
+  assert.equal(denied.cookies.rootark_csrf, undefined);
+
+  const sameOriginRetry = await harness.call("POST", "/auth/login/2fa", {
+    challengeId: challenged.body.challengeId,
+    code: proof,
+  }, account.username);
+  assert.equal(sameOriginRetry.code, 200);
+  assert.ok(sameOriginRetry.cookies.rootark_session);
+});
 
 test("issue 203 2FA confirmation hashes recovery codes without synchronous scrypt", async () => {
   const harness = createHarness([user("async-confirm")]);

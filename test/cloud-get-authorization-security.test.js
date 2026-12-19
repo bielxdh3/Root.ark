@@ -477,6 +477,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   const cloud = await startS3Fixture();
   const port = await getUnusedPort();
   const hashCallsFile = path.join(directory, "bcrypt-hash-calls.txt");
+  const openFileCloseMarker = path.join(directory, "open-file-close-events.txt");
   const preloadFile = path.join(directory, "bcrypt-hash-instrumentation.js");
   fs.writeFileSync(preloadFile, [
     'const fs = require("node:fs");',
@@ -484,6 +485,15 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     `const counterFile = ${JSON.stringify(hashCallsFile)};`,
     "const originalHashSync = bcrypt.hashSync;",
     'bcrypt.hashSync = function (...args) { fs.appendFileSync(counterFile, "1\\n"); return originalHashSync.apply(this, args); };',
+    'const http = require("node:http");',
+    "const originalServerEmit = http.Server.prototype.emit;",
+    "http.Server.prototype.emit = function (event, ...args) {",
+    '  const requestUrl = args[0]?.url;',
+    '  if (event === "request" && typeof requestUrl === "string" && requestUrl.startsWith("/open-file/") && new URL(requestUrl, "http://fixture.invalid").searchParams.has("rootark_test_close_probe")) {',
+    '    args[1].once("close", () => fs.appendFileSync(process.env.ROOTARK_TEST_OPEN_FILE_CLOSE_MARKER, "destroyed=" + args[1].destroyed + ";headersSent=" + args[1].headersSent + "\\n"));',
+    "  }",
+    "  return originalServerEmit.call(this, event, ...args);",
+    "};",
   ].join("\n"));
   const jwtSecret = crypto.randomBytes(48).toString("base64url");
   const env = {
@@ -501,6 +511,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     AWS_FORCE_PATH_STYLE: "true",
     AWS_ACCESS_KEY_ID: "fixture-access-key",
     AWS_SECRET_ACCESS_KEY: "fixture-secret-key",
+    ROOTARK_TEST_OPEN_FILE_CLOSE_MARKER: openFileCloseMarker,
     ROUTE_RATE_LIMIT_MAX: "1000",
     WEBDAV_ENABLED: "true",
     NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require=${preloadFile}`].filter(Boolean).join(" "),
@@ -995,6 +1006,54 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.equal(cloud.getObjects.includes("rootark/uploads/root/denied.v2"), false, JSON.stringify(cloud.getObjects));
   const ordinaryOpenToken = await mutate("/file-open-token", "POST", { name: "budget.v2" });
   assert.equal(ordinaryOpenToken.status, 200, ordinaryOpenToken.body);
+  await t.test("open-file redemption remains available after client disconnects during remote hydration", { timeout: 20_000 }, async (subtest) => {
+    const openUrl = `${JSON.parse(ordinaryOpenToken.body).url}?rootark_test_close_probe=1`;
+    const cachePath = path.join(directory, "uploads", "budget.v2");
+    fs.rmSync(cachePath, { force: true });
+    const closeEventsBefore = fs.existsSync(openFileCloseMarker)
+      ? fs.readFileSync(openFileCloseMarker, "utf8").trim().split("\n").filter(Boolean).length
+      : 0;
+    const gate = cloud.blockGet("rootark/uploads/root/budget.v2");
+    subtest.after(() => gate.release());
+
+    const client = http.request({ host: "127.0.0.1", port, path: openUrl });
+    client.on("error", () => {});
+    const clientClosed = new Promise((resolve) => client.once("close", resolve));
+    client.end();
+    await gate.started;
+    client.destroy();
+    await clientClosed;
+
+    const closeDeadline = Date.now() + 5_000;
+    let disconnectedBeforeHeaders = false;
+    while (Date.now() < closeDeadline) {
+      const events = fs.existsSync(openFileCloseMarker)
+        ? fs.readFileSync(openFileCloseMarker, "utf8").trim().split("\n").filter(Boolean)
+        : [];
+      disconnectedBeforeHeaders = events.slice(closeEventsBefore)
+        .includes("destroyed=true;headersSent=false");
+      if (disconnectedBeforeHeaders) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(disconnectedBeforeHeaders, true, "the server observes the client disconnect before sending headers");
+    gate.release();
+
+    const cacheDeadline = Date.now() + 15_000;
+    while (!fs.existsSync(cachePath) && Date.now() < cacheDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(fs.readFileSync(cachePath, "utf8"), "ordinary cloud suffix fixture");
+    assert.equal((await request(port, "/login.html")).status, 200, "the server has completed the remote hydration callback");
+
+    const retry = await request(port, openUrl);
+    assert.equal(retry.status, 200, retry.body);
+    const openCookie = retry.headers["set-cookie"]?.map((value) => value.split(";", 1)[0])
+      .find((value) => value.startsWith("rootark_open_file="));
+    assert.ok(openCookie, "the successful retry receives the browser-bound session cookie");
+    const ranged = await request(port, openUrl, { headers: { cookie: openCookie, range: "bytes=0-3" } });
+    assert.equal(ranged.status, 206, ranged.body);
+    assert.equal(ranged.body, "ordi");
+  });
   cloud.getObjects.length = 0;
   cloud.beginGetTrace("public-history-404");
   const storedPublicVersion = await request(port, "/files/public.txt.v1", { headers: sameOriginFileHeaders(cookie) });
