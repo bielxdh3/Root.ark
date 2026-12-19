@@ -943,6 +943,40 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 - Disposable SQLite migration and selective-write validation passed **14/14**; `npm run validate:syntax` checked **952** files with **0 failures**. The scoped HTTP suite could not reach assertions because the Windows protected-fixture ancestry failed its ACL preflight (`Untrusted principal can replace chunk staging path`); no ACL or fixture custody state was changed. No live data migration was run.
 - At this checkpoint PR #348 was Draft with exact-head hosted checks and review pending. Independent owner/recipient custody, production deployment, real recipient-device enrollment and acceptance, post-egress receipt/revocation acceptance, and physical acceptance remain open; issue #68 remains open. Migration 10 does not rewrite separate pre-existing SQLite backups, WAL/SHM or filesystem snapshots, JSON compatibility files, exports, proxy logs, or recipient copies; downgrade requires restoring a pre-migration SQLite backup before using an older binary.
 
+## 2026-12-16 legacy public-share hardening candidate
+
+- [CANDIDATE] Add exact-issuer listing and revocation for legacy links, opaque management identifiers and cookie names, current creator-access checks, consistent unavailable responses for expired links, token-digest JSON keys, uniform share-audit metadata, and operation-specific rate-limit buckets in a same-host SQLite store. Existing public URL shape and declared operations stay in place.
+- [LOCAL VALIDATION] JavaScript syntax checks and `git diff --check` passed. The SQLite rate-limit store and public-link repository tests passed. Focused HTTP tests stopped at the Windows disposable-fixture ACL preflight before reaching assertions; no ACL checks were weakened. Exact-head hosted checks and review remain pending.
+- [NOT A CLOSURE] The issue remains open. This candidate does not establish multi-host rate-limit coordination, production proxy/log handling, recipient-bound sharing, or deployment acceptance.
+
+**NEXT:** confirm the focused HTTP regressions and exact-head review on the published candidate before treating this code slice as review-ready.
+
+### 2026-12-17 review follow-up — PR #434
+
+- [TRANSITION COMPATIBILITY] Pages rendered after this update use the existing `/status` request to refresh quotas when the opaque download-receipt cookie is not observed. A tab that already loaded older HTML keeps its old cookie-name lookup; reload it to receive the status-query fallback before another download attempt.
+- [IMPLEMENTED / LOCAL VALIDATION] Digest-only legacy-link revocation now records an SQLite management-digest tombstone. Reads, quota imports, and stale whole-map saves honor it. `node --test test/public-links-repository.test.js` passed, and the owner HTTP revocation/tombstone regression passed 1/1.
+- [IMPLEMENTED / LOCAL VALIDATION] Capability password sessions now use the stable alias identity for new cookies and preserve still-valid prior cookies across JSON key rekeying with authenticated encryption. Audit events use a stable non-authorizing identifier across raw and stored token forms. The duplicate-link manager shows a matching identifier during creation, selection, and confirmation. `node --test test/public-share-review-regressions.test.js` passed 10/10.
+- [HOSTED VALIDATION PENDING] Exact-head CI and OrcAuditor review remain pending for the pushed follow-up. The PR and Issue #68 remain open; this checkpoint does not claim production, multi-host, or recipient-bound acceptance.
+
+**NEXT:** finish exact-head CI and the requested OrcAuditor review; preserve the remaining Issue #68 gates below.
+
+### 2026-12-18 OrcAuditor P2 — PR #434 dialog cancellation
+
+- **[CONFIRMED P2 / RED-GREEN]** A close request for the revocation dialog reused `#app-dialog.returnValue = "confirm"` from link selection and could reach `DELETE /share/manage/:id`. `RootarkUI.dialog` now clears `returnValue` for each opening. `test/public-share-dialog-return-value.test.js` failed on the prior behavior and passed after the fix.
+- **[BROWSER REGRESSION]** Added `test/public-share-management-escape-browser.test.js` with the real workspace and dialog. It is **skipped locally** because Playwright is unavailable; Orca browser use is disabled, loopback binding was denied, and the bounded headless fixture did not mount. No real-browser result is claimed.
+- **[LOCAL VALIDATION]** The focused public-share suites reported **18 passed, 0 failed, 1 skipped** (the browser test). `node --check` passed for the changed UI file and both new tests. Final staged `git diff --check` passed. Exact-head hosted CI is pending.
+- **[LIMITS]** Issue #68 remains open and partial. No server route, other share behavior, issue state, or `experiments/issue242-webrtc` content changed. No merge or deployment was performed.
+
+**NEXT:** the follow-up below supersedes this checkpoint.
+
+### 2026-12-19 OrcAuditor P2 — PR #434 shared-dialog concurrency
+
+- **[CONFIRMED P2 / RED-GREEN]** A delayed `GET /share/manage` could replace an open folder-deletion confirmation. Submitting the replacement link-selection form invoked both close handlers and sent `DELETE /folders/:id`. `RootarkUI.dialog` now serializes requests that use the shared `#app-dialog`; a queued list appears only after the current dialog closes. The regression exercises the real `managePublicShares` and `removeFolder` handlers and records API deletes; against the prior code it reproduced `DELETE /folders/folder-1`.
+- **[LOCAL VALIDATION]** `node --test test/public-share-dialog-return-value.test.js` passed **2/2**; the same file failed against the prior UI implementation with the unexpected folder DELETE. Targeted `node --check` and `git diff --check` passed.
+- **[HOSTED VALIDATION PENDING]** The local broad suite did not complete because the checkout lacks several installed dependencies. No dependencies were installed or changed. Confirm exact-head CI after push. Issue #68 remains open; no issue edit, merge, or deployment was performed, and no files in `experiments/issue242-webrtc` changed.
+
+**NEXT:** push the focused correction, reply to the P2 thread, confirm exact-head CI, and request `/orcauditor review` only when CI is green.
+
 ## 2026-12-16 issue #68 conservative quota-default candidate
 
 - [CANDIDATE] New local-file capabilities now default omitted `maxViews` and `maxDownloads` to one each. Explicit integer `0` opts into unlimited use; malformed, fractional, negative, or out-of-range counts fail before creating a capability. The legacy `/share` route keeps its existing omitted-limit behavior. JSON and SQLite HTTP regression cases cover these defaults, explicit unlimited values, malformed counts, and legacy compatibility.
