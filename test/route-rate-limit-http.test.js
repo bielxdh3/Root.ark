@@ -9,6 +9,12 @@ const test = require("node:test");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
+const FIXTURE_BASE = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
+
+function javascriptStringLiteral(value) {
+  return JSON.stringify(value).replace(/[<>/\u2028\u2029]/g, (character) =>
+    `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
 
 function assertOnlyHeaderSharePrefix(source) {
   const shareMountDeclarations = [...source.matchAll(/app\.use\(\s*["']\/share["']\s*,/g)];
@@ -126,7 +132,8 @@ http.Server.prototype.listen = function (...args) {
         const address = this.address();
         if (address && typeof address === "object") {
           readinessSent = true;
-          process.send({ type: "rootark-test-server-ready", port: address.port });
+          process.send({ type: "rootark-test-server-ready", port: address.port,
+            limits: { headersTimeout: this.headersTimeout, maxConnections: this.maxConnections } });
         }
       }
       return callback.apply(this, callbackArgs);
@@ -134,15 +141,15 @@ http.Server.prototype.listen = function (...args) {
   }
   return originalListen.apply(this, args);
 };
-require(${JSON.stringify(SERVER)});
+require(${javascriptStringLiteral(SERVER)});
 `;
 }
 
-async function waitForServer(child) {
+async function waitForServer(child, { details = false } = {}) {
   let startupError = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => { startupError += chunk; });
-  const port = await new Promise((resolve, reject) => {
+  const ready = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => finish(new Error("server readiness timed out")), 10_000);
     const cleanup = () => {
       clearTimeout(timer);
@@ -158,7 +165,7 @@ async function waitForServer(child) {
       if (message?.type !== "rootark-test-server-ready" || !Number.isInteger(message.port) || message.port < 1) {
         return finish(new Error("server sent invalid readiness message"));
       }
-      finish(null, message.port);
+      finish(null, details ? message : message.port);
     };
     const onError = (error) => finish(error);
     const onExit = (code, signal) => finish(new Error(`server exited before readiness (code=${code}, signal=${signal}): ${startupError.slice(-2_000)}`));
@@ -167,20 +174,24 @@ async function waitForServer(child) {
     child.once("exit", onExit);
     if (child.exitCode !== null || child.signalCode !== null) onExit(child.exitCode, child.signalCode);
   });
+  const port = typeof ready === "number" ? ready : ready.port;
   const response = await request(port, "/login.html");
   if (response.status !== 200 || !response.body.includes('aria-labelledby="login-title"')) {
     throw new Error(`server readiness probe failed (status=${response.status})`);
   }
-  return port;
+  return ready;
 }
 
-test("dynamic request limit is shared across API routes while static assets remain available", { timeout: 30_000 }, async (t) => {
-  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-api-rate-limit-"));
+async function startApiBoundaryServer(t, overrides = {}) {
+  const sandbox = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-api-boundary-"));
   fs.mkdirSync(path.join(sandbox, "data"), { recursive: true });
   fs.mkdirSync(path.join(sandbox, "uploads"), { recursive: true });
   fs.cpSync(path.join(ROOT, "public"), path.join(sandbox, "public"), { recursive: true });
-
-  const child = spawn(process.execPath, ["-e", serverBootstrap()], {
+  const preloadPath = overrides.preloadSource ? path.join(sandbox, "test-preload.js") : null;
+  if (preloadPath) fs.writeFileSync(preloadPath, overrides.preloadSource);
+  const child = spawn(process.execPath, [
+    ...(preloadPath ? ["--require", preloadPath] : []), "-e", serverBootstrap(),
+  ], {
     cwd: sandbox,
     env: {
       ...process.env,
@@ -193,15 +204,15 @@ test("dynamic request limit is shared across API routes while static assets rema
       JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
       ROUTE_RATE_LIMIT_MAX: "1000",
       ROUTE_RATE_LIMIT_WINDOW_MS: "60000",
-      API_RATE_LIMIT_MAX: "2",
+      API_RATE_LIMIT_MAX: "1000",
       TRUSTED_PROXIES: "",
+      ...overrides.env,
     },
     stdio: ["ignore", "ignore", "pipe", "ipc"],
     windowsHide: true,
   });
-
   t.after(async () => {
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.signalCode === null) {
       await new Promise((resolve) => {
         const timer = setTimeout(resolve, 10_000);
         child.once("exit", () => { clearTimeout(timer); resolve(); });
@@ -210,8 +221,12 @@ test("dynamic request limit is shared across API routes while static assets rema
     }
     fs.rmSync(sandbox, { recursive: true, force: true });
   });
+  const ready = await waitForServer(child, { details: true });
+  return { sandbox, child, port: ready.port, serverDetails: ready };
+}
 
-  const port = await waitForServer(child);
+test("dynamic request limit is shared across API routes while static assets remain available", { timeout: 30_000 }, async (t) => {
+  const { port } = await startApiBoundaryServer(t, { env: { API_RATE_LIMIT_MAX: "2" } });
   assert.equal((await request(port, "/login.html")).status, 200, "static login assets are outside the API quota");
   const first = await request(port, "/file-access");
   const second = await request(port, "/not-a-route");
@@ -221,7 +236,7 @@ test("dynamic request limit is shared across API routes while static assets rema
 });
 
 test("route rate limits enforce separate budgets despite direct-origin X-Forwarded-For spoofing", { timeout: 30_000 }, async (t) => {
-  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-route-rate-limit-"));
+  const sandbox = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-route-rate-limit-"));
   fs.mkdirSync(path.join(sandbox, "data"), { recursive: true });
   fs.mkdirSync(path.join(sandbox, "uploads"), { recursive: true });
   fs.writeFileSync(path.join(sandbox, "uploads", "open-file-limit.txt"), "valid open-file token fixture");
@@ -305,7 +320,7 @@ test("route rate limits enforce separate budgets despite direct-origin X-Forward
 });
 
 test("open-file redemption rate limits by the client IP behind configured proxy hops", { timeout: 30_000 }, async (t) => {
-  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-open-file-proxy-limit-"));
+  const sandbox = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-open-file-proxy-limit-"));
   fs.mkdirSync(path.join(sandbox, "data"), { recursive: true });
   fs.mkdirSync(path.join(sandbox, "uploads"), { recursive: true });
   fs.writeFileSync(path.join(sandbox, "uploads", "proxy-open-file.txt"), "trusted proxy token fixture");
@@ -370,7 +385,7 @@ test("open-file redemption rate limits by the client IP behind configured proxy 
 });
 
 test("cloud-backed list, search, and WebDAV PROPFIND stop before another provider listing at their limits", { timeout: 30_000 }, async (t) => {
-  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-cloud-list-rate-limit-"));
+  const sandbox = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-cloud-list-rate-limit-"));
   const provider = http.createServer();
   let providerListings = 0;
   provider.on("request", (req, res) => {
@@ -446,7 +461,7 @@ test("cloud-backed list, search, and WebDAV PROPFIND stop before another provide
   for (const [name, send, successStatus] of [
     ["/list", (index) => request(port, "/list", "GET", { cookie, "x-forwarded-for": `198.51.100.${index}` }), 200],
     ["/files/search", (index) => request(port, "/files/search?folderId=all", "GET", { cookie, "x-forwarded-for": `198.51.100.${index}` }), 200],
-    ["WebDAV PROPFIND", (index) => request(port, "/dav", "PROPFIND", { authorization: basic, depth: "1", "x-forwarded-for": `198.51.100.${index}` }), 207],
+    ["WebDAV PROPFIND", () => request(port, "/dav", "PROPFIND", { authorization: basic, depth: "1" }), 207],
   ]) {
     await t.test(`${name} rejects unauthorized work and limits provider enumeration`, async () => {
       const listingsBeforeAllowedRequests = providerListings;
@@ -470,4 +485,77 @@ test("cloud-backed list, search, and WebDAV PROPFIND stop before another provide
       assert.equal(rejected.headers["ratelimit-limit"], "2");
     });
   }
+});
+
+test("issue 392: readiness requests use the dynamic request budget", { timeout: 30_000 }, async (t) => {
+  const { port } = await startApiBoundaryServer(t, { env: { API_RATE_LIMIT_MAX: "1" } });
+  const first = await request(port, "/health");
+  const second = await request(port, "/health");
+  assert.equal(first.status, 200, first.body);
+  assert.equal(second.status, 429, second.body);
+  assert.equal(second.headers["ratelimit-limit"], "1");
+});
+
+test("issue 392: rate-limited requests stop before restore coordination", { timeout: 30_000 }, async (t) => {
+  const blockPath = path.join(process.cwd(), "restore.fixture.blocked");
+  const preloadSource = [
+    `const fs = require("node:fs");`,
+    `const path = require("node:path");`,
+    `const restoreService = require(${javascriptStringLiteral(path.join(ROOT, "services", "restoreService.js"))});`,
+    `restoreService.isWholeRestoreBlocked = () => fs.existsSync(path.join(process.cwd(), ${javascriptStringLiteral(path.basename(blockPath))}));`,
+  ].join("\n");
+  const { sandbox, port } = await startApiBoundaryServer(t, {
+    env: { API_RATE_LIMIT_MAX: "1" },
+    preloadSource,
+  });
+  const first = await request(port, "/not-a-route");
+  assert.equal(first.status, 404);
+  fs.writeFileSync(path.join(sandbox, "restore.fixture.blocked"), "fixture");
+  const second = await request(port, "/not-a-route");
+  assert.equal(second.status, 429, second.body);
+});
+
+test("issue 392: unknown routes and parser failures use bounded JSON errors", { timeout: 30_000 }, async (t) => {
+  const { port } = await startApiBoundaryServer(t);
+  const missing = await request(port, "/not-a-route");
+  assert.equal(missing.status, 404);
+  assert.match(missing.headers["content-type"], /application\/json/i);
+  assert.deepEqual(JSON.parse(missing.body), { error: "Not found" });
+
+  const malformed = await request(port, "/auth/login", "POST", {
+    "content-type": "application/json",
+    "content-length": "1",
+  }, "{");
+  assert.equal(malformed.status, 400);
+  assert.match(malformed.headers["content-type"], /application\/json/i);
+  assert.deepEqual(JSON.parse(malformed.body), { error: "Invalid request" });
+  assert.doesNotMatch(malformed.body, /SyntaxError|Unexpected|server\.js|stack/i);
+});
+
+test("issue 392: chunk request budgets distinguish clients behind a trusted proxy", { timeout: 30_000 }, async (t) => {
+  const { port } = await startApiBoundaryServer(t, {
+    env: {
+      TRUSTED_PROXIES: "127.0.0.1/32",
+      UPLOAD_CHUNK_IP_RATE_LIMIT_MAX: "1",
+    },
+  });
+  const first = await request(port, "/upload-chunk?folderId=root", "POST", {
+    "x-forwarded-for": "198.51.100.41",
+  });
+  const second = await request(port, "/upload-chunk?folderId=root", "POST", {
+    "x-forwarded-for": "198.51.100.42",
+  });
+  assert.deepEqual([first.status, second.status], [401, 401]);
+});
+
+test("issue 392: server connection and header limits are finite", { timeout: 30_000 }, async (t) => {
+  const { serverDetails } = await startApiBoundaryServer(t);
+  assert.deepEqual(serverDetails.limits, { headersTimeout: 15_000, maxConnections: 1000 });
+});
+
+test("issue 392: API request limits reject values above the supported ceiling", { timeout: 30_000 }, async (t) => {
+  await assert.rejects(
+    () => startApiBoundaryServer(t, { env: { API_RATE_LIMIT_MAX: "10001" } }),
+    /API_RATE_LIMIT_MAX/,
+  );
 });

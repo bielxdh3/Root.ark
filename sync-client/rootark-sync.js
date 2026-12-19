@@ -6,6 +6,7 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const path = require("path");
 const readline = require("readline");
+const { Writable } = require("node:stream");
 const os = require("node:os");
 const { normalizeTrustedSyncServerUrl } = require("./rootark-sync-transport-policy");
 const { writePrivateSyncConfig, readPrivateSyncConfig } =
@@ -80,10 +81,55 @@ function parseArgs(argv) {
 }
 
 function createPrompt() {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const question = (label, defaultValue = "") => new Promise((resolve) => {
+  let echoInput = true;
+  const output = new Writable({
+    write(chunk, encoding, callback) {
+      if (echoInput) process.stdout.write(chunk, encoding);
+      callback();
+    },
+  });
+  output.columns = process.stdout.columns || 80;
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output,
+    terminal: Boolean(process.stdin.isTTY),
+    historySize: 0,
+  });
+  const question = (label, defaultValue = "", { secret = false } = {}) => new Promise((resolve, reject) => {
     const suffix = defaultValue ? ` (${defaultValue})` : "";
-    rl.question(`${label}${suffix}: `, (answer) => resolve(answer.trim() || defaultValue));
+    const prompt = `${label}${suffix}: `;
+    let settled = false;
+    const onClose = () => {
+      if (settled) return;
+      settled = true;
+      rl.removeListener("close", onClose);
+      echoInput = true;
+      reject(new Error("Entrada encerrada antes da resposta. Execute novamente em um terminal interativo."));
+    };
+    const onAnswer = (answer, value) => {
+      if (settled) return;
+      settled = true;
+      rl.removeListener("close", onClose);
+      if (secret) {
+        echoInput = true;
+        process.stdout.write(os.EOL);
+      }
+      resolve(value(answer));
+    };
+    if (process.stdin.readableEnded === true || process.stdin.destroyed === true || rl.closed === true) {
+      onClose();
+      return;
+    }
+    rl.once("close", onClose);
+    if (secret) {
+      process.stdout.write(prompt);
+      echoInput = false;
+      rl.question("", (answer) => {
+        onAnswer(answer, (value) => value);
+      });
+      return;
+    }
+    rl.question(prompt, (answer) => onAnswer(answer, (value) => value.trim() || defaultValue));
   });
   return { rl, question };
 }
@@ -222,8 +268,8 @@ async function login(serverUrl, username, password) {
 
 async function ensureToken(config, configPath, passwordProvider = null) {
   if (config.token) return config.token;
-  const password = passwordProvider ? await passwordProvider() : process.env.ROOTARK_SYNC_PASSWORD;
-  if (!password) throw new Error("Token ausente. Rode sync:init ou informe ROOTARK_SYNC_PASSWORD para reautenticar.");
+  const password = passwordProvider ? await passwordProvider() : null;
+  if (!password) throw new Error("Token ausente. Rode sync:init ou reautentique no prompt interativo.");
   const payload = await login(config.serverUrl, config.username, password);
   config.token = payload.token;
   config.permissions = payload.permissions || config.permissions || {};
@@ -944,7 +990,7 @@ async function initCommand(args) {
   try {
     const serverUrl = normalizeServerUrl(args.server || await question("Root.ark URL", existing.serverUrl || "http://localhost:3000"));
     const username = args.username || await question("Usuario", existing.username || "");
-    const password = args.password || process.env.ROOTARK_SYNC_PASSWORD || await question("Senha (nao sera salva)");
+    const password = await question("Senha (nao sera salva)", "", { secret: true });
     const localFolder = path.resolve(args.folder || await question("Pasta local", existing.localFolder || path.resolve("rootark-sync-folder")));
     const targetFolderId = args["folder-id"] || await question("Root.ark folderId", existing.targetFolderId || "root");
     const autoApprove = args["auto-approve"] === true || String(args["auto-approve"] || existing.autoApprove || "false") === "true";
@@ -984,11 +1030,9 @@ async function startCommand(args) {
   const config = await loadConfig(configPath);
   if (args["auto-approve"] !== undefined) config.autoApprove = args["auto-approve"] === true || args["auto-approve"] === "true";
   const passwordProvider = async () => {
-    if (args.password) return args.password;
-    if (process.env.ROOTARK_SYNC_PASSWORD) return process.env.ROOTARK_SYNC_PASSWORD;
     const { rl, question } = createPrompt();
     try {
-      return await question("Senha para renovar login");
+      return await question("Senha para renovar login", "", { secret: true });
     } finally {
       rl.close();
     }
@@ -1013,6 +1057,9 @@ async function startCommand(args) {
 async function main() {
   const [command = "help", ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
+  if (Object.prototype.hasOwnProperty.call(args, "password")) {
+    throw new Error("Password options are unsupported; enter the password at the prompt");
+  }
   if (command === "init") return initCommand(args);
   if (command === "start") return startCommand(args);
 
@@ -1031,9 +1078,6 @@ Opcoes uteis:
   --folder-id root
   --auto-approve true
   --once
-
-Variavel opcional para reautenticacao sem salvar senha:
-  ROOTARK_SYNC_PASSWORD=senha
 
 Configuracao legacy padrao: ${DEFAULT_CONFIG_PATH}
 Uma .rootark-sync.json antiga no CWD so e reutilizada se ja for privada.

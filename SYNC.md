@@ -201,6 +201,12 @@ npm run sync:start:legacy-dev -- --once
 Estes dois comandos se referem **somente ao uploader legado (dev opt-in)**.
 `sync:init` pede URL do servidor, usuario, senha, pasta local e `folderId` de destino. A senha e usada apenas para login e nao e salva; o token Bearer e armazenado num arquivo privado, nunca numa pasta compartilhada por padrao.
 
+Quando o token legado expira, `sync:start:legacy-dev` solicita a senha no
+prompt interativo e renova o login. A senha nao e aceita por argumento ou
+variavel de ambiente e nao e salva. Se a entrada for encerrada antes da
+resposta, o comando termina com erro; execute-o novamente em um terminal
+interativo para renovar o token.
+
 O caminho padrao do legado e `%APPDATA%\Rootark\sync\config.json` no Windows e `${XDG_CONFIG_HOME:-~/.config}/Rootark/sync/config.json` em POSIX. `--config <caminho>` aceita apenas um diretorio com permissoes privadas e arquivo regular do usuario; links simbolicos, hardlinks e configuracoes legiveis por outros usuarios sao recusados. Um `.rootark-sync.json` legado antigo no diretorio atual so pode ser reutilizado pelo `sync:start:legacy-dev` se for seguro e nao contiver uma politica do v2. `sync:init` sem `--config` nao sobrescreve esse arquivo antigo.
 
 `sync:start:legacy-dev` monitora a pasta local, ignora arquivos sensiveis/temporarios e envia arquivos novos ou alterados para `/upload`. URLs remotas exigem HTTPS; HTTP so e permitido para destinos locais aprovados. Redirects autenticados sao bloqueados.
@@ -299,12 +305,9 @@ npm run sync:start:legacy-dev -- --once
 npm run sync:start:legacy-dev -- --auto-approve true
 ```
 
-Use `ROOTARK_SYNC_PASSWORD` para renovar token expirado sem salvar senha:
-
-```powershell
-$env:ROOTARK_SYNC_PASSWORD="sua-senha"
-npm run sync:start:legacy-dev
-```
+A renovacao de token expirado exige senha pelo prompt interativo. A senha nao
+deve ser colocada em argumentos ou variaveis de ambiente; execucoes sem entrada
+interativa terminam com erro quando precisam renovar o token.
 
 ## Estado local
 

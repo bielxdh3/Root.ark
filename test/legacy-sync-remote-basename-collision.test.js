@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
+const { randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
 const http = require("node:http");
 const os = require("node:os");
@@ -9,6 +10,10 @@ const path = require("node:path");
 const test = require("node:test");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 const { writePrivateSyncConfig } = require("../sync-client/rootark-sync-private-config");
+
+// These locks live in the OS user's shared private state home. Give every
+// disposable server a distinct account so recycled ports cannot alias state.
+function disposableAccount() { return `fixture-${randomUUID()}`; }
 
 async function verifyCollisionBeforeHttp(t, names) {
   const privateDir = createPrivateAuthorityFixture("rootark-basename-private-");
@@ -43,7 +48,7 @@ async function verifyCollisionBeforeHttp(t, names) {
   const configPath = path.join(privateDir, "config.json");
   await writePrivateSyncConfig(configPath, JSON.stringify({
     serverUrl: `http://127.0.0.1:${server.address().port}`,
-    localFolder: shared, targetFolderId: "root", username: "fixture",
+    localFolder: shared, targetFolderId: "root", username: disposableAccount(),
     token: "fixture-token", debounceMs: 1, stabilityMs: 1, retryLimit: 1,
   }));
   const cli = path.resolve(__dirname, "../sync-client/rootark-sync.js");
@@ -123,7 +128,7 @@ test("renaming the source during an unacknowledged POST cannot release remote ba
   const configPath = path.join(privateDir, "config.json");
   await writePrivateSyncConfig(configPath, JSON.stringify({
     serverUrl: `http://127.0.0.1:${server.address().port}`,
-    localFolder: shared, targetFolderId: "root", username: "fixture",
+    localFolder: shared, targetFolderId: "root", username: disposableAccount(),
     token: "fixture-token", debounceMs: 1, stabilityMs: 1,
     scanIntervalMs: 75, retryLimit: 1,
   }));
@@ -192,7 +197,7 @@ test("basename conflict appearing during stability preflight prevents the first 
   const configPath = path.join(privateDir, "config.json");
   await writePrivateSyncConfig(configPath, JSON.stringify({
     serverUrl: `http://127.0.0.1:${server.address().port}`,
-    localFolder: shared, targetFolderId: "root", username: "fixture",
+    localFolder: shared, targetFolderId: "root", username: disposableAccount(),
     token: "fixture-token", debounceMs: 1, stabilityMs: 1500,
     scanIntervalMs: 50, retryLimit: 1,
   }));

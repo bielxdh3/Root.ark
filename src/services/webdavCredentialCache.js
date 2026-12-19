@@ -25,8 +25,13 @@ function createWebDavCredentialCache({ ttlMs = 60 * 1000, maxEntries = 1000, now
       .update(length(passwordBytes)).update(passwordBytes)
       .digest("hex");
   };
+  const passwordHashMatches = (left, right) => {
+    const leftBytes = Buffer.from(String(left || ""), "utf8");
+    const rightBytes = Buffer.from(String(right || ""), "utf8");
+    return leftBytes.length === rightBytes.length && crypto.timingSafeEqual(leftBytes, rightBytes);
+  };
   const stillValid = (entry, user) => Boolean(entry && entry.expiresAt > now() && user && !user.disabled
-    && String(user.password || "") === entry.passwordHash && (user.sessionVersion || 0) === entry.sessionVersion);
+    && passwordHashMatches(user.password, entry.passwordHash) && (user.sessionVersion || 0) === entry.sessionVersion);
 
   return {
     keyFor,

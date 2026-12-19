@@ -1,3 +1,6 @@
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(19);
+
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
@@ -48,7 +51,7 @@ test("bounded HTTP login challenge preserves cookie session and CSRF boundaries"
   const secret = generateSecret();
   const user = {
     username: "alice",
-    password: bcrypt.hashSync("disposable-password", 4),
+    password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4),
     role: "user",
     permissions: {},
     sessionVersion: 0,
@@ -93,7 +96,7 @@ test("bounded HTTP login challenge preserves cookie session and CSRF boundaries"
   } catch (error) {
     throw new Error(`${error.message}: ${startupError.replace(/\r?\n/g, " ").slice(0, 300)} ${startupOutput.replace(/\r?\n/g, " ").slice(-300)}`);
   }
-  const primary = await request(port, "/auth/login", { method: "POST", body: { username: "alice", password: "disposable-password" } });
+  const primary = await request(port, "/auth/login", { method: "POST", body: { username: "alice", password: RANDOM_TEST_PASSWORD_1 } });
   assert.equal(primary.status, 200);
   assert.equal(primary.headers["cache-control"], "no-store");
   assert.equal(primary.headers.pragma, "no-cache");
@@ -113,6 +116,6 @@ test("bounded HTTP login challenge preserves cookie session and CSRF boundaries"
   const me = await request(port, "/auth/me", { headers: { cookie } });
   assert.equal(me.status, 200);
   assert.equal(JSON.parse(me.body).username, "alice");
-  const csrfDenied = await request(port, "/auth/2fa/disable", { method: "POST", headers: { cookie }, body: { password: "disposable-password", code: "000000" } });
+  const csrfDenied = await request(port, "/auth/2fa/disable", { method: "POST", headers: { cookie }, body: { password: RANDOM_TEST_PASSWORD_1, code: "000000" } });
   assert.equal(csrfDenied.status, 403);
 });

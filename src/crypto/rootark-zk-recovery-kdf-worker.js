@@ -19,9 +19,11 @@ function matchesProfile(value) {
 }
 
 async function run() {
+  const minimumPasswordBytes = workerData?.allowLegacyShortPassword === true ? 1 : 12;
   if (!workerData || !matchesProfile(workerData.profile)
+    || typeof workerData.allowLegacyShortPassword !== "boolean"
     || !(workerData.password instanceof Uint8Array)
-    || workerData.password.byteLength < 1 || workerData.password.byteLength > 1024
+    || workerData.password.byteLength < minimumPasswordBytes || workerData.password.byteLength > 1024
     || !(workerData.salt instanceof Uint8Array) || workerData.salt.byteLength !== 16) {
     throw new Error("invalid worker input");
   }

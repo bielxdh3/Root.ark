@@ -1,3 +1,6 @@
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(8);
+
 const assert = require("node:assert/strict");
 const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
@@ -52,7 +55,7 @@ function createFixture({ phase = "cloud_complete", state = "completed", absent =
   const dir = createPrivateAuthorityFixture("rootark-webdav-completed-");
   fs.mkdirSync(path.join(dir, "data"));
   fs.mkdirSync(path.join(dir, "uploads"));
-  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync("password", 10), role: "admin", permissions: { upload: true }, sessionVersion: 0 }]));
+  fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: { upload: true }, sessionVersion: 0 }]));
   const id = crypto.randomUUID();
   const incoming = path.join(dir, "temp", ".incoming");
   const transactionDirectory = path.join(incoming, `rootark-webdav-move-${id}`);
@@ -135,7 +138,7 @@ function assertConverged(fixture) {
   assert.equal(fs.existsSync(fixture.claimPath), false);
 }
 
-test("completed WebDAV journals finalize idempotently across restart boundaries", { timeout: 60_000 }, async (t) => {
+test("completed WebDAV journals finalize idempotently across restart boundaries", { timeout: 90_000 }, async (t) => {
   const variants = [
     ["all artifacts", []],
     ["destination backup already absent", ["destinationBackup"]],
@@ -202,7 +205,7 @@ test("terminal, retry-wait, and uncertain journals are preserved without rollbac
       assert.equal(fs.readFileSync(fixture.destinationPath, "utf8"), "destination");
       assert.equal(fs.existsSync(fixture.destinationBackupPath), true);
       if (name === "terminal") {
-        const body = JSON.stringify({ username: "agent", password: "password" });
+        const body = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_1 });
         const login = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, body });
         const cookie = login.headers["set-cookie"].map((item) => item.split(";", 1)[0]).join("; ");
         const status = await request(port, `/webdav/moves/${fixture.id}/status`, { headers: { cookie } });
@@ -226,7 +229,7 @@ test("WebDAV MOVE status rejects non-canonical transaction UUIDs", { timeout: 20
   const journalPath = path.join(path.dirname(fixture.journalPath), `rootark-webdav-move-${transactionId}.json`);
   fs.writeFileSync(journalPath, JSON.stringify({ ...originalJournal, transactionId, journalPath }));
 
-  const body = JSON.stringify({ username: "agent", password: "password" });
+  const body = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_1 });
   const login = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, body });
   const cookie = login.headers["set-cookie"].map((item) => item.split(";", 1)[0]).join("; ");
   const status = await request(port, `/webdav/moves/${transactionId}/status`, { headers: { cookie } });

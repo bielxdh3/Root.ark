@@ -8,6 +8,7 @@ const DEFAULT_DATABASE_PATH = path.join(ROOT_DIR, "data", "rootark.sqlite");
 let dbInstance = null;
 let observedPath = null;
 let strictSyncModeObserved = false;
+let migrationAccessDb = null;
 const STRICT_SYNC_MARKER = "rootark_strict_sync_audit_mode";
 const STRICT_SYNC_BUSY_TIMEOUT_MS = 25;
 
@@ -68,6 +69,24 @@ function isLegacyJsonWriteEnabled() {
   return String(process.env.DB_WRITE_LEGACY_JSON || "false").toLowerCase() === "true";
 }
 
+function withDatabaseMigrationAccess(database, callback) {
+  // Repository writers re-enter getDb(), so keep this import-only opt-in synchronous and scoped.
+  if (!database || database !== dbInstance || typeof callback !== "function") {
+    throw new TypeError("Database migration access requires the current connection and a callback");
+  }
+  const previous = migrationAccessDb;
+  migrationAccessDb = database;
+  try {
+    const result = callback();
+    if (result && typeof result.then === "function") {
+      throw new TypeError("Database migration access must remain synchronous");
+    }
+    return result;
+  } finally {
+    migrationAccessDb = previous;
+  }
+}
+
 function hasAuditSidecar(databasePath = getDatabasePath()) {
   // Retention can create the durable audit journal before strict enrollment.
   // A coordinated backup then reserves the main writer even without a marker.
@@ -85,7 +104,11 @@ function getDatabasePath() {
   return path.resolve(ROOT_DIR, configured);
 }
 
-function getDb() {
+function getDb({ allowWhenDisabled = false } = {}) {
+  const migrationAccessActive = migrationAccessDb !== null && migrationAccessDb === dbInstance;
+  if (!allowWhenDisabled && !migrationAccessActive && !isDbEnabled()) {
+    throw Object.assign(new Error("SQLite storage is disabled"), { code: "DATABASE_DISABLED" });
+  }
   if (dbInstance) {
     refreshStrictSyncMode(dbInstance);
     return dbInstance;
@@ -100,6 +123,10 @@ function getDb() {
 
   const database = new Database(databasePath, { timeout: 0 });
   try {
+    database.pragma("trusted_schema = OFF");
+    if (database.pragma("trusted_schema", { simple: true }) !== 0) {
+      throw new Error("SQLite main database requires trusted_schema=OFF");
+    }
     // Configure the required crash durability first. Even a disposable
     // initialization failure must close the connection before any marker
     // lookup; legacy failure-injection tests exercise this ordering.
@@ -110,9 +137,17 @@ function getDb() {
     database.pragma("synchronous = FULL");
     refreshStrictSyncMode(database);
     database.pragma("foreign_keys = ON");
+    const integrity = database.pragma("integrity_check", { simple: true });
+    const foreignKeyViolations = database.pragma("foreign_key_check");
+    if (integrity !== "ok" || !Array.isArray(foreignKeyViolations) || foreignKeyViolations.length > 0) {
+      throw Object.assign(new Error("SQLite database integrity validation failed"), {
+        code: "DATABASE_INTEGRITY_FAILURE",
+      });
+    }
     if (String(database.pragma("journal_mode", { simple: true })).toLowerCase() !== "wal"
-      || database.pragma("synchronous", { simple: true }) !== 2) {
-      throw new Error("SQLite recovery store requires durable WAL/FULL");
+      || database.pragma("synchronous", { simple: true }) !== 2
+      || database.pragma("trusted_schema", { simple: true }) !== 0) {
+      throw new Error("SQLite main database requires durable WAL/FULL and trusted_schema=OFF");
     }
     dbInstance = database;
     return dbInstance;
@@ -176,6 +211,7 @@ module.exports = {
   isDbEnabled,
   isJsonReadFallbackEnabled,
   isLegacyJsonWriteEnabled,
+  withDatabaseMigrationAccess,
   isStrictSyncModeObserved,
   normalizeStrictSyncSqliteError,
   jsonStringify,

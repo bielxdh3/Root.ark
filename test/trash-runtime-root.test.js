@@ -104,6 +104,9 @@ test("file trash stays inside the child server runtime root", { timeout: 30_000 
     { id: "root", name: "Arquivos atuais", createdBy: "sistema", allowedUsers: [], isRoot: true },
     { id: FOLDER_ID, name: "Trash safety", createdBy: "deleter", allowedUsers: [] },
   ]));
+  fs.writeFileSync(path.join(sandbox, "data", "file-permissions.json"), JSON.stringify({
+    [`${FOLDER_ID}/keep.txt`]: { owner: "deleter", public: false, users: {} },
+  }));
 
   const port = await getUnusedPort();
   const child = spawn(process.execPath, [SERVER], {

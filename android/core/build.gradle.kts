@@ -10,7 +10,7 @@ kotlin {
 dependencies {
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.0")
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20261213")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
