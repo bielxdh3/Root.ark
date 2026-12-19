@@ -91,6 +91,12 @@ function runInit(folder, serverUrl, configPath, { preload = false, preseedTarget
   });
 }
 
+async function readJsonBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
 test("legacy init refuses password credentials from argv or environment", async (t) => {
   const directory = createPrivateAuthorityFixture("rootark-sync-secret-input-");
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -123,15 +129,55 @@ test("legacy init refuses password credentials from argv or environment", async 
   assert.equal(loginRequests, 0, "environment credentials must be ignored before HTTP login");
 });
 
-function runLegacyStart(folder, configPath, { omitConfig = false, envOverrides = {} } = {}) {
-  const args = [cli, "start", "--once", "--legacy-development-opt-in"];
+test("legacy init sends leading and trailing password spaces to the server unchanged", async (t) => {
+  const directory = createPrivateAuthorityFixture("rootark-sync-password-init-");
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const configPath = path.join(directory, "config.json");
+  const password = `  ${crypto.randomBytes(24).toString("base64url")}  `;
+  let receivedPassword = null;
+  const server = http.createServer((req, res) => {
+    if (req.url !== "/auth/login") {
+      req.resume();
+      return res.writeHead(404).end();
+    }
+    void readJsonBody(req).then((body) => {
+      receivedPassword = body.password;
+      res.writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ token: "fixture-token", permissions: {} }));
+    }, () => res.writeHead(400).end());
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const result = await runInit(directory, `http://127.0.0.1:${server.address().port}`,
+    configPath, { stdinPassword: password });
+  assert.equal(result.code, 0, "legacy init completes with the supplied password");
+  assert.ok(receivedPassword === password,
+    "server receives the exact whitespace-bearing password input");
+  assert.equal(result.output.includes(password), false, "CLI output does not reveal the password");
+});
+
+function runLegacyStart(folder, configPath, { omitConfig = false, envOverrides = {},
+  stdinText, privateStateHome = "", timeoutMs = 15000 } = {}) {
+  const args = ["start", "--once", "--legacy-development-opt-in"];
   if (!omitConfig) args.push("--config", configPath);
+  const injected = String.raw`
+    const os = require('node:os');
+    const userInfo = os.userInfo.bind(os);
+    os.userInfo = () => ({ ...userInfo(), homedir: process.env.ROOTARK_TEST_PRIVATE_STATE_HOME });
+    process.argv = [process.execPath, process.env.ROOTARK_TEST_SYNC_CLI,
+      ...JSON.parse(process.env.ROOTARK_TEST_SYNC_ARGS)];
+    require(process.env.ROOTARK_TEST_SYNC_CLI);
+  `;
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, args, {
-      cwd: folder, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, ...envOverrides },
+    const child = spawn(process.execPath, privateStateHome ? ["-e", injected] : [cli, ...args], {
+      cwd: folder, windowsHide: true,
+      stdio: [stdinText === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      env: { ...process.env, ...envOverrides, ROOTARK_TEST_SYNC_CLI: cli,
+        ROOTARK_TEST_SYNC_ARGS: JSON.stringify(args),
+        ...(privateStateHome ? { ROOTARK_TEST_PRIVATE_STATE_HOME: privateStateHome } : {}) },
     });
-    const timer = setTimeout(() => child.kill(), 15000);
+    if (stdinText !== undefined) child.stdin.end(stdinText);
+    const timer = setTimeout(() => child.kill(), timeoutMs);
     let output = "";
     for (const stream of [child.stdout, child.stderr]) {
       stream.on("data", (chunk) => { output += chunk.toString("utf8"); });
@@ -140,6 +186,69 @@ function runLegacyStart(folder, configPath, { omitConfig = false, envOverrides =
     child.once("close", (code) => { clearTimeout(timer); resolve({ code, output }); });
   });
 }
+
+test("legacy expired-token renewal sends leading and trailing password spaces unchanged", async (t) => {
+  const directory = createPrivateAuthorityFixture("rootark-sync-password-renewal-");
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const configPath = path.join(directory, "config.json");
+  const localFolder = path.join(directory, "files");
+  const privateStateHome = path.join(directory, "private-state-home");
+  const password = `  ${crypto.randomBytes(24).toString("base64url")}  `;
+  await fsp.mkdir(localFolder);
+  await fsp.writeFile(path.join(localFolder, "fixture.txt"), "disposable sync fixture");
+
+  let receivedPassword = null;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/auth/login") {
+      void readJsonBody(req).then((body) => {
+        receivedPassword = body.password;
+        res.writeHead(200, { "Content-Type": "application/json" })
+          .end(JSON.stringify({ token: "renewed-token", permissions: {} }));
+      }, () => res.writeHead(400).end());
+      return;
+    }
+    if (req.url === "/legacy-sync/capabilities") {
+      if (req.headers.authorization === "Bearer expired-token") {
+        return res.writeHead(401, { "Content-Type": "application/json" })
+          .end(JSON.stringify({ error: "expired" }));
+      }
+      return res.writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ strictFilename: true }));
+    }
+    if (req.url.startsWith("/list?")) {
+      req.resume();
+      return res.writeHead(200, { "Content-Type": "application/json" }).end("[]");
+    }
+    if (req.url.startsWith("/upload?")) {
+      req.resume();
+      return res.writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ fileName: "fixture.txt" }));
+    }
+    req.resume();
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { writePrivateSyncConfig } = require("../sync-client/rootark-sync-private-config");
+  await writePrivateSyncConfig(configPath, JSON.stringify({
+    serverUrl: `http://127.0.0.1:${server.address().port}`,
+    username: "fixture-user",
+    token: "expired-token",
+    localFolder,
+    targetFolderId: "root",
+    retryLimit: 1,
+  }));
+
+  const result = await runLegacyStart(directory, configPath, {
+    stdinText: `${password}\n`,
+    privateStateHome,
+    timeoutMs: 30000,
+  });
+  assert.equal(result.code, 0, "legacy sync completes after renewing its expired token");
+  assert.ok(receivedPassword === password,
+    "server receives the exact whitespace-bearing password input");
+  assert.equal(result.output.includes(password), false, "CLI output does not reveal the password");
+});
 
 test("legacy sync rejects remote cleartext HTTP before sending a password", async (t) => {
   const dir = createPrivateAuthorityFixture("rootark-sync-url-");

@@ -288,10 +288,14 @@ function stop(child) {
 test("cloud-backed file routes authorize access and bound repeated metadata listings", { timeout: 120_000 }, async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-cloud-get-acl-"));
   const unregisteredMagicNames = ["constructor", "toString", "__proto__"];
+  const providerOnlyWebDavName = "webdav-provider-only-before-get.txt";
+  const providerOnlyWebDavKey = `rootark/uploads/root/${providerOnlyWebDavName}`;
   const sentinelFiles = ["legacy-missing-owner.txt", "legacy-blank-owner.txt", "legacy-sentinel-case.txt", "legacy-sentinel-space.txt"];
+  OBJECTS.set(providerOnlyWebDavKey, Buffer.from("provider-only WebDAV fixture"));
   for (const name of unregisteredMagicNames) OBJECTS.set(`rootark/temp/root/${name}`, Buffer.from("unregistered pending fixture"));
   t.after(() => {
     for (const name of sentinelFiles) OBJECTS.delete(`rootark/uploads/root/${name}`);
+    OBJECTS.delete(providerOnlyWebDavKey);
     for (const name of unregisteredMagicNames) OBJECTS.delete(`rootark/temp/root/${name}`);
   });
   const dataDir = path.join(directory, "data");
@@ -353,6 +357,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     "root/access-trash-race.txt": { public: false, owner: "owner", users: {} },
     "root/encrypted-grant-trash-race.txt": { public: false, owner: "owner", users: {} },
     "root/budget.v2": { public: false, owner: "viewer", users: {} },
+    [`root/${providerOnlyWebDavName}`]: { public: false, owner: "viewer", users: {} },
     "root/notes.v2": { public: false, owner: "viewer", users: {} },
     "root/private.txt.v7": { public: false, owner: "viewer", users: {} },
     "root/denied.v2": { public: false, owner: "owner", users: {} },
@@ -723,7 +728,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   const list = await request(port, "/list", { headers: { cookie, referer: "https://attacker.invalid/" } });
   assert.equal(list.status, 200, list.body);
   assert.equal(JSON.parse(list.body).some((file) => file.name === "restore-orphan.txt"), false, "persisted restore orphans remain hidden after server restart");
-  const expectedVisibleNames = ["ambiguous-orphan.v1", "budget.v2", "cloud-only-version-init.txt", "encrypted.txt", "legacy.v9", "notes.v2", "private.txt.v7", "private.txt.v8", "public.txt", "share-download-race.txt", "version-primary.txt", "webdav-acl-revocation.txt", "webdav-listfiles-revocation.txt", "webdav-session-revocation.txt"];
+  const expectedVisibleNames = ["ambiguous-orphan.v1", "budget.v2", providerOnlyWebDavName, "cloud-only-version-init.txt", "encrypted.txt", "legacy.v9", "notes.v2", "private.txt.v7", "private.txt.v8", "public.txt", "share-download-race.txt", "version-primary.txt", "webdav-acl-revocation.txt", "webdav-listfiles-revocation.txt", "webdav-session-revocation.txt"];
   if (process.platform !== "win32") expectedVisibleNames.push("case-orphan.txt");
   assert.deepEqual(JSON.parse(list.body).map((file) => file.name).sort(), expectedVisibleNames.sort());
   assert.equal(cloud.getObjects.length, providerGetsBeforeList, "listing reads provider metadata without materializing file bytes");
@@ -1069,6 +1074,17 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.deepEqual(cloud.getObjects, [], "search reads provider metadata without materializing file bytes");
 
   const webDavAuth = `Basic ${Buffer.from(`viewer:${password}`).toString("base64")}`;
+  const providerOnlyLocalPath = path.join(directory, "uploads", providerOnlyWebDavName);
+  assert.equal(fs.existsSync(providerOnlyLocalPath), false, "the WebDAV fixture starts without a local cache entry");
+  const providerOnlyList = await request(port, "/dav", {
+    method: "PROPFIND", headers: { cookie, authorization: webDavAuth, depth: "1" },
+  });
+  assert.equal(providerOnlyList.status, 207, providerOnlyList.body);
+  assert.equal(providerOnlyList.body.includes(providerOnlyWebDavName), true,
+    "PROPFIND lists authorized provider-only metadata before any GET");
+  assert.equal(fs.existsSync(providerOnlyLocalPath), false, "PROPFIND does not materialize a provider-only file");
+  assert.equal(cloud.getObjects.includes(providerOnlyWebDavKey), false,
+    "PROPFIND does not fetch provider-only file bytes");
   await t.test("WebDAV listing requires the account list permission", async () => {
     const auth = `Basic ${Buffer.from(`webdav-no-list:${password}`).toString("base64")}`;
     const response = await request(port, "/dav", {

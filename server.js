@@ -11081,6 +11081,17 @@ function isSafeWebDavFilePath(folder, fileName, filePath) {
   const expectedPath = path.resolve(directory.folderPath, fileName);
   if (!isSafeFolderChildPath(directory.folderPath, expectedPath)
     || !sameWebDavStoragePath(filePath, path.join(folder.uploadDir, fileName))) return false;
+  let localFile;
+  try {
+    localFile = fs.lstatSync(filePath);
+  } catch (error) {
+    // Provider-confirmed metadata is listable before its bytes are cached.
+    if (error.code === "ENOENT") return true;
+    if (["ENOTDIR", "ELOOP"].includes(error.code)) return false;
+    throw error;
+  }
+  if (!localFile.isFile()) return false;
+
   try {
     const canonicalFile = fs.realpathSync.native(filePath);
     return sameWebDavStoragePath(canonicalFile, expectedPath) && fs.statSync(canonicalFile).isFile();

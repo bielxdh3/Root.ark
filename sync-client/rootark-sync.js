@@ -6,6 +6,7 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const path = require("path");
 const readline = require("readline");
+const { Writable } = require("node:stream");
 const os = require("node:os");
 const { normalizeTrustedSyncServerUrl } = require("./rootark-sync-transport-policy");
 const { writePrivateSyncConfig, readPrivateSyncConfig } =
@@ -80,10 +81,34 @@ function parseArgs(argv) {
 }
 
 function createPrompt() {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const question = (label, defaultValue = "") => new Promise((resolve) => {
+  let echoInput = true;
+  const output = new Writable({
+    write(chunk, encoding, callback) {
+      if (echoInput) process.stdout.write(chunk, encoding);
+      callback();
+    },
+  });
+  output.columns = process.stdout.columns || 80;
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output,
+    terminal: Boolean(process.stdin.isTTY),
+    historySize: 0,
+  });
+  const question = (label, defaultValue = "", { secret = false } = {}) => new Promise((resolve) => {
     const suffix = defaultValue ? ` (${defaultValue})` : "";
-    rl.question(`${label}${suffix}: `, (answer) => resolve(answer.trim() || defaultValue));
+    const prompt = `${label}${suffix}: `;
+    if (secret) {
+      process.stdout.write(prompt);
+      echoInput = false;
+      rl.question("", (answer) => {
+        echoInput = true;
+        process.stdout.write(os.EOL);
+        resolve(answer);
+      });
+      return;
+    }
+    rl.question(prompt, (answer) => resolve(answer.trim() || defaultValue));
   });
   return { rl, question };
 }
@@ -944,7 +969,7 @@ async function initCommand(args) {
   try {
     const serverUrl = normalizeServerUrl(args.server || await question("Root.ark URL", existing.serverUrl || "http://localhost:3000"));
     const username = args.username || await question("Usuario", existing.username || "");
-    const password = await question("Senha (nao sera salva)");
+    const password = await question("Senha (nao sera salva)", "", { secret: true });
     const localFolder = path.resolve(args.folder || await question("Pasta local", existing.localFolder || path.resolve("rootark-sync-folder")));
     const targetFolderId = args["folder-id"] || await question("Root.ark folderId", existing.targetFolderId || "root");
     const autoApprove = args["auto-approve"] === true || String(args["auto-approve"] || existing.autoApprove || "false") === "true";
@@ -986,7 +1011,7 @@ async function startCommand(args) {
   const passwordProvider = async () => {
     const { rl, question } = createPrompt();
     try {
-      return await question("Senha para renovar login");
+      return await question("Senha para renovar login", "", { secret: true });
     } finally {
       rl.close();
     }
