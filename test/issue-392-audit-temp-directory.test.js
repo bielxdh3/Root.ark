@@ -7,10 +7,37 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 const { summarizeFailedChildTests, summarizeUnrecognizedChild } = require("../scripts/release-gate-child-diagnostics");
+const { createTapProgressRecorder } = require("../scripts/run-windows-canonical-tests");
 
 const ROOT = path.resolve(__dirname, "..");
 // spawnSync must allow the nested Windows audit test to finish its ACL checks and cleanup.
 const AUDIT_FIXTURE_TEST_TIMEOUT_MS = process.platform === "win32" ? 180_000 : 30_000;
+
+test("Windows canonical output keeps hash-only audit child failure details", () => {
+  const emitted = [];
+  const tracker = createTapProgressRecorder((line) => emitted.push(line));
+  const tap = [
+    "not ok 1 - issue 392 audit fixture does not reuse an existing temp directory",
+    "  ---",
+    "  location: 'E:\\checkout\\test\\issue-392-audit-temp-directory.test.js:15:1'",
+    "  failureType: 'testCodeFailure'",
+    "  error: |-",
+    "    CHILD_FAIL_HASH_V1 observed=1 hints=1 incomplete=0",
+    "    FAIL test result index=1 nameSha256=7de42ea56988b1d501c076c7",
+    "    FAIL detail index=1 nameSha256=7de42ea56988b1d501c076c7 testPathSha256=1c53cc36da681d103bdb3884 failureType=testCodeFailure code=ERR_ASSERTION category=assertion locationLine=212 assertionLine=217 operator=strictEqual",
+    "    RAW_AUDIT_EVIDENCE_MARKER",
+    "  code: 'ERR_ASSERTION'",
+    "  operator: 'strictEqual'",
+    "  ...",
+    "1..1",
+  ];
+  for (const line of tap) tracker.accept(line);
+  tracker.finish();
+
+  const output = emitted.join("\n");
+  assert.match(output, /^FAIL audit child detail index=1 nameSha256=7de42ea56988b1d501c076c7 testPathSha256=1c53cc36da681d103bdb3884 failureType=testCodeFailure code=ERR_ASSERTION category=assertion locationLine=212 assertionLine=217 operator=strictEqual$/m);
+  assert.doesNotMatch(output, /issue-392-audit-consistent-read\.test\.js|RAW_AUDIT_EVIDENCE_MARKER/);
+});
 
 test("issue 392 audit fixture does not reuse an existing temp directory", { timeout: AUDIT_FIXTURE_TEST_TIMEOUT_MS }, () => {
   const tempRoot = process.env.ROOTARK_TEST_TMP_DIR
