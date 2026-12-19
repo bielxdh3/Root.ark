@@ -10,7 +10,7 @@ const test = require("node:test");
 
 const ROOT = path.resolve(__dirname, "..");
 
-test("issue 392 audit reads keep the chain head and events in one SQLite snapshot during a concurrent append",
+test("issue 392 audit reads reserve the chain and sidecar while a concurrent event is deferred",
   { timeout: 20_000 }, async () => {
     const tempRoot = process.env.ROOTARK_TEST_TMP_DIR
       || (process.platform === "win32" ? process.env.LOCALAPPDATA || os.homedir() : os.tmpdir());
@@ -20,6 +20,7 @@ test("issue 392 audit reads keep the chain head and events in one SQLite snapsho
     const readerReadyPath = path.join(directory, "reader-state-ready");
     const releaseReaderPath = path.join(directory, "release-reader");
     const writerStartedPath = path.join(directory, "writer-started");
+    const writerBlockedPath = path.join(directory, "writer-blocked");
     const writerDonePath = path.join(directory, "writer-done");
     const seed = {
       id: "snapshot-seed",
@@ -119,8 +120,20 @@ test("issue 392 audit reads keep the chain head and events in one SQLite snapsho
       const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
       fs.writeFileSync(${JSON.stringify(writerStartedPath)}, "started");
       try {
+        try {
+          audit.deferAuditLog(${JSON.stringify(concurrent)});
+        } catch (error) {
+          if (error?.code !== "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE") throw error;
+          fs.writeFileSync(${JSON.stringify(writerBlockedPath)}, error.code);
+          const deadline = Date.now() + 10000;
+          while (!fs.existsSync(${JSON.stringify(releaseReaderPath)})) {
+            if (Date.now() >= deadline) throw new Error("Timed out waiting to retry the deferred audit event");
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+          }
+          audit.deferAuditLog(${JSON.stringify(concurrent)});
+        }
         audit.appendAuditLogs([${JSON.stringify(concurrent)}]);
-        fs.writeFileSync(${JSON.stringify(writerDonePath)}, "committed");
+        fs.writeFileSync(${JSON.stringify(writerDonePath)}, JSON.stringify(audit.loadAuditLogs().logs.map(({ id }) => id)));
       } finally { database.closeDb(); }
     `;
 
@@ -165,20 +178,24 @@ test("issue 392 audit reads keep the chain head and events in one SQLite snapsho
       await waitForFile(writerStartedPath, writer, 10_000, "the independent SQLite writer to start");
 
       const writerDeadline = Date.now() + 2_000;
-      while (writer.exitCode === null && !fs.existsSync(writerDonePath) && Date.now() < writerDeadline) {
+      while (writer.exitCode === null && !fs.existsSync(writerBlockedPath)
+        && !fs.existsSync(writerDonePath) && Date.now() < writerDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
-      assert.ok(fs.existsSync(writerDonePath), "the independent append must commit while the read snapshot is open");
+      assert.ok(fs.existsSync(writerBlockedPath),
+        "a sidecar defer must not change the audit history while its verified read is in progress");
+      assert.equal(fs.existsSync(writerDonePath), false, "the deferred event must wait until the read releases its reservation");
       fs.writeFileSync(releaseReaderPath, "continue");
 
       const readerExit = await waitForExit(reader, 10_000, "the audit reader");
       assert.equal(readerExit.code, 0, readerError || readerOutput || readerExit.signal);
       const writerExit = await waitForExit(writer, 10_000, "the independent SQLite writer");
       assert.equal(writerExit.code, 0, writerError || writerExit.signal);
-      assert.ok(fs.existsSync(writerDonePath), "the concurrent append must commit");
       const readerResult = JSON.parse(readerOutput.trim().split(/\r?\n/).pop());
       assert.deepEqual(readerResult, { paused: true, ids: [seed.id] },
-        "the read must return one valid pre-append snapshot instead of comparing two committed chain versions");
+        "the read must return one valid pre-defer snapshot");
+      const writerResult = JSON.parse(fs.readFileSync(writerDonePath, "utf8"));
+      assert.deepEqual(writerResult, [seed.id, concurrent.id], "the deferred event must become visible after the verified read releases its reservation");
     } finally {
       if (reader && reader.exitCode === null) {
         fs.writeFileSync(releaseReaderPath, "continue");

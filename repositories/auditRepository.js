@@ -170,7 +170,11 @@ function assertAuditTableSchema(db, name) {
 // Separate, FULL-durable SQLite sidecar: when strict Sync holds the MAIN SQLite
 // writer reservation across fsync, audit events still need a crash-safe home.
 // The sidecar never bypasses the main account authorization transaction.
+let activePendingAuditDb = null;
+
 function withPendingAuditDb(callback) {
+  // Reuse a reserved read's connection so verification sees one sidecar snapshot.
+  if (activePendingAuditDb) return callback(activePendingAuditDb);
   let db;
   try {
     const filename = preparePendingAuditJournal();
@@ -1409,8 +1413,16 @@ function loadAuditLogs(options = {}) {
       return { logs: activeLogs };
     };
 
-    // Keep primary verification and rows on one WAL snapshot while including sidecar checks in the read.
-    return options.forAppend === true ? read() : db.transaction(read).deferred();
+    // Match the main-then-sidecar reservation order used by append and retention.
+    return db.transaction(() => withPendingAuditDb((sidecar) => {
+      const previous = activePendingAuditDb;
+      activePendingAuditDb = sidecar;
+      try {
+        return sidecar.transaction(read).immediate();
+      } finally {
+        activePendingAuditDb = previous;
+      }
+    })).immediate();
   } catch (error) {
     if (isStrictSyncModeObserved()) throw sidecarUnavailable(error);
     throw error;
