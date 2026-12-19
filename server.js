@@ -2629,7 +2629,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
               delete previewBox.dataset.loaded;
               previewBox.classList.add("hidden");
               passwordInput.focus();
-              return;
+              return false;
             }
             throw new Error("Share access refresh failed");
           }
@@ -2637,6 +2637,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
           if (data.remainingDownloads === 0 && (!downloadReceiptPending || readDownloadReceipt())) {
             status.textContent = "Limite de downloads atingido.";
           }
+          return true;
         } catch {
           downloadButton.disabled = true;
           status.textContent = downloadReceiptPending && !readDownloadReceipt()
@@ -2644,6 +2645,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
             : capabilityLanding
             ? "A sessao temporaria expirou. Abra novamente o link original."
             : "Nao foi possivel atualizar os limites. Recarregue a pagina.";
+          return false;
         }
       }
 
@@ -2678,17 +2680,23 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
             status.textContent = data.error || "Nao foi possivel acessar este compartilhamento.";
             passwordBox.classList.add("hidden");
             contentBox.classList.add("hidden");
-            return;
+            return false;
           }
 
+          if (capabilityLanding && !downloadRecoveryButton.classList.contains("hidden")) {
+            downloadReceiptPending = false;
+            downloadRecoveryButton.classList.add("hidden");
+          }
           renderAccess(data);
           if (password) {
             const nextControl = data.canPreview ? previewButton : downloadButton;
             if (!nextControl.hidden && !nextControl.disabled) nextControl.focus();
           }
+          return true;
         } catch {
           fileName.textContent = "Validacao indisponivel";
           status.textContent = "Nao foi possivel validar o link. Tente novamente ou recarregue a pagina.";
+          return false;
         } finally {
           accessRequestPending = false;
           passwordButton.disabled = false;
@@ -2696,13 +2704,40 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         }
       }
 
+      async function activateCapability(secret) {
+        const response = await fetch("/share/c/exchange", {
+          method: "POST", credentials: "same-origin", cache: "no-store",
+          redirect: "error", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: secret }),
+        });
+        if (!response.ok) throw new Error("capability unavailable");
+        const data = await response.json();
+        if (!/^[a-f0-9]{32}$/.test(data.handle)) throw new Error("invalid handle");
+        token = data.handle;
+        receiptId = data.handle;
+        downloadForm.action = "/share/" + token + "/download";
+        return accessShare();
+      }
+
       passwordForm.addEventListener("submit", (event) => {
         event.preventDefault();
         accessShare(passwordInput.value);
       });
 
-      downloadRecoveryButton.addEventListener("click", () => {
-        window.location.assign(originalShareUrl);
+      downloadRecoveryButton.addEventListener("click", async () => {
+        if (!capabilityLanding) {
+          window.location.assign(originalShareUrl);
+          return;
+        }
+        downloadRecoveryButton.disabled = true;
+        try {
+          await activateCapability(capabilitySecret);
+        } catch {
+          fileName.textContent = "Link indisponivel";
+          status.textContent = "Nao foi possivel ativar este compartilhamento.";
+        } finally {
+          downloadRecoveryButton.disabled = false;
+        }
       });
 
       downloadForm.addEventListener("submit", (event) => {
@@ -2721,9 +2756,9 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         const waitForDownloadReceipt = () => {
           const receipt = readDownloadReceipt();
           if (receipt && receipt !== previousReceipt) {
-            refreshShareAccess().finally(() => {
+            refreshShareAccess().then((refreshed) => {
               downloadReceiptPending = false;
-              downloadButton.disabled = currentShareAccess?.remainingDownloads === 0;
+              downloadButton.disabled = !refreshed || currentShareAccess?.remainingDownloads === 0;
             });
             return;
           }
@@ -2827,19 +2862,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         } else {
           capabilitySecret = secret;
           originalShareUrl = window.location.origin + "/share/c#" + secret;
-          fetch("/share/c/exchange", {
-            method: "POST", credentials: "same-origin", cache: "no-store",
-            redirect: "error", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ token: secret }),
-          }).then(async (response) => {
-            if (!response.ok) throw new Error("capability unavailable");
-            const data = await response.json();
-            if (!/^[a-f0-9]{32}$/.test(data.handle)) throw new Error("invalid handle");
-            token = data.handle;
-            receiptId = data.handle;
-            downloadForm.action = "/share/" + token + "/download";
-            await accessShare();
-          }).catch(() => {
+          activateCapability(secret).catch(() => {
             fileName.textContent = "Link indisponivel";
             status.textContent = "Nao foi possivel ativar este compartilhamento.";
           });

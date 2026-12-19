@@ -151,7 +151,7 @@ function currentPublicShareStatusHandler({ token, link, alias }) {
   return handler;
 }
 
-function currentPublicSharePageScript() {
+function currentPublicSharePageScript(capabilityLanding = false) {
   const render = vm.runInNewContext(`(() => {
     ${extractNextFunction(serverSource, "function publicShareTokenDigest(token) {")}
     ${extractFunction(
@@ -161,7 +161,7 @@ function currentPublicSharePageScript() {
     )}
     return renderPublicSharePage;
   })()`, { crypto });
-  const html = render("a".repeat(48), "test-nonce");
+  const html = render("a".repeat(48), "test-nonce", capabilityLanding);
   const script = html.match(/<script nonce="test-nonce">([\s\S]*?)<\/script>/);
   assert.ok(script, "rendered share page should include its client script");
   return script[1];
@@ -425,8 +425,12 @@ test("capability status refresh reads a JSON storage key only through a validate
     "the internal storage key must remain unavailable as a public share token");
 });
 
-async function createPublicShareDownloadPage(statusLimits) {
-  const token = "a".repeat(48);
+async function createPublicShareDownloadPage(statusLimits, options = {}) {
+  const capabilityLanding = options.capabilityLanding === true;
+  const capabilitySecret = "C" + "a".repeat(47);
+  const capabilityAlias = "b".repeat(32);
+  const statusResponses = [...(options.statusResponses || [])];
+  const token = capabilityLanding ? capabilityAlias : "a".repeat(48);
   const accessPayload = {
     fileName: "report.txt",
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -464,26 +468,49 @@ async function createPublicShareDownloadPage(statusLimits) {
   const downloadRecoveryButton = getElementById("downloadRecoveryButton");
   downloadRecoveryButton.classList.add("hidden");
   const location = {
-    href: `https://example.test/share/${token}`,
-    hash: "",
+    href: capabilityLanding
+      ? `https://example.test/share/c#${capabilitySecret}`
+      : `https://example.test/share/${token}`,
+    hash: capabilityLanding ? `#${capabilitySecret}` : "",
     origin: "https://example.test",
     assign(url) { this.assigned = url; },
   };
   const document = { cookie: "", getElementById };
-  const script = currentPublicSharePageScript();
-  const receiptId = script.match(/let receiptId = "([^"]+)"/)?.[1];
+  const script = currentPublicSharePageScript(capabilityLanding);
+  const receiptId = capabilityLanding
+    ? capabilityAlias
+    : script.match(/let receiptId = "([^"]+)"/)?.[1];
   assert.ok(receiptId, "the rendered page should use a receipt identifier");
 
   vm.runInNewContext(script, {
     document,
     window: {
       location,
-      history: { replaceState() {} },
+      history: {
+        replaceState(_state, _title, url) {
+          location.href = `${location.origin}${url}`;
+          location.hash = "";
+        },
+      },
     },
-    fetch: async (url, options) => {
-      requests.push({ url, options });
-      const body = url.endsWith("/status") ? statusLimits : accessPayload;
-      return { ok: true, status: 200, json: async () => body };
+    fetch: async (url, requestOptions) => {
+      requests.push({ url, options: requestOptions });
+      if (url === "/share/c/exchange") {
+        return { ok: true, status: 200, json: async () => ({ handle: capabilityAlias }) };
+      }
+      if (url.endsWith("/status")) {
+        const nextResponse = statusResponses.shift() || {
+          ok: true,
+          status: 200,
+          body: statusLimits,
+        };
+        return {
+          ok: nextResponse.ok,
+          status: nextResponse.status,
+          json: async () => nextResponse.body || {},
+        };
+      }
+      return { ok: true, status: 200, json: async () => accessPayload };
     },
     setTimeout: (callback) => { timers.push(callback); },
   });
@@ -501,6 +528,7 @@ async function createPublicShareDownloadPage(statusLimits) {
     submit: getElementById("shareDownloadForm").listeners.submit,
     timers,
     token,
+    capabilitySecret,
   };
 }
 
@@ -584,6 +612,57 @@ test("public-share download stops polling and offers recovery when no receipt ar
   page.downloadRecoveryButton.listeners.click();
   assert.equal(page.location.assigned, page.location.href,
     "the recovery action should reopen the original link");
+});
+
+test("capability download recovery exchanges and revalidates the original link in the current page", async () => {
+  const page = await createPublicShareDownloadPage(
+    { remainingViews: 2, remainingDownloads: 2 },
+    { capabilityLanding: true },
+  );
+  page.submit({ preventDefault() {} });
+  await waitForDownloadStatusRefresh(page);
+
+  for (let poll = 0; poll < 20; poll += 1) page.timers.shift()();
+  assert.equal(page.downloadRecoveryButton.classList.contains("hidden"), false,
+    "the capability recovery action should appear when receipt polling expires");
+  assert.equal(page.requests.filter(({ url }) => url === "/share/c/exchange").length, 1,
+    "the original capability is exchanged only once before recovery");
+  assert.equal(page.location.href, "https://example.test/share/c",
+    "the capability fragment should already be stripped from the current document URL");
+
+  await page.downloadRecoveryButton.listeners.click();
+
+  assert.equal(page.requests.filter(({ url }) => url === "/share/c/exchange").length, 2,
+    "recovery must exchange the retained capability instead of relying on same-document navigation");
+  const recoveryExchange = page.requests.filter(({ url }) => url === "/share/c/exchange").at(-1);
+  assert.equal(JSON.parse(recoveryExchange.options.body).token, page.capabilitySecret,
+    "recovery must send the original capability in the exchange request body");
+  assert.equal(page.requests.filter(({ url }) => url === `/share/${page.token}/password`).length, 2,
+    "recovery must revalidate access after exchanging the capability");
+  assert.equal(page.location.assigned, undefined,
+    "capability recovery should not rely on same-document fragment navigation");
+  assert.equal(page.downloadButton.disabled, false,
+    "a successful in-page revalidation should restore the download action");
+});
+
+test("public-share download remains disabled when status refresh fails after a new receipt", async () => {
+  const page = await createPublicShareDownloadPage(
+    { remainingViews: 2, remainingDownloads: 2 },
+    { statusResponses: [
+      { ok: true, status: 200, body: { remainingViews: 2, remainingDownloads: 2 } },
+      { ok: false, status: 503, body: { error: "unavailable" } },
+    ] },
+  );
+  page.submit({ preventDefault() {} });
+  await waitForDownloadStatusRefresh(page);
+  page.document.cookie = `rootark_share_dl_${page.receiptId}=confirmed`;
+  page.timers.shift()();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(page.downloadButton.disabled, true,
+    "the prior positive quota must not re-enable downloads after the latest status refresh fails");
+  assert.match(page.status.textContent, /nao foi possivel atualizar os limites/i,
+    "the page should explain that the authorization and limits need a successful refresh");
 });
 
 test("share management confirms a durable fallback revoke when JSON cleanup fails", () => {
