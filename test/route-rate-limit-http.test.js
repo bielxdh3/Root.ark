@@ -469,7 +469,7 @@ test("cloud-backed list, search, and WebDAV PROPFIND stop before another provide
   for (const [name, send, successStatus] of [
     ["/list", (index) => request(port, "/list", "GET", { cookie, "x-forwarded-for": `198.51.100.${index}` }), 200],
     ["/files/search", (index) => request(port, "/files/search?folderId=all", "GET", { cookie, "x-forwarded-for": `198.51.100.${index}` }), 200],
-    ["WebDAV PROPFIND", (index) => request(port, "/dav", "PROPFIND", { authorization: basic, depth: "1", "x-forwarded-for": `198.51.100.${index}` }), 207],
+    ["WebDAV PROPFIND", () => request(port, "/dav", "PROPFIND", { authorization: basic, depth: "1" }), 207],
   ]) {
     await t.test(`${name} rejects unauthorized work and limits provider enumeration`, async () => {
       const listingsBeforeAllowedRequests = providerListings;

@@ -6451,14 +6451,29 @@ class SyncEngine {
     if (operation.operation === "delete" || operation.tombstone) return;
     const key = await this.keyFor(operation);
     const decrypted = protocol.decryptPayload(operation, key);
-    const plaintext = operation.operation === "move" ? (protocol.decodeMovePayload(decrypted, key) || decrypted) : decrypted;
-    const conflictRoot = path.join(this.rootDir, ".rootark-conflicts");
-    markNativeRootMutationAttempt(this);
-    await fsp.mkdir(conflictRoot, { recursive: true });
-    await containedAbsolute(this.rootDir, conflictRoot, false);
-    const target = path.join(conflictRoot, `${operation.operationId}.conflict`);
-    await containedAbsolute(this.rootDir, target, true);
-    await fsp.writeFile(target, plaintext, { mode: 0o600 });
+    let recoveryBytes = decrypted;
+    try {
+      if (operation.operation === "move") {
+        recoveryBytes = protocol.decodeMovePayload(decrypted, key) || decrypted;
+      }
+      const conflictRoot = path.join(this.rootDir, ".rootark-conflicts");
+      markNativeRootMutationAttempt(this);
+      await fsp.mkdir(conflictRoot, { recursive: true });
+      await containedAbsolute(this.rootDir, conflictRoot, false);
+      const target = path.join(conflictRoot, `${operation.operationId}.conflict`);
+      await containedAbsolute(this.rootDir, target, true);
+      const contents = operation.authorization
+        ? canonicalJson({
+          schemaVersion: 1,
+          type: "rootark-sync-encrypted-conflict-v1",
+          operation: protocol.validateStoredOperation(operation),
+        })
+        : recoveryBytes;
+      await fsp.writeFile(target, contents, { mode: 0o600 });
+    } finally {
+      if (recoveryBytes !== decrypted) recoveryBytes.fill(0);
+      decrypted.fill(0);
+    }
     summary.conflictRecovery = (summary.conflictRecovery || 0) + 1;
   }
 

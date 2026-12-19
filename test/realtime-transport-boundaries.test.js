@@ -297,8 +297,8 @@ test("WebDAV Basic failures share normal login IP and username throttles", { tim
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
   await ready(portNumber);
   const wrong = `Basic ${Buffer.from("agent:wrong-password").toString("base64")}`;
-  assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: wrong, "x-forwarded-for": "198.51.100.10" } })).status, 401);
-  assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: wrong, "x-forwarded-for": "198.51.100.10" } })).status, 429);
+  assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: wrong, "x-forwarded-for": "198.51.100.10", "x-forwarded-proto": "https" } })).status, 401);
+  assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: wrong, "x-forwarded-for": "198.51.100.10", "x-forwarded-proto": "https" } })).status, 429);
   const loginBody = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_2 });
   const login = await request(portNumber, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(loginBody), "x-forwarded-for": "198.51.100.11" }, body: loginBody });
   assert.equal(login.status, 429, "a different trusted client IP cannot bypass the shared per-username progressive delay");
@@ -437,13 +437,18 @@ test("WebDAV stops dispatch when the TOTP policy becomes invalid after startup",
 });
 
 test("WebDAV enabled MOVE preserves same-folder files and fails closed for hostile destinations", { timeout: 20_000 }, async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-webdav-move-"));
+  const dir = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-webdav-move-"));
   fs.mkdirSync(path.join(dir, "data"));
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: { upload: true }, sessionVersion: 0 }]));
   fs.mkdirSync(path.join(dir, "uploads"));
   fs.writeFileSync(path.join(dir, "uploads", "source.txt"), "source");
   fs.writeFileSync(path.join(dir, "uploads", "replace.txt"), "replacement");
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
+  const chunkRoot = path.join(dir, "temp", ".chunks");
+  if (process.platform === "win32") {
+    fs.mkdirSync(path.dirname(chunkRoot), { recursive: true });
+    ensureWindowsChunkUploadRoot(chunkRoot);
+  }
   const portNumber = await port();
   const journalRenameRetryMarker = path.join(dir, "journal-rename-retry-injected.txt");
   const childBootstrap = `

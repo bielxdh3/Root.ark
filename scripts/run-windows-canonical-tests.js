@@ -156,7 +156,12 @@ function canonicalWindowsTestEnvironment(environment = process.env,
   if (!fs.statSync(canonicalTemp).isDirectory()) {
     throw Error("Windows canonical suite requires a real temporary directory");
   }
-  return { ...environment, TEMP: canonicalTemp, TMP: canonicalTemp };
+  // NODE_OPTIONS treats Windows backslashes as escapes, so use a forward-slash absolute preload path.
+  const preloadPath = path.resolve(__dirname, "windows-test-stdout-workaround.js").replaceAll("\\", "/");
+  const existingNodeOptions = typeof environment.NODE_OPTIONS === "string" ? environment.NODE_OPTIONS.trim() : "";
+  const nodeOptions = existingNodeOptions.includes(preloadPath)
+    ? existingNodeOptions : [existingNodeOptions, `--require="${preloadPath}"`].filter(Boolean).join(" ");
+  return { ...environment, TEMP: canonicalTemp, TMP: canonicalTemp, NODE_OPTIONS: nodeOptions };
 }
 
 function createTapProgressRecorder(write) {
@@ -536,15 +541,6 @@ function resolveWindowsTempRoot(environment = process.env, platform = process.pl
     tempDir: isolated,
     cleanup: () => fs.rmSync(isolated, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
   };
-}
-
-function canonicalTestArgs(argv) {
-  const args = ["test", "--", "--test-reporter=tap", "--test-concurrency=2"];
-  if (argv.length === 0) return args;
-  if (argv.length !== 1 || !["--shard=1/2", "--shard=2/2"].includes(argv[0])) {
-    throw new Error("Invalid canonical test shard");
-  }
-  return [...args, `--test-shard=${argv[0].slice("--shard=".length)}`];
 }
 
 function run() {
