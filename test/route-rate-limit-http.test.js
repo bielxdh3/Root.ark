@@ -266,6 +266,17 @@ test("dynamic request limit is shared across API routes while static assets rema
   assert.equal(third.headers["ratelimit-limit"], "2");
 });
 
+test("public-share requests reach the handler through the rate-limit key generator", { timeout: 30_000 }, async (t) => {
+  const { port } = await startApiBoundaryServer(t, { env: { ROUTE_RATE_LIMIT_MAX: "2" } });
+  const responses = await Promise.all([1, 2, 3].map((index) => request(port, "/share/not-a-real-token", "GET", {
+    "x-forwarded-for": `203.0.113.${index}`,
+  })));
+
+  assert.deepEqual(responses.map((response) => response.status).sort((a, b) => a - b), [404, 404, 429]);
+  const limitedResponse = responses.find((response) => response.status === 429);
+  assert.equal(limitedResponse.headers["ratelimit-limit"], "2");
+});
+
 test("route rate limits enforce separate budgets despite direct-origin X-Forwarded-For spoofing", { timeout: 30_000 }, async (t) => {
   const sandbox = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-route-rate-limit-"));
   fs.mkdirSync(path.join(sandbox, "data"), { recursive: true });

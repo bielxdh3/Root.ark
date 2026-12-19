@@ -6777,7 +6777,7 @@ const shareRateLimit = rateLimit({
   windowMs: ROUTE_RATE_LIMIT_WINDOW_MS,
   limit: ROUTE_RATE_LIMIT_MAX,
   store: shareRateLimitStore,
-  keyGenerator: (req) => `${shareRateLimitOperation(req)}:${rateLimit.ipKeyGenerator(
+  keyGenerator: (req) => `${shareRateLimitOperation(req)}:${ipKeyGenerator(
     req.ip || req.socket?.remoteAddress || "unknown")}`,
   standardHeaders: true,
   legacyHeaders: false,
