@@ -856,8 +856,19 @@ test("public-share audit logs correlate by token digest without storing the bear
   assert.equal(timedOutDownloadElements.get("meta").innerHTML.includes("0 downloads restantes"), true,
     "the status refresh applies the current download limit");
   assert.equal(timedOutDownloadElements.get("downloadButton").disabled, true,
-    "the exhausted limit remains disabled after fallback confirmation");
-  assert.match(timedOutDownloadElements.get("status").textContent, /limite de downloads atingido/i);
+    "an exhausted server-reported limit remains disabled without a receipt");
+  assert.match(timedOutDownloadElements.get("status").textContent, /download ainda nao foi confirmado/i,
+    "the status refresh must not confirm a download without its receipt");
+  assert.equal(timedOutDownloadTimers.length, 81,
+    "a missing receipt remains under bounded polling after the status refresh");
+  assert.ok(timedOutDownloadTimers[80].delayMs >= 1000,
+    "the receipt wait uses the slower follow-up interval after the status refresh");
+  const unconfirmedRetryEvent = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+  timedOutDownloadElements.get("shareDownloadForm").listeners.submit(unconfirmedRetryEvent);
+  assert.equal(unconfirmedRetryEvent.defaultPrevented, true,
+    "a status refresh cannot release the download while its receipt is still missing");
+  assert.equal(timedOutDownloadTimers.length, 81,
+    "a blocked retry does not start a second receipt wait");
 
   const expiredRefreshResponses = [
     { status: 401, ok: false, json: async () => ({ passwordRequired: true, error: "Senha necessaria." }) },
