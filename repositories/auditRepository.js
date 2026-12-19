@@ -1363,50 +1363,54 @@ function loadAllAuditEvidenceForRestore() {
 function loadAuditLogs(options = {}) {
   try {
     const db = getDb();
-    if (options.forAppend === true) ensureAuditHmacChainForAppend(db);
-    else ensureAuditHmacChain(db);
-    const rows = db.prepare(`
-    SELECT id, event_type, severity, actor_username, actor_ip, target_type, target_id,
-      action, result, timestamp, details_json, seq, prev_hash, hmac
-    FROM audit_logs
-    ORDER BY timestamp ASC
-  `).all();
-    const logs = rows.map(rowToLog);
-    const seen = new Map(logs.map((log) => [log.id, { log, main: true }]));
-    for (const log of pendingAudits()) {
-      const older = seen.get(log.id);
-      if (older && !sameAuditEvidence(older.log, log, older.main)) {
-        throw Error("Strict audit collision has divergent evidence");
-      }
-      if (!older) { seen.set(log.id, { log, main: false }); logs.push(log); }
-    }
-    const archived = archivedAuditIds(logs.map(({ id }) => id));
-    const legacyArchive = getDb();
-    if (hasMigratedJsonArchive(legacyArchive)) {
-      const find = legacyArchive.prepare(`SELECT event FROM ${MIGRATED_JSON_ARCHIVE} WHERE id=?`);
-      for (const { log, main } of seen.values()) {
-        const legacy = find.get(log.id);
-        if (!legacy) continue;
-        const entry = JSON.parse(legacy.event);
-        if (entry?.id !== log.id || !sameAuditEvidence(log, entry, main)) {
-          throw Error("Migrated JSON audit identity collision");
-        }
-        archived.add(log.id);
-      }
-    }
-    if (archived.size) withPendingAuditDb((sidecar) => {
-      const find = sidecar.prepare("SELECT event FROM archived_audit WHERE id=?");
-      for (const id of archived) {
-        const row = find.get(id);
-        const prior = seen.get(id);
-        if (row && prior && !sameAuditEvidence(prior.log, JSON.parse(row.event), prior.main)) {
+    const read = () => {
+      if (options.forAppend === true) ensureAuditHmacChainForAppend(db);
+      else ensureAuditHmacChain(db);
+      const rows = db.prepare(`
+      SELECT id, event_type, severity, actor_username, actor_ip, target_type, target_id,
+        action, result, timestamp, details_json, seq, prev_hash, hmac
+      FROM audit_logs
+      ORDER BY timestamp ASC
+    `).all();
+      const logs = rows.map(rowToLog);
+      const seen = new Map(logs.map((log) => [log.id, { log, main: true }]));
+      for (const log of pendingAudits()) {
+        const older = seen.get(log.id);
+        if (older && !sameAuditEvidence(older.log, log, older.main)) {
           throw Error("Strict audit collision has divergent evidence");
         }
+        if (!older) { seen.set(log.id, { log, main: false }); logs.push(log); }
       }
-    });
-    const activeLogs = logs.filter(({ id }) => !archived.has(id));
-    activeLogs.sort((a, b) => String(a.timestamp || "").localeCompare(String(b.timestamp || "")));
-    return { logs: activeLogs };
+      const archived = archivedAuditIds(logs.map(({ id }) => id));
+      if (hasMigratedJsonArchive(db)) {
+        const find = db.prepare(`SELECT event FROM ${MIGRATED_JSON_ARCHIVE} WHERE id=?`);
+        for (const { log, main } of seen.values()) {
+          const legacy = find.get(log.id);
+          if (!legacy) continue;
+          const entry = JSON.parse(legacy.event);
+          if (entry?.id !== log.id || !sameAuditEvidence(log, entry, main)) {
+            throw Error("Migrated JSON audit identity collision");
+          }
+          archived.add(log.id);
+        }
+      }
+      if (archived.size) withPendingAuditDb((sidecar) => {
+        const find = sidecar.prepare("SELECT event FROM archived_audit WHERE id=?");
+        for (const id of archived) {
+          const row = find.get(id);
+          const prior = seen.get(id);
+          if (row && prior && !sameAuditEvidence(prior.log, JSON.parse(row.event), prior.main)) {
+            throw Error("Strict audit collision has divergent evidence");
+          }
+        }
+      });
+      const activeLogs = logs.filter(({ id }) => !archived.has(id));
+      activeLogs.sort((a, b) => String(a.timestamp || "").localeCompare(String(b.timestamp || "")));
+      return { logs: activeLogs };
+    };
+
+    // Keep primary verification and rows on one WAL snapshot while including sidecar checks in the read.
+    return options.forAppend === true ? read() : db.transaction(read).deferred();
   } catch (error) {
     if (isStrictSyncModeObserved()) throw sidecarUnavailable(error);
     throw error;
