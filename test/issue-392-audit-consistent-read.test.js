@@ -14,8 +14,7 @@ test("issue 392 audit reads keep the chain head and events in one SQLite snapsho
   { timeout: 20_000 }, async () => {
     const tempRoot = process.env.ROOTARK_TEST_TMP_DIR
       || (process.platform === "win32" ? process.env.LOCALAPPDATA || os.homedir() : os.tmpdir());
-    const directory = path.join(tempRoot, `rootark-issue392-audit-read-${crypto.randomUUID()}`);
-    fs.mkdirSync(directory, { recursive: true });
+    const directory = fs.mkdtempSync(path.join(tempRoot, "rootark-issue392-audit-read-"));
 
     const databasePath = path.join(directory, "main.sqlite");
     const readerReadyPath = path.join(directory, "reader-state-ready");
