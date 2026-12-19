@@ -168,8 +168,18 @@ require(${javascriptStringLiteral(SERVER)});
 
 async function waitForServer(child, { details = false } = {}) {
   let startupError = "";
+  const safeHttpErrorCodes = [];
   child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk) => { startupError += chunk; });
+  child.stderr.on("data", (chunk) => {
+    startupError += chunk;
+    for (const line of chunk.split(/\r?\n/)) {
+      const match = /^\[http\] request failed \(([A-Z0-9_]{1,64})\)$/.exec(line.trim());
+      if (match) {
+        safeHttpErrorCodes.push(match[1]);
+        if (safeHttpErrorCodes.length > 8) safeHttpErrorCodes.shift();
+      }
+    }
+  });
   const ready = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => finish(new Error("server readiness timed out")), 10_000);
     const cleanup = () => {
@@ -186,7 +196,7 @@ async function waitForServer(child, { details = false } = {}) {
       if (message?.type !== "rootark-test-server-ready" || !Number.isInteger(message.port) || message.port < 1) {
         return finish(new Error("server sent invalid readiness message"));
       }
-      finish(null, details ? message : message.port);
+      finish(null, details ? { ...message, safeHttpErrorCodes } : message.port);
     };
     const onError = (error) => finish(error);
     const onExit = (code, signal) => finish(new Error(`server exited before readiness (code=${code}, signal=${signal}): ${startupError.slice(-2_000)}`));
@@ -293,7 +303,8 @@ test("route rate limits enforce separate budgets despite direct-origin X-Forward
     fs.rmSync(sandbox, { recursive: true, force: true });
   });
 
-  const port = await waitForServer(child);
+  const ready = await waitForServer(child, { details: true });
+  const port = ready.port;
 
   const loginBody = JSON.stringify({ username: "admin", password: "admin123" });
   const login = await request(port, "/auth/login", "POST", {
@@ -334,7 +345,8 @@ test("route rate limits enforce separate budgets despite direct-origin X-Forward
   const shareResponses = await Promise.all([1, 2, 3].map((index) => request(port, "/share/not-a-real-token", "GET", {
     "x-forwarded-for": `203.0.113.${index}`,
   })));
-  assert.deepEqual(shareResponses.map((response) => response.status).sort((a, b) => a - b), [404, 404, 429]);
+  assert.deepEqual(shareResponses.map((response) => response.status).sort((a, b) => a - b), [404, 404, 429],
+    `safe child HTTP error codes: ${ready.safeHttpErrorCodes.join(",") || "none"}`);
   const limitedShare = shareResponses.find((response) => response.status === 429);
   assert.equal(limitedShare.headers["ratelimit-limit"], "2");
   assert.match(limitedShare.body, /Muitas solicitações/);
