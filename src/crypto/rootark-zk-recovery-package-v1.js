@@ -357,7 +357,7 @@ async function openRecoveryPackageV1(input) {
     key = await recoveryKdf.deriveRecoveryKeyBounded({
       password: input.password,
       salt: Buffer.from(parsed.envelope.kdf.salt),
-    });
+    }, { allowLegacyShortPassword: true });
     try {
       plaintext = z.aesGcmOpen({
         key,

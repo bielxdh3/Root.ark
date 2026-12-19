@@ -118,6 +118,8 @@ Copy `.env.example` to `.env`, then replace every placeholder with private value
 
 ### 3. Prepare the database
 
+Set `DB_ENABLED=true` in `.env` to explicitly enable SQLite for this setup.
+
 ```bash
 npm run db:migrate
 ```
@@ -141,6 +143,10 @@ pass. `NODE_ENV=production` enables Secure cookies by default; production
 startup rejects an explicit insecure setting, while non-production HTTPS
 deployments can set `SESSION_COOKIE_SECURE=true`. These endpoints do not
 require authentication and intentionally return no paths, credentials, or key data.
+On POSIX systems, normalize an existing `data/server-master.key` with overly
+broad permissions by running `chmod 600 data/server-master.key`. This changes
+permissions only and preserves the existing key bytes; do not regenerate or
+edit the key to correct its mode.
 WebDAV Basic authentication cannot complete a TOTP challenge and is rejected
 for accounts with TOTP enrolled or covered by a required TOTP policy; with
 `optional` policy, Basic authentication remains available only to accounts

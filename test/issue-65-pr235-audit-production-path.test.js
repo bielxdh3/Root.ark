@@ -15,7 +15,7 @@ const end = source.indexOf("function addActionHistory(", start);
 assert.ok(start >= 0 && end > start, "production audit functions must be present");
 
 function fixture({ strictWriter = false, database = true, max = 2, now = Date.now(),
-  seed = [], archiveFailure = false } = {}) {
+  seed = [], archiveFailure = false, archiveBusy = false } = {}) {
   const events = seed.map((entry) => ({ ...entry }));
   const archived = [];
   const deferred = [];
@@ -29,9 +29,16 @@ function fixture({ strictWriter = false, database = true, max = 2, now = Date.no
       return true;
     },
     archiveAuditLogs(logs) {
+      if (archiveBusy) {
+        const cause = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+        throw Object.assign(new Error("Durable audit archive busy", { cause }), {
+          code: "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
+        });
+      }
       if (archiveFailure) throw Error("archive unavailable");
       archived.push(...logs);
     },
+    deferAuditLog(log) { deferred.push(log); },
     appendJsonArchiveLogs(logs) {
       if (archiveFailure) throw Error("archive unavailable");
       legacyArchiveWrites.push(...logs);
@@ -97,6 +104,21 @@ test("archive failure stops active-table retention before acknowledging a new au
   assert.throws(() => state.audit("auth.login.failed", {}, null, "login", "failure"),
     /archive unavailable/);
   assert.equal(state.writes.length, 0);
+});
+
+test("issue 392 F169 SQLite retention writer contention defers the current event", () => {
+  const now = Date.parse("2026-12-17T00:00:00Z");
+  const state = fixture({ now, archiveBusy: true, seed: [
+    { id: "expired", timestamp: new Date(now - 3000).toISOString() },
+  ] });
+  assert.equal(state.audit("auth.login.failed", { username: "fixture-user" },
+    { type: "auth", id: "login" }, "attempted", "failure", { reason: "fixture" }), "new-audit-id");
+  assert.equal(state.deferred.length, 1,
+    "a busy SQLite retention reservation must route the new event to durable deferral");
+  assert.equal(state.deferred[0].id, "new-audit-id");
+  assert.equal(state.deferred[0].eventType, "auth.login.failed");
+  assert.equal(state.writes.length, 0, "the operation must not attempt the blocked main-table write");
+  assert.equal(state.archived.length, 0, "the contended archive must remain uncommitted for retry");
 });
 
 test("legacy JSON mode archives count-evicted events through the locked archive writer", () => {

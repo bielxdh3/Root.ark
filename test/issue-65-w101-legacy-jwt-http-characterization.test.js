@@ -1,4 +1,8 @@
 "use strict";
+const { randomTestPassword } = require("./support/test-password");
+const RANDOM_TEST_PASSWORD_1 = randomTestPassword(15);
+const RANDOM_TEST_PASSWORD_2 = randomTestPassword(21);
+
 
 // ZK10 characterization at the published PR236 head, NOT a strict-mode
 // acceptance test. No signed account-wide cutover authority exists here.
@@ -47,12 +51,12 @@ test("real /auth/login JWT can read legacy Sync metadata for an ordinary account
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "zk65-w101-legacy-jwt-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const user = {
-    username: "alice", password: bcrypt.hashSync("local-test-only", 4),
+    username: "alice", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4),
     role: "user", permissions: { listFiles: true, upload: true, delete: true },
     sessionVersion: 0, totpEnabled: false,
   };
   const otherUser = {
-    username: "bob", password: bcrypt.hashSync("other-local-test-only", 4),
+    username: "bob", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_2, 4),
     role: "user", permissions: { listFiles: true, upload: true, delete: true },
     sessionVersion: 0, totpEnabled: false,
   };
@@ -90,7 +94,7 @@ test("real /auth/login JWT can read legacy Sync metadata for an ordinary account
   const port = server.address().port;
 
   const login = await httpRequest(port, "/auth/login", "POST", {
-    username: "alice", password: "local-test-only",
+    username: "alice", password: RANDOM_TEST_PASSWORD_1,
   });
   assert.equal(login.status, 200);
   // Token comes from the actual auth route, not test-generated jwt.sign().
@@ -118,7 +122,7 @@ test("real /auth/login JWT can read legacy Sync metadata for an ordinary account
   assert.equal(read.body.metadata.path, "personal/server-readable-name.txt");
   assert.equal((await httpRequest(port, "/sync/v1/objects/legacy-object", "GET", undefined, token + "tampered")).status, 401);
   const bobLogin = await httpRequest(port, "/auth/login", "POST", {
-    username: "bob", password: "other-local-test-only",
+    username: "bob", password: RANDOM_TEST_PASSWORD_2,
   });
   assert.equal(bobLogin.status, 200);
   const bobCookie = bobLogin.headers["set-cookie"].find((line) => line.startsWith("rootark_session="));

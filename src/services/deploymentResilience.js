@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const { canonicalJson, validateStoredOperation } = require("../../sync-client/rootark-sync-protocol");
 const { assertAtomicDeviceRegistry } = require("./syncAtomicDeviceRegistry");
+const { getServerMasterKey } = require("../../services/serverMasterKey");
 
 const SAFE_PROVIDER_CODES = new Set([
   "configuration", "unsupported_provider", "invalid_path", "invalid_prefix", "foreign_prefix",
@@ -241,16 +242,21 @@ function attestCiphertextOnlyFile(filePath) {
 }
 
 function validateMasterKey(env, masterKeyFile) {
-  const configured = String(env.SERVER_MASTER_KEY || "").trim();
-  const validBase64 = /^[A-Za-z0-9+/]+={0,2}$/.test(configured) && configured.length % 4 === 0 && Buffer.from(configured, "base64").length === 32;
-  if (/^[a-f0-9]{64}$/i.test(configured) || validBase64) return true;
-  if (!masterKeyFile || !fs.existsSync(masterKeyFile)) return false;
-  try { return /^[a-f0-9]{64}$/i.test(fs.readFileSync(masterKeyFile, "utf8").trim()); } catch { return false; }
+  try {
+    getServerMasterKey({ env, filePath: masterKeyFile, createIfMissing: false });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isSessionCookieSecure(env = process.env) {
   if (env.SESSION_COOKIE_SECURE !== undefined) return env.SESSION_COOKIE_SECURE === "true";
   return env.NODE_ENV === "production";
+}
+
+function isShareCookieSecure(req, env = process.env) {
+  return Boolean(req?.secure || isSessionCookieSecure(env));
 }
 
 function getDeploymentReadiness({ env = process.env, masterKeyFile, cloudStatus = {}, validateTotp } = {}) {
@@ -290,6 +296,7 @@ module.exports = {
   attestCiphertextOnlySyncState,
   createIdempotencyKey,
   getDeploymentReadiness,
+  isShareCookieSecure,
   isSessionCookieSecure,
   normalizeProviderError,
   registerReadinessRoutes,

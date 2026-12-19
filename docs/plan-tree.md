@@ -950,3 +950,31 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 - [NOT A CLOSURE] Issue #68 remains open and partial. This candidate does not add folder/object sets, `list`/`add`/`upload`, cloud or encrypted-file bearer links, anonymous protected-ZK links, or recipient-bound local links. Independent custody, physical-device acceptance, and production proxy/log behavior were not validated in this task and are not treated as barriers to this code change.
 
 **NEXT:** confirm the candidate route tests on the PR's hosted checks and review the remaining unsupported scopes and policy boundaries before any issue-closure decision.
+
+## 2026-12-17 Issue #392 PR #433 F169 audit-retention race
+
+- **[CONFIRMED P2]** The PR review found that saveAuditLogsImpl read archived IDs from the sidecar before obtaining the primary SQLite writer reservation. An overlapping archive could commit and prune that ID before the stale snapshot wrote it back.
+- **[IMPLEMENTED / RED-GREEN]** Audit saves and archival now reserve the primary writer before consulting or updating the sidecar. A disposable cross-process regression pauses a stale snapshot after its archive lookup, overlaps an archive attempt, and verifies the archived ID remains out of the primary table and present in the durable sidecar. It failed on the prior implementation and passes with the fix.
+- **[LOCAL VALIDATION]** The issue #392 audit regression file passed **3/3**. The related strict audit, collision, backup, restore, and migrated-pending cleanup files passed **31/31** sequentially. An earlier parallel run timed out two 50-second restore subprocesses; both tests passed individually and in the sequential run.
+- **[CONFIRMED P2 / RED-GREEN — writer contention]** The latest inline review found that `archiveAuditLogs` can fail its primary `BEGIN IMMEDIATE` after the initial writer probe, before the current event reaches `deferAuditLog`. Retention and the main-table save now share the existing contention handler: a busy primary writer defers the current event to the durable sidecar path, while integrity and other non-contention errors still propagate. The production-path regression failed with the wrapped `SQLITE_BUSY` before the change and passes afterward.
+- **[LOCAL VALIDATION — contention follow-up]** The audit production-path file passed **6/6**, including the contention regression; `npm run validate:syntax` checked **995** JavaScript files with **0 failures**; `git diff --check` passed. The real SQLite contention integration test was not run locally because the disposable Windows path did not pass the repository's trusted-ancestor ACL check.
+- **[LIMITS]** This checkpoint changes no UI and does not close Issue #392 or authorize merge, deployment, or release.
+
+## 2026-12-17 Issue #392 PR #433 migration CLI configuration
+
+- **[CONFIRMED P3 / RED-GREEN]** `db:migrate` now loads the local `.env` before importing database modules and enforcing `DB_ENABLED`. The README setup step explicitly enables SQLite with `DB_ENABLED=true`; a disposable CLI regression failed before the fix with `DATABASE_DISABLED` and passes afterward.
+- **[LOCAL VALIDATION]** The migration CLI regression and existing disabled-storage/import guards passed **3/3**; `npm run validate:syntax` checked **995** JavaScript files with **0 failures**; `git diff --check` passed. A full `npm test` run did not complete: after 20 reported failing tests it produced no new output for over seven minutes and was stopped without a final summary. Exact-head hosted CI remains the complete-suite gate.
+- **[LIMITS]** No UI or user data was changed. Issue #392 remains open; this work does not authorize PR merge, deployment, or release.
+
+## 2026-12-17 Issue #392 PR #433 master-key readiness parity
+
+- **[CONFIRMED P2 / RED-GREEN]** `/ready` accepted a legacy persisted master key with POSIX mode `0644`, an invalid environment value when a valid file existed, and a non-canonical Base64 value that runtime rejects.
+- **[IMPLEMENTED]** Readiness now uses the runtime key reader with `createIfMissing: false`, sharing environment precedence, key formats, canonical Base64 validation, persisted-file validation, and POSIX `0600` enforcement without creating a key. README documents changing an existing key's permissions in place while preserving its bytes.
+- **[LOCAL VALIDATION]** `node --test test/phase14-deployment-resilience.test.js test/server-master-key.test.js` passed **18/18** with **1 Windows-only skip**; `npm run validate:syntax` checked **995** files with **0 failures**; `git diff --check` passed. The readiness mode regression uses a disposable file and a controlled POSIX platform value on Windows.
+- **[LIMITS]** Native POSIX CI remains the check for platform file-mode behavior. No UI, user data, deployment, or issue state was changed.
+
+## 2026-12-17 Issue #392 PR #433 bounded WebSocket heartbeat revalidation
+
+- **[CONFIRMED P2 / RED-GREEN]** Unsolicited and repeated WebSocket control `pong` frames could each trigger a synchronous full user-list read outside the message-rate budget. The server now accepts one pong for each outstanding heartbeat before revalidating the session; the regression still rejects revoked sessions on an expected pong.
+- **[LOCAL VALIDATION]** The regression failed on the prior code (`1 !== 0`) and passed after the fix; the focused session-revocation file passed **4/4**. `npm run validate:syntax` checked **995** JavaScript files with **0 failures**.
+- **[LIMITS]** Local Windows server-backed auth/realtime tests could not reach their assertions because the disposable fixture failed its chunk-staging ACL preflight (`Untrusted principal can replace chunk staging path`). Hosted CI on the pushed head remains the completion gate. No UI, user data, deployment, or issue state was changed.
