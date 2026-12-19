@@ -1,7 +1,6 @@
 "use strict";
 
-// Issue #203: enforce the library-only import boundary for a transitive
-// advisory that currently has no patched sprintf-js release.
+// Issue #203: keep Mammoth's CLI-only imports out of the library runtime.
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
@@ -16,7 +15,7 @@ function traceDependencyImports(entry) {
     const originalLoad = Module._load;
     const matches = [];
     Module._load = function(request, parent, isMain) {
-      if (/^(?:argparse|sprintf-js)(?:\\/|$)/.test(request)) matches.push(request);
+      if (/^(?:argparse|sprintf-js|assert)(?:\\/|$)/.test(request)) matches.push(request);
       return originalLoad.apply(this, arguments);
     };
     const loaded = require(process.argv[1]);
@@ -34,8 +33,8 @@ function traceDependencyImports(entry) {
   return JSON.parse(result.stdout);
 }
 
-test("advisory import tracer observes the vulnerable dependency when deliberately loaded", () => {
-  assert.deepEqual(traceDependencyImports("sprintf-js"), ["sprintf-js"]);
+test("dependency import tracer observes a core module when deliberately loaded", () => {
+  assert.deepEqual(traceDependencyImports("assert"), ["assert"]);
 });
 
 test("Mammoth's documented library entry does not load CLI-only argparse or sprintf-js", () => {

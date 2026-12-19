@@ -26,7 +26,7 @@ if (ROOTARK_RESTORE_INSTANCE_COUNT !== "1") {
 const express = require("express");
 const { shouldDeferZk1JsonParsing } = require("./src/middlewares/zk1DeferredJsonParsing");
 const { refreshRealtimeUser: refreshRealtimeUserSession, registerRealtimePongHandler } = require("./src/services/realtimeSessions");
-const { rateLimit } = require("express-rate-limit");
+const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 const UploadChunkSlidingWindowStore = require("./src/middlewares/uploadChunkSlidingWindowStore");
 const SqliteSlidingWindowStore = require("./src/middlewares/sqliteSlidingWindowStore");
 const multer = require("multer");
@@ -6500,7 +6500,7 @@ const uploadChunkRateLimit = rateLimit({
 const uploadChunkPeerRateLimit = rateLimit({
   windowMs: ROUTE_RATE_LIMIT_WINDOW_MS,
   limit: UPLOAD_CHUNK_IP_RATE_LIMIT_MAX,
-  keyGenerator: (req) => rateLimit.ipKeyGenerator(getClientIp(req) || "unknown"),
+  keyGenerator: (req) => ipKeyGenerator(getClientIp(req) || "unknown"),
   standardHeaders: false,
   legacyHeaders: false,
   handler: (req, res) => {

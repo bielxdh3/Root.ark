@@ -6,6 +6,7 @@ import dev.rootark.core.sync.LoginOutcome
 import dev.rootark.core.sync.PinnedSyncReadContext
 import dev.rootark.core.sync.ProtectedSyncException
 import dev.rootark.core.sync.RootArkApiException
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -45,6 +46,25 @@ class ProtectedSyncFetchTest {
     private val base64 = Base64.getUrlEncoder().withoutPadding()
     private fun ByteArray.base64Url() = base64.encodeToString(this)
     private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).base64Url()
+
+    private fun JSONObject.toPlainMap(): Map<String, Any?> {
+        val result = LinkedHashMap<String, Any?>()
+        val names = keys()
+        while (names.hasNext()) {
+            val name = names.next()
+            result[name] = jsonValueToPlain(get(name))
+        }
+        return result
+    }
+
+    private fun jsonValueToPlain(value: Any?): Any? {
+        if (value === JSONObject.NULL) return null
+        return when (value) {
+            is JSONObject -> value.toPlainMap()
+            is JSONArray -> (0 until value.length()).map { index -> jsonValueToPlain(value.get(index)) }
+            else -> value
+        }
+    }
 
     /** Independent test-only deterministic RFC 8949 CBOR encoder; no production crypto helpers. */
     private fun canonicalCbor(value: Any?): ByteArray {
@@ -477,7 +497,7 @@ class ProtectedSyncFetchTest {
         proof.put("expiresAt", now + 60_000)
         proof.put("publicKey", keyPair.public.encoded.base64Url())
         proof.remove("signature")
-        val unsigned: Map<String, Any?> = proof.toMap()
+        val unsigned: Map<String, Any?> = proof.toPlainMap()
         val signedBytes = "Root.ark/zk-1/authorization-manifest/v1".toByteArray(Charsets.US_ASCII) +
             byteArrayOf(0) + canonicalCbor(unsigned)
         val signer = Signature.getInstance("Ed25519")
