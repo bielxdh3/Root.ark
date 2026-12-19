@@ -41,6 +41,32 @@ test("Windows canonical output keeps hash-only audit child failure details", () 
   assert.doesNotMatch(output, /issue-392-audit-consistent-read\.test\.js|RAW_AUDIT_EVIDENCE_MARKER/);
 });
 
+test("Windows canonical output keeps allowlisted audit child process diagnostics", () => {
+  const emitted = [];
+  const tracker = createTapProgressRecorder((line) => emitted.push(line));
+  const tap = [
+    "not ok 1 - issue 392 audit fixture does not reuse an existing temp directory",
+    "  ---",
+    "  location: 'E:\\checkout\\test\\issue-392-audit-temp-directory.test.js:15:1'",
+    "  failureType: 'testCodeFailure'",
+    "  error: |-",
+    "    CHILD_TAIL_HASH_V1 observed=12 subtests=34 lastResultSha256=0123456789abcdef01234567 lastSubtestSha256=89abcdef0123456789abcdef hintOnly=1",
+    "    CHILD_DIAG_V1 exit=1 signal=none spawn=none footer=missing progress=none reporter=tap hint=node_exception failCount=unknown failTop=none failNested=none window=complete",
+    "    RAW_AUDIT_EVIDENCE_MARKER",
+    "  code: 'ERR_ASSERTION'",
+    "  operator: 'strictEqual'",
+    "  ...",
+    "1..1",
+  ];
+  for (const line of tap) tracker.accept(line);
+  tracker.finish();
+
+  const output = emitted.join("\n");
+  assert.match(output, /^FAIL audit child tail observed=12 subtests=34 lastResultSha256=0123456789abcdef01234567 lastSubtestSha256=89abcdef0123456789abcdef hintOnly=1$/m);
+  assert.match(output, /^FAIL audit child process exit=1 signal=none spawn=none footer=missing progress=none reporter=tap hint=node_exception failCount=unknown failTop=none failNested=none window=complete$/m);
+  assert.doesNotMatch(output, /issue-392-audit-consistent-read\.test\.js|RAW_AUDIT_EVIDENCE_MARKER/);
+});
+
 test("failed audit-read child output is reduced to allowlisted readiness fields", () => {
   const stdout = [
     "TAP version 13",

@@ -37,6 +37,21 @@ const ISSUE65_FIXTURE_PATH_HASH = hash(ISSUE65_FIXTURE_PATH);
 const ISSUE65_FIXTURE_DIAGNOSTIC = /^# ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_FILE_OPEN code=ENOENT fixtureId=([a-f0-9]{16})$/;
 const ISSUE392_AUDIT_TEMP_TITLE_HASH = hash("issue 392 audit fixture does not reuse an existing temp directory");
 const ISSUE392_AUDIT_TEMP_PATH_HASH = hash("test/issue-392-audit-temp-directory.test.js");
+const ISSUE392_AUDIT_TEMP_CHILD_TAIL = /^    CHILD_TAIL_HASH_V1 observed=(0|[1-9][0-9]{0,6}) subtests=(0|[1-9][0-9]{0,6}) lastResultSha256=([a-f0-9]{24}|none) lastSubtestSha256=([a-f0-9]{24}|none) hintOnly=1$/;
+const ISSUE392_AUDIT_TEMP_CHILD_DIAGNOSTIC = new RegExp([
+  "^    CHILD_DIAG_V1",
+  "exit=(unknown|0|[1-9][0-9]{0,2})",
+  "signal=(none|other|SIGABRT|SIGINT|SIGKILL|SIGQUIT|SIGSEGV|SIGTERM|SIGBREAK)",
+  "spawn=(none|other|EACCES|EAGAIN|EINTR|EMFILE|ENOBUFS|ENOENT|ENOMEM|EPERM|ETIMEDOUT|EPIPE)",
+  "footer=(valid|invalid|missing)",
+  "progress=(none|[1-9][0-9]{0,6}:[1-9][0-9]{0,6})",
+  "reporter=(tap|spec|none)",
+  "hint=(node_trace|node_exception|none)",
+  "failCount=(unknown|0|[1-9][0-9]{0,6})",
+  "failTop=(none|[1-9][0-9]{0,6}(?:,[1-9][0-9]{0,6}){0,5}[+]?)",
+  "failNested=(none|(?:4|8|12|16|20|24):[1-9][0-9]{0,6}(?:,(?:4|8|12|16|20|24):[1-9][0-9]{0,6}){0,5}[+]?)",
+  "window=(sampled|complete)$",
+].join(" "));
 const ISSUE394_ACCOUNT_RECREATE_TITLE = "deleting and recreating an account does not restore its retained group authorization";
 const ISSUE394_ACCOUNT_RECREATE_PATH = "test/auth-security.test.js";
 const ISSUE394_ACCOUNT_RECREATE_STAGES = new Set(["FIXTURE_SETUP", "PORT_ALLOCATION", "SERVER_START",
@@ -279,6 +294,20 @@ function createTapProgressRecorder(write) {
         + " hints=" + pending.auditChildSummary.hints
         + " incomplete=" + pending.auditChildSummary.incomplete);
     }
+    if (pending.auditChildTail) {
+      write("FAIL audit child tail observed=" + pending.auditChildTail.observed
+        + " subtests=" + pending.auditChildTail.subtests
+        + " lastResultSha256=" + pending.auditChildTail.lastResultSha256
+        + " lastSubtestSha256=" + pending.auditChildTail.lastSubtestSha256
+        + " hintOnly=1");
+    }
+    if (pending.auditChildDiagnostic) {
+      const detail = pending.auditChildDiagnostic;
+      write("FAIL audit child process exit=" + detail.exit + " signal=" + detail.signal
+        + " spawn=" + detail.spawn + " footer=" + detail.footer + " progress=" + detail.progress
+        + " reporter=" + detail.reporter + " hint=" + detail.hint + " failCount=" + detail.failCount
+        + " failTop=" + detail.failTop + " failNested=" + detail.failNested + " window=" + detail.window);
+    }
     for (const result of pending.auditChildResults || []) {
       write("FAIL audit child result index=" + result.index + " nameSha256=" + result.nameHash);
     }
@@ -469,6 +498,22 @@ function createTapProgressRecorder(write) {
                   if (observed <= 9999999 && hints <= 12) {
                     pending.auditChildSummary = { observed, hints, incomplete: summary[3] };
                   }
+                }
+                const tail = ISSUE392_AUDIT_TEMP_CHILD_TAIL.exec(line);
+                if (tail && Number(tail[1]) <= 9999999 && Number(tail[2]) <= 9999999) {
+                  pending.auditChildTail = {
+                    observed: Number(tail[1]), subtests: Number(tail[2]),
+                    lastResultSha256: tail[3], lastSubtestSha256: tail[4],
+                  };
+                }
+                const childDiagnostic = ISSUE392_AUDIT_TEMP_CHILD_DIAGNOSTIC.exec(line);
+                if (childDiagnostic && (childDiagnostic[1] === "unknown" || Number(childDiagnostic[1]) <= 255)) {
+                  pending.auditChildDiagnostic = {
+                    exit: childDiagnostic[1], signal: childDiagnostic[2], spawn: childDiagnostic[3],
+                    footer: childDiagnostic[4], progress: childDiagnostic[5], reporter: childDiagnostic[6],
+                    hint: childDiagnostic[7], failCount: childDiagnostic[8], failTop: childDiagnostic[9],
+                    failNested: childDiagnostic[10], window: childDiagnostic[11],
+                  };
                 }
                 const result = /^    FAIL test result index=([1-9][0-9]{0,6}) nameSha256=([a-f0-9]{24})$/.exec(line);
                 if (result && Number(result[1]) <= 9999999 && pending.auditChildResults.length < 6) {
