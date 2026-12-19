@@ -66,8 +66,8 @@ test("failed audit-read child output is reduced to allowlisted readiness fields"
 });
 
 test("issue 392 audit fixture does not reuse an existing temp directory", { timeout: AUDIT_FIXTURE_TEST_TIMEOUT_MS }, () => {
-  const tempRoot = process.env.ROOTARK_TEST_TMP_DIR
-    || (process.platform === "win32" ? process.env.LOCALAPPDATA || os.homedir() : os.tmpdir());
+  // The canonical Windows runner points TEMP/TMP at an ACL-verified disposable root.
+  const tempRoot = process.env.ROOTARK_TEST_TMP_DIR || os.tmpdir();
   const workspace = fs.mkdtempSync(path.join(tempRoot, "rootark-issue392-audit-temp-"));
   const existingDirectory = path.join(workspace, "rootark-issue392-audit-read-fixed");
   const sentinel = path.join(existingDirectory, "preserve-me");

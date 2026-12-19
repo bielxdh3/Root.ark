@@ -52,8 +52,8 @@ function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "") 
 
 test("issue 392 audit reads reserve the chain and sidecar while a concurrent event is deferred",
   { timeout: AUDIT_READ_TEST_TIMEOUT_MS }, async () => {
-    const tempRoot = process.env.ROOTARK_TEST_TMP_DIR
-      || (process.platform === "win32" ? process.env.LOCALAPPDATA || os.homedir() : os.tmpdir());
+    // The canonical Windows runner points TEMP/TMP at an ACL-verified disposable root.
+    const tempRoot = process.env.ROOTARK_TEST_TMP_DIR || os.tmpdir();
     const directory = fs.mkdtempSync(path.join(tempRoot, "rootark-issue392-audit-read-"));
 
     const databasePath = path.join(directory, "main.sqlite");

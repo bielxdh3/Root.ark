@@ -552,7 +552,7 @@ test("journal temp cleanup preserves a replacement when file identity aliases", 
     if (to !== f.journal) return;
     publishedTempIdentity = originalLstat(from);
     fs.rmSync(from, { force: true });
-    fs.writeFileSync(from, "synthetic aliased foreign temp");
+    fs.writeFileSync(from, "synthetic aliased foreign temp", { flag: "wx" });
     replacedTemp = from;
     fs.lstatSync = (filename, ...options) => {
       const stat = originalLstat(filename, ...options);
