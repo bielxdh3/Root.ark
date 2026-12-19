@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
+const { summarizeFailedChildTests, summarizeUnrecognizedChild } = require("../scripts/release-gate-child-diagnostics");
 
 const ROOT = path.resolve(__dirname, "..");
 // spawnSync must allow the nested Windows audit test to finish its ACL checks and cleanup.
@@ -36,11 +37,11 @@ test("issue 392 audit fixture does not reuse an existing temp directory", { time
       encoding: "utf8",
       windowsHide: true,
     });
-    const output = `${result.stdout || ""}\n${result.stderr || ""}`
-      .replaceAll(workspace, "[test-temp]")
-      .replaceAll(ROOT, "[repo]")
-      .trim();
-    assert.equal(result.status, 0, output.slice(-1500) || "the real audit-read regression must complete successfully");
+    const diagnostics = result.status === 0 ? "" : [
+      summarizeFailedChildTests(result),
+      summarizeUnrecognizedChild(result),
+    ].filter(Boolean).join("\n");
+    assert.equal(result.status, 0, diagnostics || "the real audit-read regression must complete successfully");
     assert.ok(fs.existsSync(sentinel), "the fixture must preserve a pre-existing temp directory");
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 4 });

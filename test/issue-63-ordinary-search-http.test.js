@@ -46,7 +46,8 @@ function stop(child) {
   return new Promise((resolve) => child.once("exit", resolve));
 }
 
-test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous requests", { timeout: 45_000 }, async (t) => {
+test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous requests",
+  { timeout: process.platform === "win32" ? 60_000 : 45_000 }, async (t) => {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-issue-63-search-http-"));
   const dataDir = path.join(sandbox, "data");
   const uploadsDir = path.join(sandbox, "uploads");
@@ -123,8 +124,8 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
     method: "POST",
     headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(loginBody)) },
     body: loginBody,
-    // Keep the Windows login budget wider while the test's 45s overall cap still applies.
-    timeoutMs: process.platform === "win32" ? 20_000 : 10_000,
+    // Hosted Windows exceeded 20s here; retain a bounded 30s request cap.
+    timeoutMs: process.platform === "win32" ? 30_000 : 10_000,
   });
   assert.equal(login.status, 200, login.body);
   const cookie = login.headers["set-cookie"].map((value) => value.split(";", 1)[0]).join("; ");
