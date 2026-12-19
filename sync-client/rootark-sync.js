@@ -95,20 +95,41 @@ function createPrompt() {
     terminal: Boolean(process.stdin.isTTY),
     historySize: 0,
   });
-  const question = (label, defaultValue = "", { secret = false } = {}) => new Promise((resolve) => {
+  const question = (label, defaultValue = "", { secret = false } = {}) => new Promise((resolve, reject) => {
     const suffix = defaultValue ? ` (${defaultValue})` : "";
     const prompt = `${label}${suffix}: `;
+    let settled = false;
+    const onClose = () => {
+      if (settled) return;
+      settled = true;
+      rl.removeListener("close", onClose);
+      echoInput = true;
+      reject(new Error("Entrada encerrada antes da resposta. Execute novamente em um terminal interativo."));
+    };
+    const onAnswer = (answer, value) => {
+      if (settled) return;
+      settled = true;
+      rl.removeListener("close", onClose);
+      if (secret) {
+        echoInput = true;
+        process.stdout.write(os.EOL);
+      }
+      resolve(value(answer));
+    };
+    if (process.stdin.readableEnded === true || process.stdin.destroyed === true || rl.closed === true) {
+      onClose();
+      return;
+    }
+    rl.once("close", onClose);
     if (secret) {
       process.stdout.write(prompt);
       echoInput = false;
       rl.question("", (answer) => {
-        echoInput = true;
-        process.stdout.write(os.EOL);
-        resolve(answer);
+        onAnswer(answer, (value) => value);
       });
       return;
     }
-    rl.question(prompt, (answer) => resolve(answer.trim() || defaultValue));
+    rl.question(prompt, (answer) => onAnswer(answer, (value) => value.trim() || defaultValue));
   });
   return { rl, question };
 }

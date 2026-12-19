@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
+const Module = require("node:module");
 const test = require("node:test");
 const protocol = require("../sync-client/rootark-sync-protocol");
 const zk = require("../src/crypto/rootark-zk-1");
@@ -28,12 +29,43 @@ function authorizationFixture() {
   } };
 }
 
+async function createAuthorizationProofWithClock(operation, options, now) {
+  const authorizationPath = require.resolve("../sync-client/rootark-sync-authorization");
+  const nativePath = require.resolve("../src/crypto/rootark-zk10-native-intrinsics-v1");
+  const native = require(nativePath);
+  const cachedAuthorizationModule = require.cache[authorizationPath];
+  const originalLoad = Module._load;
+  delete require.cache[authorizationPath];
+  Module._load = function (request, parent, isMain) {
+    if (request === "../src/crypto/rootark-zk10-native-intrinsics-v1"
+      && parent?.filename === authorizationPath) {
+      return { ...native, dateNow: () => now };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    return await require(authorizationPath).createAuthorizationProof(operation, options);
+  } finally {
+    Module._load = originalLoad;
+    delete require.cache[authorizationPath];
+    require.cache[authorizationPath] = cachedAuthorizationModule;
+  }
+}
+
 test("issue 392 keeps new sync authorizations within a short lifetime", async () => {
   const { signer, publicKey, operation } = authorizationFixture();
   await assert.rejects(createAuthorizationProof(operation, {
     username: "fixture-user", publicKey, privateKey: signer.privateKey,
     expiresAt: Date.now() + 10 * 60 * 1000,
   }), (error) => error?.code === "authorization_expiry_too_long");
+});
+
+test("issue 392 default sync authorization tolerates a client clock ahead of the server", async () => {
+  const { signer, publicKey, operation, policy } = authorizationFixture();
+  const proof = await createAuthorizationProofWithClock(operation, {
+    username: "fixture-user", publicKey, privateKey: signer.privateKey,
+  }, Date.now() + 60_000);
+  await assert.doesNotReject(verifyAuthorizationProof(proof, operation, policy));
 });
 
 test("issue 392 verifier rejects a valid signature with an overlong lifetime", async () => {

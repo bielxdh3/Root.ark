@@ -15,7 +15,7 @@ const cli = path.resolve(__dirname, "../sync-client/rootark-sync.js");
 
 function runInit(folder, serverUrl, configPath, { preload = false, preseedTarget = "",
   omitConfig = false, envOverrides = {}, progressServer = null, passwordArg = null,
-  stdinPassword = crypto.randomBytes(24).toString("base64url") } = {}) {
+  stdinPassword = crypto.randomBytes(24).toString("base64url"), stdinText = null } = {}) {
   const args = [];
   if (preload) {
     args.push("-e", String.raw`
@@ -44,7 +44,7 @@ function runInit(folder, serverUrl, configPath, { preload = false, preseedTarget
         ROOTARK_TEST_PRESEEDED_PATH: configPath,
         ROOTARK_TEST_PRESEEDED_TARGET: preseedTarget },
     });
-    child.stdin.end(`${stdinPassword}\n`);
+    child.stdin.end(stdinText === null ? `${stdinPassword}\n` : stdinText);
     // Two distinct synchronous Windows ACL phases can each legitimately take
     // most of the 10s idle budget under a busy hosted Node test runner:
     // private-path preflight, then private config publication after login.
@@ -177,15 +177,32 @@ function runLegacyStart(folder, configPath, { omitConfig = false, envOverrides =
         ...(privateStateHome ? { ROOTARK_TEST_PRIVATE_STATE_HOME: privateStateHome } : {}) },
     });
     if (stdinText !== undefined) child.stdin.end(stdinText);
-    const timer = setTimeout(() => child.kill(), timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
     let output = "";
     for (const stream of [child.stdout, child.stderr]) {
       stream.on("data", (chunk) => { output += chunk.toString("utf8"); });
     }
     child.once("error", (error) => { clearTimeout(timer); reject(error); });
-    child.once("close", (code) => { clearTimeout(timer); resolve({ code, output }); });
+    child.once("close", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, output, signal, timedOut });
+    });
   });
 }
+
+test("legacy init exits with recovery guidance when password input closes", { timeout: 30000 }, async (t) => {
+  const directory = createPrivateAuthorityFixture("rootark-sync-password-eof-init-");
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const result = await runInit(directory, "http://127.0.0.1:9",
+    path.join(directory, "config.json"), { stdinText: "" });
+
+  assert.equal(result.code, 1, "legacy init must fail when its password prompt receives EOF");
+  assert.match(result.output, /entrada encerrada antes da resposta.*terminal interativo/i);
+});
 
 test("legacy expired-token renewal sends leading and trailing password spaces unchanged", async (t) => {
   const directory = createPrivateAuthorityFixture("rootark-sync-password-renewal-");
@@ -248,6 +265,61 @@ test("legacy expired-token renewal sends leading and trailing password spaces un
   assert.ok(receivedPassword === password,
     "server receives the exact whitespace-bearing password input");
   assert.equal(result.output.includes(password), false, "CLI output does not reveal the password");
+});
+
+test("legacy expired-token renewal exits with recovery guidance when password input closes", { timeout: 60000 }, async (t) => {
+  const directory = createPrivateAuthorityFixture("rootark-sync-password-eof-renewal-");
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const configPath = path.join(directory, "config.json");
+  const localFolder = path.join(directory, "files");
+  const privateStateHome = path.join(directory, "private-state-home");
+  await fsp.mkdir(localFolder);
+  await fsp.writeFile(path.join(localFolder, "fixture.txt"), "disposable sync fixture");
+
+  let capabilityRequests = 0;
+  let loginRequests = 0;
+  const requestPaths = [];
+  const server = http.createServer((req, res) => {
+    requestPaths.push(req.url);
+    if (req.url === "/auth/login") {
+      loginRequests += 1;
+      req.resume();
+      return res.writeHead(401).end();
+    }
+    if (req.url === "/legacy-sync/capabilities") {
+      capabilityRequests += 1;
+      return res.writeHead(401, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ error: "expired" }));
+    }
+    req.resume();
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => {
+    server.closeAllConnections();
+    server.close(resolve);
+  }));
+  const { writePrivateSyncConfig } = require("../sync-client/rootark-sync-private-config");
+  await writePrivateSyncConfig(configPath, JSON.stringify({
+    serverUrl: `http://127.0.0.1:${server.address().port}`,
+    username: "fixture-user",
+    token: "expired-token",
+    localFolder,
+    targetFolderId: "root",
+    retryLimit: 1,
+  }));
+
+  const result = await runLegacyStart(directory, configPath, {
+    stdinText: "",
+    privateStateHome,
+    timeoutMs: 30000,
+  });
+  assert.equal(capabilityRequests, 1, `expired token should reach the capability check; routes=${requestPaths.join(",")}; started=${result.output.includes("Sync iniciado:")}; prompt=${result.output.includes("Senha para renovar login:")}`);
+  assert.equal(result.timedOut, false, "EOF must fail promptly rather than leave the command pending");
+  assert.match(result.output, /Senha para renovar login:/);
+  assert.equal(result.code, 1, "legacy sync must fail when renewal receives EOF");
+  assert.match(result.output, /entrada encerrada antes da resposta.*terminal interativo/i);
+  assert.equal(loginRequests, 0, "EOF must not send an empty password to the server");
 });
 
 test("legacy sync rejects remote cleartext HTTP before sending a password", async (t) => {

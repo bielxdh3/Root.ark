@@ -181,6 +181,7 @@ const PROOF_FIELDS = nativeObjectFreeze([
   "expiresAt", "replayId", "idempotencyKey", "publicKey", "signature",
 ]);
 const MAX_AUTHORIZATION_LIFETIME_MS = 5 * 60 * 1000;
+const DEFAULT_AUTHORIZATION_LIFETIME_MS = 4 * 60 * 1000;
 
 function fail(message, code = "invalid_device_authorization") {
   throw nativeObjectAssign(new Error(message), { code });
@@ -266,7 +267,8 @@ function proofCore(operation, options, requireFresh = true) {
   }
   freezeJson(capturedOperation);
   const expiresAtOption = ownDataValue(options, "expiresAt");
-  const expiresAt = expiresAtOption === undefined ? nativeDateNow() + MAX_AUTHORIZATION_LIFETIME_MS : expiresAtOption;
+  const expiresAt = expiresAtOption === undefined
+    ? nativeDateNow() + DEFAULT_AUTHORIZATION_LIFETIME_MS : expiresAtOption;
   if (!nativeNumberIsSafeInteger(expiresAt) || expiresAt <= 0) fail("Invalid authorization expiry");
   if (requireFresh) {
     const now = nativeDateNow();
