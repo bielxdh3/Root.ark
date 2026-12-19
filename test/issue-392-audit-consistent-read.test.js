@@ -9,9 +9,12 @@ const { spawn } = require("node:child_process");
 const test = require("node:test");
 
 const ROOT = path.resolve(__dirname, "..");
+// Each Windows sidecar setup can spend 30s on ACL creation and another 30s on verification.
+const AUDIT_CHILD_STARTUP_TIMEOUT_MS = process.platform === "win32" ? 65_000 : 10_000;
+const AUDIT_READ_TEST_TIMEOUT_MS = process.platform === "win32" ? 170_000 : 20_000;
 
 test("issue 392 audit reads reserve the chain and sidecar while a concurrent event is deferred",
-  { timeout: 20_000 }, async () => {
+  { timeout: AUDIT_READ_TEST_TIMEOUT_MS }, async () => {
     const tempRoot = process.env.ROOTARK_TEST_TMP_DIR
       || (process.platform === "win32" ? process.env.LOCALAPPDATA || os.homedir() : os.tmpdir());
     const directory = fs.mkdtempSync(path.join(tempRoot, "rootark-issue392-audit-read-"));
@@ -175,7 +178,8 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
         stdio: ["ignore", "ignore", "pipe"],
       });
       writer.stderr.setEncoding("utf8").on("data", (chunk) => { writerError += chunk; });
-      await waitForFile(writerStartedPath, writer, 10_000, "the independent SQLite writer to prepare its journal");
+      await waitForFile(writerStartedPath, writer, AUDIT_CHILD_STARTUP_TIMEOUT_MS,
+        "the independent SQLite writer to prepare its journal");
 
       reader = spawn(process.execPath, ["-e", readerScript], {
         cwd: ROOT,
@@ -185,7 +189,8 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       });
       reader.stdout.setEncoding("utf8").on("data", (chunk) => { readerOutput += chunk; });
       reader.stderr.setEncoding("utf8").on("data", (chunk) => { readerError += chunk; });
-      await waitForFile(readerReadyPath, reader, 10_000, "the audit reader to reach its state query");
+      await waitForFile(readerReadyPath, reader, AUDIT_CHILD_STARTUP_TIMEOUT_MS,
+        "the audit reader to reach its state query");
 
       fs.writeFileSync(writerGoPath, "start");
       const writerOutcomeDeadline = Date.now() + 10_000;

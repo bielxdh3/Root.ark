@@ -13,7 +13,7 @@ const SERVER = path.join(ROOT, "server.js");
 const MIGRATIONS = path.join(ROOT, "db", "migrations");
 const SEARCH_INDEX = path.join(ROOT, "repositories", "fileSearchIndexRepository");
 
-function request(port, requestPath, { method = "GET", headers = {}, body = "" } = {}) {
+function request(port, requestPath, { method = "GET", headers = {}, body = "", timeoutMs = 10_000 } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: "127.0.0.1", port, path: requestPath, method, headers }, (res) => {
       let responseBody = "";
@@ -21,7 +21,7 @@ function request(port, requestPath, { method = "GET", headers = {}, body = "" } 
       res.on("data", (chunk) => { responseBody += chunk; });
       res.on("end", () => resolve({ status: res.statusCode, body: responseBody, headers: res.headers }));
     });
-    req.setTimeout(10_000, () => req.destroy(new Error(`request timed out: ${method} ${requestPath}`)));
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`request timed out: ${method} ${requestPath}`)));
     req.once("error", reject);
     req.end(body);
   });
@@ -123,6 +123,8 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
     method: "POST",
     headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(loginBody)) },
     body: loginBody,
+    // Keep the Windows login budget wider while the test's 45s overall cap still applies.
+    timeoutMs: process.platform === "win32" ? 20_000 : 10_000,
   });
   assert.equal(login.status, 200, login.body);
   const cookie = login.headers["set-cookie"].map((value) => value.split(";", 1)[0]).join("; ");

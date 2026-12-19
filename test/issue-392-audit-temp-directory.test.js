@@ -8,8 +8,10 @@ const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 
 const ROOT = path.resolve(__dirname, "..");
+// spawnSync must allow the nested Windows audit test to finish its ACL checks and cleanup.
+const AUDIT_FIXTURE_TEST_TIMEOUT_MS = process.platform === "win32" ? 180_000 : 30_000;
 
-test("issue 392 audit fixture does not reuse an existing temp directory", { timeout: 30_000 }, () => {
+test("issue 392 audit fixture does not reuse an existing temp directory", { timeout: AUDIT_FIXTURE_TEST_TIMEOUT_MS }, () => {
   const tempRoot = process.env.ROOTARK_TEST_TMP_DIR
     || (process.platform === "win32" ? process.env.LOCALAPPDATA || os.homedir() : os.tmpdir());
   const workspace = fs.mkdtempSync(path.join(tempRoot, "rootark-issue392-audit-temp-"));
