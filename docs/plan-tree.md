@@ -967,7 +967,15 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 - **[LOCAL VALIDATION]** The focused public-share suites reported **18 passed, 0 failed, 1 skipped** (the browser test). `node --check` passed for the changed UI file and both new tests. Final staged `git diff --check` passed. Exact-head hosted CI is pending.
 - **[LIMITS]** Issue #68 remains open and partial. No server route, other share behavior, issue state, or `experiments/issue242-webrtc` content changed. No merge or deployment was performed.
 
-**NEXT:** push the focused correction to PR #434, confirm exact-head CI, reply to the P2 thread, then request `/orcauditor review` when CI is green.
+**NEXT:** the follow-up below supersedes this checkpoint.
+
+### 2026-12-19 OrcAuditor P2 — PR #434 shared-dialog concurrency
+
+- **[CONFIRMED P2 / RED-GREEN]** A delayed `GET /share/manage` could replace an open folder-deletion confirmation. Submitting the replacement link-selection form invoked both close handlers and sent `DELETE /folders/:id`. `RootarkUI.dialog` now serializes requests that use the shared `#app-dialog`; a queued list appears only after the current dialog closes. The regression exercises the real `managePublicShares` and `removeFolder` handlers and records API deletes; against the prior code it reproduced `DELETE /folders/folder-1`.
+- **[LOCAL VALIDATION]** `node --test test/public-share-dialog-return-value.test.js` passed **2/2**; the same file failed against the prior UI implementation with the unexpected folder DELETE. Targeted `node --check` and `git diff --check` passed.
+- **[HOSTED VALIDATION PENDING]** The local broad suite did not complete because the checkout lacks several installed dependencies. No dependencies were installed or changed. Confirm exact-head CI after push. Issue #68 remains open; no issue edit, merge, or deployment was performed, and no files in `experiments/issue242-webrtc` changed.
+
+**NEXT:** push the focused correction, reply to the P2 thread, confirm exact-head CI, and request `/orcauditor review` only when CI is green.
 
 ## 2026-12-16 issue #68 conservative quota-default candidate
 
