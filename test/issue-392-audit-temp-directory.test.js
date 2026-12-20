@@ -25,7 +25,7 @@ test("Windows canonical output keeps hash-only audit child failure details", () 
     "    CHILD_FAIL_HASH_V1 observed=1 hints=1 incomplete=0",
     "    FAIL test result index=1 nameSha256=7de42ea56988b1d501c076c7",
     "    FAIL detail index=1 nameSha256=7de42ea56988b1d501c076c7 testPathSha256=1c53cc36da681d103bdb3884 failureType=testCodeFailure code=ERR_ASSERTION category=assertion locationLine=212 assertionLine=217 operator=strictEqual",
-    "    AUDIT_READ_CHILD_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE stateReads=1 paused=0",
+    "    AUDIT_READ_CHILD_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE stateReads=1 paused=0",
     "    RAW_AUDIT_EVIDENCE_MARKER",
     "  code: 'ERR_ASSERTION'",
     "  operator: 'strictEqual'",
@@ -67,6 +67,30 @@ test("Windows canonical output keeps allowlisted audit child process diagnostics
   assert.doesNotMatch(output, /issue-392-audit-consistent-read\.test\.js|RAW_AUDIT_EVIDENCE_MARKER/);
 });
 
+test("Windows canonical output keeps bounded restore fixture child state", () => {
+  const emitted = [];
+  const tracker = createTapProgressRecorder((line) => emitted.push(line));
+  const tap = [
+    "not ok 1 - abrupt exit after provider-orphan policy rename restores the prior pair before provider work and listener resume",
+    "  ---",
+    "  location: 'E:\\checkout\\test\\backup-restore-transaction-boundary.test.js:5911:1'",
+    "  failureType: 'testCodeFailure'",
+    "  error: |-",
+    "    ROOTARK_BACKUP_FIXTURE_CHILD_V1 status=none signal=SIGTERM spawn=ETIMEDOUT timeout=1",
+    "    UNTRUSTED_DIAGNOSTIC_TEXT",
+    "  code: 'ERR_ASSERTION'",
+    "  operator: 'strictEqual'",
+    "  ...",
+    "1..1",
+  ];
+  for (const line of tap) tracker.accept(line);
+  tracker.finish();
+
+  const output = emitted.join("\n");
+  assert.match(output, /^FAIL backup fixture child status=none signal=SIGTERM spawn=ETIMEDOUT timeout=1$/m);
+  assert.doesNotMatch(output, /UNTRUSTED_DIAGNOSTIC_TEXT|backup-restore-transaction-boundary\.test\.js/);
+});
+
 test("failed audit-read child output is reduced to allowlisted readiness fields", () => {
   const stdout = [
     "TAP version 13",
@@ -74,7 +98,7 @@ test("failed audit-read child output is reduced to allowlisted readiness fields"
     "  ---",
     "  failureType: 'testCodeFailure'",
     "  error: |-",
-    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE stateReads=1 paused=0",
+    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE stateReads=1 paused=0",
     "    UNTRUSTED_DIAGNOSTIC_TEXT",
     "  code: 'ERR_TEST_FAILURE'",
     "  ...",
@@ -87,7 +111,7 @@ test("failed audit-read child output is reduced to allowlisted readiness fields"
     "# todo 0",
   ].join("\n");
   const summary = summarizeFailedChildTests({ status: 1, stdout });
-  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE stateReads=1 paused=0$/m);
+  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE stateReads=1 paused=0$/m);
   assert.doesNotMatch(summary, /UNTRUSTED_DIAGNOSTIC_TEXT|issue-392-audit-consistent-read\.test\.js|ROOTARK_ISSUE392_AUDIT_READ_V1/);
 });
 
@@ -98,7 +122,7 @@ test("failed audit-read writer outcome exposes only bounded process state", () =
     "  ---",
     "  failureType: 'testCodeFailure'",
     "  error: |-",
-    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=writer_outcome child=writer exit=none signal=none errorType=NONE errorCode=NONE stateReads=none paused=none",
+    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=writer_outcome child=writer exit=none signal=none errorType=NONE errorCode=NONE errorHint=WINDOWS_ACL_TIMEOUT stateReads=none paused=none",
     "    UNTRUSTED_DIAGNOSTIC_TEXT",
     "  code: 'ERR_ASSERTION'",
     "  ...",
@@ -111,7 +135,7 @@ test("failed audit-read writer outcome exposes only bounded process state", () =
     "# todo 0",
   ].join("\n");
   const summary = summarizeFailedChildTests({ status: 1, stdout });
-  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=writer_outcome child=writer exit=none signal=none errorType=NONE errorCode=NONE stateReads=none paused=none$/m);
+  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=writer_outcome child=writer exit=none signal=none errorType=NONE errorCode=NONE errorHint=WINDOWS_ACL_TIMEOUT stateReads=none paused=none$/m);
   assert.doesNotMatch(summary, /UNTRUSTED_DIAGNOSTIC_TEXT|issue-392-audit-consistent-read\.test\.js|ROOTARK_ISSUE392_AUDIT_READ_V1/);
 });
 

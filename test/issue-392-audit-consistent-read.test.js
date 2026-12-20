@@ -17,6 +17,15 @@ const CHILD_ERROR_TYPES = new Set(["AggregateError", "AssertionError", "Error", 
 const CHILD_ERROR_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY", "SQLITE_LOCKED",
   "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND",
   "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"]);
+const CHILD_ERROR_HINTS = [
+  ["WINDOWS_ACL_TIMEOUT", /Windows chunk staging ACL validation timed out/],
+  ["WINDOWS_ACL_REJECTED", /Windows chunk staging ACL validation failed/],
+  ["WINDOWS_ACL_UNTRUSTED_PATH", /Untrusted principal can replace chunk staging path/],
+  ["AUDIT_JOURNAL_MISSING", /(?:Previously enrolled )?strict audit journal missing/i],
+  ["AUDIT_JOURNAL_DURABILITY", /Pending audit journal must be durable|not WAL/i],
+  ["AUDIT_JOURNAL_FILE_INVALID", /Unsafe pending audit database \/ WAL \/ SHM inode/],
+  ["OTHER", null],
+];
 
 function createAuditReadDirectory(tempRoot) {
   const fixedUuid = process.env.ROOTARK_TEST_FIXED_AUDIT_TEMP_UUID;
@@ -32,12 +41,13 @@ function createAuditReadDirectory(tempRoot) {
 }
 
 function safeChildError(stderr) {
-  if (!stderr) return { errorType: "NONE", errorCode: "NONE" };
+  if (!stderr) return { errorType: "NONE", errorCode: "NONE", errorHint: "NONE" };
   const type = /(?:^|\r?\n)(AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError|Error):/.exec(stderr)?.[1];
   const codes = stderr.match(/\b[A-Z][A-Z0-9_]{1,48}\b/g) || [];
   return {
     errorType: type && CHILD_ERROR_TYPES.has(type) ? type : "OTHER",
     errorCode: codes.find((code) => CHILD_ERROR_CODES.has(code)) || "OTHER",
+    errorHint: CHILD_ERROR_HINTS.find(([, pattern]) => pattern?.test(stderr))?.[0] || "OTHER",
   };
 }
 
@@ -60,7 +70,7 @@ function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "") 
   const exit = Number.isInteger(child.exitCode) && child.exitCode >= 0 && child.exitCode <= 0xffffffff
     ? String(child.exitCode) : "none";
   const signal = child.signalCode ? "present" : "none";
-  process.stdout.write(`ROOTARK_ISSUE392_AUDIT_READ_V1 stage=${stage} child=${childName} exit=${exit} signal=${signal} errorType=${error.errorType} errorCode=${reportedErrorCode} stateReads=${stateReads} paused=${paused}\n`);
+  process.stdout.write(`ROOTARK_ISSUE392_AUDIT_READ_V1 stage=${stage} child=${childName} exit=${exit} signal=${signal} errorType=${error.errorType} errorCode=${reportedErrorCode} errorHint=${error.errorHint} stateReads=${stateReads} paused=${paused}\n`);
 }
 
 test("issue 392 audit reads reserve the chain and sidecar while a concurrent event is deferred",

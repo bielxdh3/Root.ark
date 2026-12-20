@@ -29,6 +29,8 @@ const SAFE_AUDIT_READ_ERROR_CODES = new Set(["NONE", "OTHER", "ERR_ASSERTION", "
   "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED",
   "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED",
   "AUDIT_HMAC_KEY_INVALID"]);
+const SAFE_AUDIT_READ_ERROR_HINTS = new Set(["NONE", "OTHER", "WINDOWS_ACL_TIMEOUT", "WINDOWS_ACL_REJECTED",
+  "WINDOWS_ACL_UNTRUSTED_PATH", "AUDIT_JOURNAL_MISSING", "AUDIT_JOURNAL_DURABILITY", "AUDIT_JOURNAL_FILE_INVALID"]);
 const hash = (value) => createHash("sha256").update(value).digest("hex").slice(0, 24);
 const ISSUE65_FIXTURE_TITLE = "strict ZK10 rejects authenticated legacy POST, PUT and chunk multipart before any disk or cloud intent";
 const ISSUE65_FIXTURE_PATH = "test/issue-65-zk10-strict-legacy-upload-ingress.test.js";
@@ -37,6 +39,8 @@ const ISSUE65_FIXTURE_PATH_HASH = hash(ISSUE65_FIXTURE_PATH);
 const ISSUE65_FIXTURE_DIAGNOSTIC = /^# ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_FILE_OPEN code=ENOENT fixtureId=([a-f0-9]{16})$/;
 const ISSUE392_AUDIT_TEMP_TITLE_HASH = hash("issue 392 audit fixture does not reuse an existing temp directory");
 const ISSUE392_AUDIT_TEMP_PATH_HASH = hash("test/issue-392-audit-temp-directory.test.js");
+const BACKUP_POLICY_RENAME_TITLE_HASH = hash("abrupt exit after provider-orphan policy rename restores the prior pair before provider work and listener resume");
+const BACKUP_POLICY_RENAME_PATH_HASH = hash("test/backup-restore-transaction-boundary.test.js");
 const ISSUE392_AUDIT_TEMP_CHILD_TAIL = /^    CHILD_TAIL_HASH_V1 observed=(0|[1-9][0-9]{0,6}) subtests=(0|[1-9][0-9]{0,6}) lastResultSha256=([a-f0-9]{24}|none) lastSubtestSha256=([a-f0-9]{24}|none) hintOnly=1$/;
 const ISSUE392_AUDIT_TEMP_CHILD_DIAGNOSTIC = new RegExp([
   "^    CHILD_DIAG_V1",
@@ -324,7 +328,12 @@ function createTapProgressRecorder(write) {
     for (const detail of pending.auditReadDiagnostics || []) {
       write(`FAIL audit read child stage=${detail.stage} child=${detail.child} exit=${detail.exit}`
         + ` signal=${detail.signal} errorType=${detail.errorType} errorCode=${detail.errorCode}`
-        + ` stateReads=${detail.stateReads} paused=${detail.paused}`);
+        + ` errorHint=${detail.errorHint} stateReads=${detail.stateReads} paused=${detail.paused}`);
+    }
+    if (pending.backupFixtureChildDiagnostic) {
+      const detail = pending.backupFixtureChildDiagnostic;
+      write(`FAIL backup fixture child status=${detail.status} signal=${detail.signal}`
+        + ` spawn=${detail.spawn} timeout=${detail.timeout}`);
     }
     pending = null;
   };
@@ -531,18 +540,20 @@ function createTapProgressRecorder(write) {
                     errorHash: childDetail[9] || null, operator: childDetail[10] || null,
                   });
                 }
-                const auditRead = /^    AUDIT_READ_CHILD_V1 stage=(writer_startup|reader_ready) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=(NONE|OTHER|Error|AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError) errorCode=(NONE|OTHER|[A-Z0-9_]{1,40}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)$/.exec(line);
+                const auditRead = /^    AUDIT_READ_CHILD_V1 stage=(writer_startup|reader_ready) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=(NONE|OTHER|Error|AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError) errorCode=(NONE|OTHER|[A-Z0-9_]{1,40}) errorHint=(NONE|OTHER|[A-Z0-9_]{1,40}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)$/.exec(line);
                 if (auditRead && ((auditRead[1] === "writer_startup" && auditRead[2] === "writer")
                   || (auditRead[1] === "reader_ready" && auditRead[2] === "reader"))
                   && Number(auditRead[3] === "none" ? 0 : auditRead[3]) <= 0xffffffff
-                  && Number(auditRead[7] === "none" ? 0 : auditRead[7]) <= 999999
+                  && Number(auditRead[8] === "none" ? 0 : auditRead[8]) <= 999999
                   && SAFE_AUDIT_READ_ERROR_TYPES.has(auditRead[5])
                   && SAFE_AUDIT_READ_ERROR_CODES.has(auditRead[6])
+                  && SAFE_AUDIT_READ_ERROR_HINTS.has(auditRead[7])
                   && (pending.auditReadDiagnostics?.length || 0) < 1) {
                   pending.auditReadDiagnostics ||= [];
                   pending.auditReadDiagnostics.push({
                     stage: auditRead[1], child: auditRead[2], exit: auditRead[3], signal: auditRead[4],
-                    errorType: auditRead[5], errorCode: auditRead[6], stateReads: auditRead[7], paused: auditRead[8],
+                    errorType: auditRead[5], errorCode: auditRead[6], errorHint: auditRead[7],
+                    stateReads: auditRead[8], paused: auditRead[9],
                   });
                 }
               }
@@ -556,6 +567,16 @@ function createTapProgressRecorder(write) {
             const moduleExit = /^  exitCode: (0|[1-9][0-9]{0,9})$/.exec(line);
             pending.moduleExitCode = moduleExit && Number(moduleExit[1]) <= 0xffffffff
               ? Number(moduleExit[1]) : null;
+          }
+        }
+        if (pending.nameHash === BACKUP_POLICY_RENAME_TITLE_HASH
+          && pending.pathHash === BACKUP_POLICY_RENAME_PATH_HASH) {
+          const child = /^    ROOTARK_BACKUP_FIXTURE_CHILD_V1 status=(none|0|[1-9][0-9]{0,2}) signal=(none|SIGABRT|SIGINT|SIGKILL|SIGQUIT|SIGSEGV|SIGTERM|SIGBREAK|other) spawn=(none|EACCES|EAGAIN|EINTR|EMFILE|ENOBUFS|ENOENT|ENOMEM|EPERM|ETIMEDOUT|EPIPE|other) timeout=([01])$/.exec(line);
+          if (child && (child[1] === "none" || Number(child[1]) <= 255)
+            && !pending.backupFixtureChildDiagnostic) {
+            pending.backupFixtureChildDiagnostic = {
+              status: child[1], signal: child[2], spawn: child[3], timeout: child[4],
+            };
           }
         }
         // Legacy bounded TAP code breadcrumbs can occur without YAML; they
