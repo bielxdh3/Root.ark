@@ -5864,7 +5864,11 @@ function cleanupIncomingUploads() {
 function getPendingUploadEntry(folderId, fileName, entries = loadPendingUploads()) {
   const key = getPendingKey(folderId, fileName);
   if (Object.hasOwn(entries, key)) return entries[key] || null;
-  if (Object.hasOwn(entries, fileName)) return entries[fileName] || null;
+  if (Object.hasOwn(entries, fileName)) {
+    const legacyEntry = entries[fileName];
+    const legacyFolderId = legacyEntry?.folderId || ROOT_FOLDER_ID;
+    if (legacyFolderId === (folderId || ROOT_FOLDER_ID)) return legacyEntry || null;
+  }
   return null;
 }
 

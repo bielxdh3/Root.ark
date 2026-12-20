@@ -1385,6 +1385,40 @@ test("folder-scoped pending repair cannot rewrite a same-named upload in another
     "a same-named root upload cannot authorize rewriting another folder's pending input");
 });
 
+test("folder-scoped pending repair does not reuse a root legacy owner record", { timeout: 60_000 }, async (t) => {
+  const { gzipSync } = require("node:zlib");
+  const harness = await createHarness(t, {
+    secondUploaderHasFolderAccess: true,
+    uploaderPermissions: { listPending: true },
+  });
+  const session = await login(harness.port, "uploader", harness.password);
+  const name = "legacy-same-name-pending.txt";
+  const rootPath = path.join(harness.dir, "temp", name);
+  const folderPath = path.join(harness.dir, "temp", FOLDER_ID, name);
+  const rootBytes = Buffer.from("root legacy pending upload");
+  const otherFolderBytes = Buffer.from("different folder pending bytes");
+  const rootCompressedBytes = gzipSync(rootBytes);
+  const otherFolderCompressedBytes = gzipSync(otherFolderBytes);
+  fs.mkdirSync(path.dirname(rootPath), { recursive: true });
+  fs.mkdirSync(path.dirname(folderPath), { recursive: true });
+  fs.writeFileSync(rootPath, rootCompressedBytes);
+  fs.writeFileSync(folderPath, otherFolderCompressedBytes);
+  fs.writeFileSync(path.join(harness.dir, "data", "pending-uploads.json"), JSON.stringify({
+    [name]: { fileName: name, uploadedBy: "uploader" },
+  }));
+
+  const otherFolderRepair = await postJson(harness.port, session,
+    `/pending/repair?folderId=${FOLDER_ID}`, {});
+  assert.equal(otherFolderRepair.status, 200, otherFolderRepair.body);
+  assert.deepEqual(fs.readFileSync(folderPath), otherFolderCompressedBytes,
+    "a legacy root record without folderId cannot authorize repair in another folder");
+
+  const rootRepair = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
+  assert.equal(rootRepair.status, 200, rootRepair.body);
+  assert.deepEqual(fs.readFileSync(rootPath), rootBytes,
+    "a legacy record without folderId remains effective for its root file");
+});
+
 test("folder-scoped pending cleanup cannot delete a same-named orphan from another folder", { timeout: 60_000 }, async (t) => {
   const harness = await createHarness(t, {
     secondUploaderHasFolderAccess: true,
