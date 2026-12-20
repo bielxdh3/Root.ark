@@ -25,6 +25,14 @@ const CHILD_ERROR_HINTS = [
   ["AUDIT_JOURNAL_MISSING", /(?:Previously enrolled )?strict audit journal missing/i],
   ["AUDIT_JOURNAL_DURABILITY", /Pending audit journal must be durable|not WAL/i],
   ["AUDIT_JOURNAL_FILE_INVALID", /Unsafe pending audit database \/ WAL \/ SHM inode/],
+  ["AUDIT_RESTORE_GUARD", /assertNoStrictAuditRestore/],
+  ["AUDIT_LEGACY_READ", /migratedJsonArchiveEvent|hasMigratedJsonArchive/],
+  ["AUDIT_FILE_VERIFY", /assertSafePendingFiles/],
+  ["WINDOWS_ACL_CHECK", /ensureAndVerifyWindowsChunkUploadRoot|verifyWindowsChunkUploadTree/],
+  ["AUDIT_SCHEMA_VERIFY", /assertAuditTableSchema/],
+  ["AUDIT_JOURNAL_OPEN", /withPendingAuditDb/],
+  ["AUDIT_DEFER", /deferAuditLog/],
+  ["MAIN_DATABASE_OPEN", /getDb/],
   ["OTHER", null],
 ];
 
@@ -195,6 +203,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
           "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
           "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"]);
         const message = String(error?.message || "");
+        const stack = String(error?.stack || "");
         const errorType = types.has(error?.name) ? error.name : "OTHER";
         const errorCode = codes.has(error?.code) ? error.code : "OTHER";
         const errorHint = /SQLITE_BUSY|database is (?:locked|busy)/i.test(message)
@@ -203,7 +212,31 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
             ? "WINDOWS_ACL_TIMEOUT"
             : /Windows chunk staging ACL validation failed/.test(message)
               ? "WINDOWS_ACL_REJECTED"
-              : "OTHER";
+              : /Untrusted principal can replace chunk staging path/.test(message)
+                ? "WINDOWS_ACL_UNTRUSTED_PATH"
+                : /(?:Previously enrolled )?strict audit journal missing/i.test(message)
+                  ? "AUDIT_JOURNAL_MISSING"
+                  : /Pending audit journal must be durable|not WAL/i.test(message)
+                    ? "AUDIT_JOURNAL_DURABILITY"
+                    : /Unsafe pending audit database \/ WAL \/ SHM inode/i.test(message)
+                      ? "AUDIT_JOURNAL_FILE_INVALID"
+                      : /assertNoStrictAuditRestore/.test(stack)
+                        ? "AUDIT_RESTORE_GUARD"
+                        : /migratedJsonArchiveEvent|hasMigratedJsonArchive/.test(stack)
+                          ? "AUDIT_LEGACY_READ"
+                          : /assertSafePendingFiles/.test(stack)
+                            ? "AUDIT_FILE_VERIFY"
+                            : /ensureAndVerifyWindowsChunkUploadRoot|verifyWindowsChunkUploadTree/.test(stack)
+                              ? "WINDOWS_ACL_CHECK"
+                              : /assertAuditTableSchema/.test(stack)
+                                ? "AUDIT_SCHEMA_VERIFY"
+                                : /withPendingAuditDb/.test(stack)
+                                  ? "AUDIT_JOURNAL_OPEN"
+                                  : /deferAuditLog/.test(stack)
+                                    ? "AUDIT_DEFER"
+                                    : /getDb/.test(stack)
+                                      ? "MAIN_DATABASE_OPEN"
+                                      : "OTHER";
         try {
           fs.writeFileSync(${JSON.stringify(writerFailurePath)}, JSON.stringify({ errorType, errorCode, errorHint }));
         } catch { /* The parent still reports process exit without private text. */ }
