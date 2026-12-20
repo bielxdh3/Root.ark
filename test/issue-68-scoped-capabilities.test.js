@@ -9,6 +9,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 const { capabilityStorageKey } = require("../db/capabilityTokenStorage");
+const { publicShareEntryKey, publicShareTokenDigest, readPublicShareLink } = require("./support/publicShareJson");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -18,6 +19,8 @@ const PNG_NAME = "permission-fixture.png";
 const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLytQAAAABJRU5ErkJggg==";
 const DENIED = "Operacao nao permitida por este link.";
 const ALL_OPERATIONS = ["view", "preview", "download"];
+
+const publicShareId = publicShareTokenDigest;
 
 function getReportedPort(output) {
   const match = output.match(/Servidor rodando em http:\/\/(?:\[[^\]]+\]|[^/\s:]+):(\d+)/);
@@ -69,6 +72,234 @@ test("issue 68: anonymous bearer exchange is rate limited without revealing the 
   assert.equal(throttled.headers["cache-control"], "no-store");
   assert.equal(throttled.headers["referrer-policy"], "no-referrer");
   assert.doesNotMatch(throttled.body, new RegExp(token));
+});
+
+test("legacy public-share management lists opaque identifiers and revokes only for its owner", {
+  timeout: 60_000,
+}, async (t) => {
+  const { authed, getAuthed, legacyToken, password, port, origin } = await startFixture(t, "json");
+  const unauthenticated = await request(port, "/share/manage");
+  assert.equal(unauthenticated.status, 401);
+
+  const listed = await getAuthed("/share/manage");
+  assert.equal(listed.status, 200, listed.body);
+  const shares = JSON.parse(listed.body).shares;
+  assert.ok(Array.isArray(shares));
+  assert.equal(shares.length, 1);
+  assert.equal(shares[0].id, publicShareId(legacyToken));
+  assert.equal(shares[0].fileName, FILE_NAME);
+  assert.equal(Object.hasOwn(shares[0], "token"), false);
+  assert.equal(listed.body.includes(legacyToken), false,
+    "management responses must never expose a bearer token");
+
+  const otherCredentials = JSON.stringify({ username: "other", password });
+  const otherLogin = await request(port, "/auth/login", { method: "POST", headers: {
+    "content-type": "application/json", "content-length": Buffer.byteLength(otherCredentials),
+  }, body: otherCredentials });
+  assert.equal(otherLogin.status, 200, otherLogin.body);
+  const otherCookies = otherLogin.headers["set-cookie"].map((value) => value.split(";", 1)[0]);
+  const otherCsrf = otherCookies.find((value) => value.startsWith("rootark_csrf=")).split("=", 2)[1];
+  const forbidden = await request(port, `/share/manage/${shares[0].id}`, {
+    method: "DELETE",
+    headers: { origin, cookie: otherCookies.join("; "), "x-csrf-token": otherCsrf,
+      "content-type": "application/json", "content-length": 2 },
+    body: "{}",
+  });
+  assert.equal(forbidden.status, 404,
+    "another authenticated account, including an administrator, cannot revoke this owner link");
+
+  const revoked = await authed(`/share/manage/${shares[0].id}`, {}, "DELETE");
+  assert.equal(revoked.status, 204, revoked.body);
+  assert.equal((await request(port, `/share/${legacyToken}`)).status, 404,
+    "owner revocation immediately makes the legacy link unavailable");
+  assert.equal((await getAuthed("/share/manage")).body, "{\"shares\":[]}");
+});
+
+test("legacy public-share management revokes a SQLite-backed link transactionally", {
+  timeout: 60_000,
+}, async (t) => {
+  const { authed, getAuthed, legacyToken, port } = await startFixture(t, "sqlite");
+  const listed = await getAuthed("/share/manage");
+  assert.equal(listed.status, 200, listed.body);
+  const shares = JSON.parse(listed.body).shares;
+  assert.equal(shares.length, 1);
+  const revoked = await authed(`/share/manage/${shares[0].id}`, {}, "DELETE");
+  assert.equal(revoked.status, 204, revoked.body);
+  assert.equal((await request(port, `/share/${legacyToken}`)).status, 404);
+});
+
+test("legacy fallback revocation preserves JSON and hides the tombstoned link", {
+  timeout: 60_000,
+}, async (t) => {
+  const { authed, getAuthed, dataDir } = await startFixture(t, "sqlite");
+  const Database = require("better-sqlite3");
+  const foreignToken = crypto.randomBytes(24).toString("hex");
+  const foreignDigest = publicShareId(foreignToken);
+  const fallbackDigest = "d".repeat(64);
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+  const database = new Database(path.join(dataDir, "rootark.sqlite"));
+  try {
+    database.prepare(`INSERT OR IGNORE INTO folders
+      (id, name, created_by, created_at, updated_at, allowed_users_json, is_root)
+      VALUES ('root', 'Root', 'system', ?, ?, '[]', 1)`)
+      .run(createdAt, createdAt);
+    database.prepare(`INSERT INTO public_links
+      (token, folder_id, file_name, created_by, created_at, expires_at,
+       max_views, views, metadata_json, permissions_json, revoked_at)
+      VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, NULL, NULL)`)
+      .run(foreignToken, "root", FILE_NAME, "other", createdAt, expiresAt,
+        JSON.stringify({ createdBy: "other", folderId: "root", fileName: FILE_NAME,
+          createdAt, expiresAt, downloads: 0, maxDownloads: 0 }));
+  } finally {
+    database.close();
+  }
+
+  const linksPath = path.join(dataDir, "public-links.json");
+  const fallbackLinks = JSON.parse(fs.readFileSync(linksPath, "utf8"));
+  fallbackLinks[fallbackDigest] = {
+    folderId: "root", fileName: FILE_NAME, createdAt, expiresAt,
+    createdBy: "admin", views: 0, maxViews: 0, downloads: 0, maxDownloads: 0,
+  };
+  fs.writeFileSync(linksPath, JSON.stringify(fallbackLinks));
+  const fallbackJsonBeforeRevoke = fs.readFileSync(linksPath, "utf8");
+
+  const listed = await getAuthed("/share/manage");
+  assert.equal(listed.status, 200, listed.body);
+  assert.ok(JSON.parse(listed.body).shares.some((share) => share.id === fallbackDigest),
+    "the selected hashed link is present only in the JSON fallback");
+
+  const revoked = await authed(`/share/manage/${fallbackDigest}`, {}, "DELETE");
+  assert.equal(revoked.status, 204, revoked.body);
+
+  assert.equal(fs.readFileSync(linksPath, "utf8"), fallbackJsonBeforeRevoke,
+    "a durable SQLite tombstone must not depend on rewriting the fallback JSON");
+  const persisted = JSON.parse(fs.readFileSync(linksPath, "utf8"));
+  assert.equal(Object.hasOwn(persisted, fallbackDigest), true,
+    "the stale fallback copy is retained because SQLite tombstones are authoritative");
+  assert.equal(Object.hasOwn(persisted, foreignDigest), false,
+    "SQLite-only records from another owner are never copied into fallback JSON");
+  const relisted = await getAuthed("/share/manage");
+  assert.equal(relisted.status, 200, relisted.body);
+  assert.equal(JSON.parse(relisted.body).shares.some((share) => share.id === fallbackDigest), false,
+    "a revoked stale fallback copy must not reappear in owner management");
+  const check = new Database(path.join(dataDir, "rootark.sqlite"), { readonly: true });
+  try {
+    assert.equal(check.prepare("SELECT revoked_at FROM public_links WHERE token = ?")
+      .get(foreignToken)?.revoked_at, null,
+    "revoking the selected JSON fallback does not change another owner's SQLite link");
+  } finally {
+    check.close();
+  }
+});
+
+test("legacy public-share access stops when its creator loses current file access", {
+  timeout: 60_000,
+}, async (t) => {
+  const { dataDir, legacyToken, port } = await startFixture(t, "json", {}, { caseDistinctAccounts: true });
+  assert.equal((await request(port, `/share/${legacyToken}`)).status, 200);
+
+  fs.writeFileSync(path.join(dataDir, "file-permissions.json"), JSON.stringify({
+    [`root/${FILE_NAME}`]: { public: false, owner: "other", users: {} },
+    [`root/${PNG_NAME}`]: { public: true, owner: "tester", users: {} },
+  }));
+
+  assert.equal((await request(port, `/share/${legacyToken}`)).status, 404,
+    "a bearer link must not survive its creator losing the current file ACL");
+});
+
+test("legacy share viewer cookie remains usable after its view quota is consumed", {
+  timeout: 60_000,
+}, async (t) => {
+  const { dataDir, legacyToken, publicPost } = await startFixture(t, "json");
+  const viewerId = "c".repeat(32);
+  const createdAt = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  const linksPath = path.join(dataDir, "public-links.json");
+  const links = JSON.parse(fs.readFileSync(linksPath, "utf8"));
+  links[legacyToken].views = 1;
+  links[legacyToken].maxViews = 1;
+  links[legacyToken].activeViewers = { [viewerId]: { createdAt, expiresAt } };
+  fs.writeFileSync(linksPath, JSON.stringify(links));
+
+  const response = await publicPost(legacyToken, "view", `rootark_share_${legacyToken}=${viewerId}`);
+
+  assert.equal(response.status, 200, response.body);
+  assert.equal(JSON.parse(response.body).views, 1,
+    "resuming an existing viewer session must not consume a second view");
+});
+
+test("legacy JSON share writes persist token digests, not bearer keys", {
+  timeout: 60_000,
+}, async (t) => {
+  const { authed, dataDir, legacyToken } = await startFixture(t, "json");
+  const created = await authed("/share", {
+    name: FILE_NAME,
+    folderId: "root",
+    expiresInMinutes: 60,
+    maxViews: 0,
+    maxDownloads: 0,
+  });
+  assert.equal(created.status, 201, created.body);
+  const token = JSON.parse(created.body).token;
+  const persisted = fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8");
+  const entries = JSON.parse(persisted);
+  assert.equal(Object.hasOwn(entries, token), false);
+  assert.ok(Object.hasOwn(entries, publicShareId(token)));
+  assert.equal(persisted.includes(token), false,
+    "new public-share bearer values must not be stored in the JSON compatibility file");
+  assert.equal(Object.hasOwn(entries, publicShareId(legacyToken)), true,
+    "a write must migrate existing legacy bearer keys to opaque digests");
+});
+
+test("public-share rate limits use separate operation buckets", {
+  timeout: 60_000,
+}, async (t) => {
+  const { legacyToken, origin, port } = await startFixture(t, "json", { ROUTE_RATE_LIMIT_MAX: "1" });
+  const token = `C${"0".repeat(47)}`;
+  const body = JSON.stringify({ token });
+  const exchange = await request(port, "/share/c/exchange", {
+    method: "POST",
+    headers: { origin, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+    body,
+  });
+  assert.equal(exchange.status, 404);
+
+  const page = await request(port, `/share/${legacyToken}`);
+  assert.equal(page.status, 200,
+    "a capability exchange must not consume the public-page request budget");
+
+  const throttledExchange = await request(port, "/share/c/exchange", {
+    method: "POST",
+    headers: { origin, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+    body,
+  });
+  assert.equal(throttledExchange.status, 429,
+    "the same operation bucket still enforces its limit");
+});
+
+test("public-share capability aliases and legacy links have independent HTTP view budgets", {
+  timeout: 60_000,
+}, async (t) => {
+  const { authed, legacyToken, port, origin, publicPost } = await startFixture(t, "json", {
+    ROUTE_RATE_LIMIT_MAX: "1",
+  });
+  const created = await authed("/share/capabilities", {
+    name: FILE_NAME, folderId: "root", expiresInMinutes: 60,
+    permissions: ["view"], maxViews: 0,
+  });
+  assert.equal(created.status, 201, created.body);
+  const capabilityToken = JSON.parse(created.body).token;
+  const capabilityView = await publicPost(capabilityToken, "view");
+  assert.equal(capabilityView.status, 200, capabilityView.body);
+
+  const legacyView = await request(port, `/share/${legacyToken}/view`, {
+    method: "POST",
+    headers: { origin },
+  });
+  assert.equal(legacyView.status, 200, legacyView.body,
+    "a capability alias request must not consume the legacy link's view budget");
 });
 
 for (const mode of ["json", "sqlite"]) {
@@ -152,7 +383,7 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
       fileName: FILE_NAME,
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + 60 * 60 * 1000).toISOString(),
-      createdBy: "tester",
+      createdBy: mode === "sqlite" ? "admin" : "tester",
       views: 0,
       maxViews: 0,
       downloads: 0,
@@ -282,6 +513,7 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
     });
   };
   const authed = (url, value, method = "POST") => authedRaw(url, JSON.stringify(value), method);
+  const getAuthed = (url) => request(port, url, { method: "GET", headers: { cookie } });
   const exchangedCapabilities = new Map();
   const exchangeCapability = async (token) => {
     if (exchangedCapabilities.has(token)) return exchangedCapabilities.get(token);
@@ -324,7 +556,7 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
     });
   };
 
-  return { port, origin, authed, authedRaw, publicPost, exchangeCapability, legacyToken, dataDir, snapshotDirectory,
+  return { port, origin, authed, authedRaw, getAuthed, publicPost, exchangeCapability, legacyToken, dataDir, snapshotDirectory,
     getChildOutput: () => childOutput,
     password, pauseMarker, pauseRelease,
     getChildOutput: () => childOutput };
@@ -864,7 +1096,7 @@ for (const mode of ["json", "sqlite"]) {
         downloads = JSON.parse(row.metadata_json).downloads;
       } finally { db.close(); }
     } else {
-      downloads = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"))[token].downloads;
+      downloads = readPublicShareLink(path.join(dataDir, "public-links.json"), token).downloads;
     }
     assert.equal(downloads || 0, 0,
       "foreign descriptor refusal must preserve download quota despite generation revocation");
@@ -1051,7 +1283,7 @@ for (const mode of ["json", "sqlite"]) {
     { timeout: 60_000 }, async (t) => {
       const { authed, port, origin, publicPost, exchangeCapability, dataDir, password } = await startFixture(t, mode);
       const input = { name: FILE_NAME, folderId: "root", expiresInMinutes: 60,
-        permissions: ["download"], maxDownloads: 1 };
+        permissions: ["download"], maxViews: 0, maxDownloads: 1 };
 
       const unauthenticated = await request(port, "/share/capabilities", {
         method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify(input),
@@ -1231,7 +1463,8 @@ for (const mode of ["json", "sqlite"]) {
     { timeout: 60_000 }, async (t) => {
       const { authed, publicPost, exchangeCapability, port, origin, dataDir, legacyToken } = await startFixture(t, mode);
       const created = await authed("/share/capabilities", {
-        name: FILE_NAME, folderId: "root", expiresInMinutes: 60, permissions: ["download"], maxDownloads: 2,
+        name: FILE_NAME, folderId: "root", expiresInMinutes: 60,
+        permissions: ["download"], maxViews: 0, maxDownloads: 2,
       });
       assert.equal(created.status, 201, created.body);
       const { token } = JSON.parse(created.body);
@@ -1279,8 +1512,10 @@ for (const mode of ["json", "sqlite"]) {
       } else {
         const linksFile = path.join(dataDir, "public-links.json");
         const links = JSON.parse(fs.readFileSync(linksFile, "utf8"));
-        delete links[token].shareKind;
-        delete links[token].resourceBinding;
+        const entryKey = publicShareEntryKey(links, token);
+        assert.ok(entryKey);
+        delete links[entryKey].shareKind;
+        delete links[entryKey].resourceBinding;
         fs.writeFileSync(linksFile, JSON.stringify(links));
       }
       const missingBinding = await publicPost(token, "download", viewerCookieFrom(initial));
@@ -1372,8 +1607,9 @@ for (const mode of ["json", "sqlite"]) {
       } else {
         const file = path.join(dataDir, "public-links.json");
         const links = JSON.parse(fs.readFileSync(file, "utf8"));
-        assert.ok(links[token].capabilitySessions?.[handle]);
-        links[token].capabilitySessions[handle].expiresAt = expired;
+        const entryKey = publicShareEntryKey(links, token);
+        assert.ok(entryKey && links[entryKey].capabilitySessions?.[handle]);
+        links[entryKey].capabilitySessions[handle].expiresAt = expired;
         fs.writeFileSync(file, JSON.stringify(links));
       }
       const oldSession = await publicPost(token, "download", viewerCookieFrom(activated));
@@ -1406,7 +1642,9 @@ for (const mode of ["json", "sqlite"]) {
       } else {
         const file = path.join(dataDir, "public-links.json");
         const links = JSON.parse(fs.readFileSync(file, "utf8"));
-        links[token].expiresAt = expired;
+        const entryKey = publicShareEntryKey(links, token);
+        assert.ok(entryKey);
+        links[entryKey].expiresAt = expired;
         fs.writeFileSync(file, JSON.stringify(links));
       }
 

@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
+const SqliteSlidingWindowStore = require("../src/middlewares/sqliteSlidingWindowStore");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -43,6 +44,8 @@ test("rate limits are passed directly to each protected route handler", () => {
     ]],
     ["/share", [
       'app.post("/share", shareRateLimit,',
+      'app.get("/share/manage", shareRateLimit, authenticate, requirePermission("listFiles"),',
+      'app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission("listFiles"),',
       'app.get("/share/:token", shareRateLimit,',
       'app.post("/share/:token/password", shareRateLimit,',
       'app.post("/share/:token/view", shareRateLimit,',
@@ -105,6 +108,24 @@ test("rate limits are passed directly to each protected route handler", () => {
     "the restore-specific budget must stay behind the existing route authorization gates");
 });
 
+test("independent SQLite rate-limit stores share a bucket through one local database", (t) => {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-shared-rate-limit-store-"));
+  const databasePath = path.join(sandbox, "rate-limit.sqlite");
+  const first = new SqliteSlidingWindowStore(databasePath, 60_000, 1);
+  const second = new SqliteSlidingWindowStore(databasePath, 60_000, 1);
+  t.after(() => {
+    first.shutdown();
+    second.shutdown();
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  assert.equal(first.increment("share-open:127.0.0.1").totalHits, 1);
+  assert.equal(second.increment("share-open:127.0.0.1").totalHits, 2,
+    "a second server store sees the first store's request count");
+  assert.equal(second.increment("share-view:127.0.0.1").totalHits, 1,
+    "a different share operation uses an independent counter");
+});
+
 function request(port, requestPath, method = "GET", headers = {}, body) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: "127.0.0.1", port, path: requestPath, method, headers }, (res) => {
@@ -147,8 +168,18 @@ require(${javascriptStringLiteral(SERVER)});
 
 async function waitForServer(child, { details = false } = {}) {
   let startupError = "";
+  const safeHttpErrorCodes = [];
   child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk) => { startupError += chunk; });
+  child.stderr.on("data", (chunk) => {
+    startupError += chunk;
+    for (const line of chunk.split(/\r?\n/)) {
+      const match = /^\[http\] request failed \(([A-Z0-9_]{1,64})\)$/.exec(line.trim());
+      if (match) {
+        safeHttpErrorCodes.push(match[1]);
+        if (safeHttpErrorCodes.length > 8) safeHttpErrorCodes.shift();
+      }
+    }
+  });
   const ready = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => finish(new Error("server readiness timed out")), 10_000);
     const cleanup = () => {
@@ -165,7 +196,7 @@ async function waitForServer(child, { details = false } = {}) {
       if (message?.type !== "rootark-test-server-ready" || !Number.isInteger(message.port) || message.port < 1) {
         return finish(new Error("server sent invalid readiness message"));
       }
-      finish(null, details ? message : message.port);
+      finish(null, details ? { ...message, safeHttpErrorCodes } : message.port);
     };
     const onError = (error) => finish(error);
     const onExit = (code, signal) => finish(new Error(`server exited before readiness (code=${code}, signal=${signal}): ${startupError.slice(-2_000)}`));
@@ -235,6 +266,17 @@ test("dynamic request limit is shared across API routes while static assets rema
   assert.equal(third.headers["ratelimit-limit"], "2");
 });
 
+test("public-share requests reach the handler through the rate-limit key generator", { timeout: 30_000 }, async (t) => {
+  const { port } = await startApiBoundaryServer(t, { env: { ROUTE_RATE_LIMIT_MAX: "2" } });
+  const responses = await Promise.all([1, 2, 3].map((index) => request(port, "/share/not-a-real-token", "GET", {
+    "x-forwarded-for": `203.0.113.${index}`,
+  })));
+
+  assert.deepEqual(responses.map((response) => response.status).sort((a, b) => a - b), [404, 404, 429]);
+  const limitedResponse = responses.find((response) => response.status === 429);
+  assert.equal(limitedResponse.headers["ratelimit-limit"], "2");
+});
+
 test("route rate limits enforce separate budgets despite direct-origin X-Forwarded-For spoofing", { timeout: 30_000 }, async (t) => {
   const sandbox = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-route-rate-limit-"));
   fs.mkdirSync(path.join(sandbox, "data"), { recursive: true });
@@ -272,7 +314,8 @@ test("route rate limits enforce separate budgets despite direct-origin X-Forward
     fs.rmSync(sandbox, { recursive: true, force: true });
   });
 
-  const port = await waitForServer(child);
+  const ready = await waitForServer(child, { details: true });
+  const port = ready.port;
 
   const loginBody = JSON.stringify({ username: "admin", password: "admin123" });
   const login = await request(port, "/auth/login", "POST", {
@@ -313,7 +356,8 @@ test("route rate limits enforce separate budgets despite direct-origin X-Forward
   const shareResponses = await Promise.all([1, 2, 3].map((index) => request(port, "/share/not-a-real-token", "GET", {
     "x-forwarded-for": `203.0.113.${index}`,
   })));
-  assert.deepEqual(shareResponses.map((response) => response.status).sort((a, b) => a - b), [404, 404, 429]);
+  assert.deepEqual(shareResponses.map((response) => response.status).sort((a, b) => a - b), [404, 404, 429],
+    `safe child HTTP error codes: ${ready.safeHttpErrorCodes.join(",") || "none"}`);
   const limitedShare = shareResponses.find((response) => response.status === 429);
   assert.equal(limitedShare.headers["ratelimit-limit"], "2");
   assert.match(limitedShare.body, /Muitas solicitações/);
