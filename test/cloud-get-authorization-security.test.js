@@ -1010,7 +1010,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     const openUrl = JSON.parse(headProbeOpenToken.body).url;
     const head = await request(port, openUrl, { method: "HEAD" });
     assert.equal(head.status, 200, head.body);
-    assert.equal(head.headers["set-cookie"]?.some((value) => value.startsWith("rootark_open_file=")), false,
+    assert.equal((head.headers["set-cookie"] ?? []).some((value) => value.startsWith("rootark_open_file=")), false,
       "HEAD must not bind the token to a cookie the metadata probe does not reuse");
 
     const firstGet = await request(port, openUrl);
