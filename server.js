@@ -8826,14 +8826,11 @@ app.get("/open-file/:token/:name", openFileRedemptionRateLimit, (req, res, next)
     if (receivedHash.length !== expectedHash.length || !crypto.timingSafeEqual(receivedHash, expectedHash)) {
       return res.status(404).send("Arquivo nao encontrado");
     }
-  } else {
+  } else if (req.method !== "HEAD") {
     if (entry.redemptionInProgress) return res.status(404).send("Arquivo nao encontrado");
     entry.redemptionInProgress = true;
     initialRedemptionReserved = true;
-    if (req.method !== "HEAD") {
-      // A metadata probe must leave the initial browser binding for the first GET.
-      newBrowserSessionCookie = crypto.randomBytes(32).toString("base64url");
-    }
+    newBrowserSessionCookie = crypto.randomBytes(32).toString("base64url");
   }
   try {
     await ensureCloudFileCached(entry.folderId, cloudFileName, filePath, "uploads", () => !isFileInTrash(entry.folderId, entry.fileName), entry.fileName);
@@ -8845,7 +8842,6 @@ app.get("/open-file/:token/:name", openFileRedemptionRateLimit, (req, res, next)
     if (initialRedemptionReserved) entry.redemptionInProgress = false;
     return;
   }
-  if (req.method === "HEAD" && initialRedemptionReserved) entry.redemptionInProgress = false;
   if (!canRedeemManagerReviewToken()) {
     if (res.headersSent) {
       openFileTokens.delete(openToken);

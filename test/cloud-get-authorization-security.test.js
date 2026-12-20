@@ -1059,7 +1059,9 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     await waitForMarkerLine(openFileCloseMarker, `handled=HEAD:${probePrefix}-head`);
     const firstGet = request(port, `${baseUrl}?rootark_test_probe=${probePrefix}-first-get`);
     await waitForMarkerLine(openFileCloseMarker, `handled=GET:${probePrefix}-first-get`);
-    const competingGet = request(port, `${baseUrl}?rootark_test_probe=${probePrefix}-competing-get`);
+    const competingGet = request(port, `${baseUrl}?rootark_test_probe=${probePrefix}-competing-get`, {
+      headers: { range: "bytes=0-3" },
+    });
     await waitForMarkerLine(openFileCloseMarker, `handled=GET:${probePrefix}-competing-get`);
     gate.release();
 
@@ -1069,7 +1071,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
       "HEAD shares hydration without binding the token to its metadata-only request");
     assert.equal(firstGetResponse.status, 200, firstGetResponse.body);
     assert.equal(firstGetResponse.body, "ordinary cloud suffix fixture");
-    assert.equal(competingGetResponse.status, 404, "only one overlapping GET without the eventual browser cookie may bind the token");
+    assert.equal(competingGetResponse.status, 404, "an unbound Range GET cannot bypass the first GET's cookie-binding reservation");
     assert.equal(cloud.getObjects.filter((key) => key === "rootark/uploads/root/budget.v2").length, providerGetsBefore + 1,
       "overlapping HEAD and GET share one remote hydration");
     const openCookie = firstGetResponse.headers["set-cookie"]?.map((value) => value.split(";", 1)[0])
