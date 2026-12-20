@@ -15,7 +15,7 @@ const vm = require("node:vm");
 const test = require("node:test");
 const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
 const { publicLinkEntryStorageKey, publicLinkStorageKey } = require("../db/capabilityTokenStorage");
-const { publicShareTokenDigest, readPublicShareLink } = require("./support/publicShareJson");
+const { publicShareJsonKey, publicShareTokenDigest, readPublicShareLink } = require("./support/publicShareJson");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -1116,8 +1116,9 @@ test("public-share audit logs correlate by token digest without storing the bear
   assert.equal(readPublicShare(publicLinksPath, protectedPreviewToken).downloads, 1, "same-origin preview remains available and consumes the quota");
   const changedSharePasswordHash = bcrypt.hashSync("rotated-fixture-password", 4);
   const linksAfterPasswordRotation = JSON.parse(fs.readFileSync(publicLinksPath, "utf8"));
-  const protectedPreviewKey = Object.hasOwn(linksAfterPasswordRotation, protectedPreviewToken)
-    ? protectedPreviewToken : opaqueShareCookieId(protectedPreviewToken);
+  const protectedPreviewKey = publicShareJsonKey(protectedPreviewToken);
+  assert.ok(Object.hasOwn(linksAfterPasswordRotation, protectedPreviewKey),
+    "the share password rotation fixture must find the migrated storage key");
   linksAfterPasswordRotation[protectedPreviewKey].passwordHash = changedSharePasswordHash;
   fs.writeFileSync(publicLinksPath, JSON.stringify(linksAfterPasswordRotation));
   const stalePasswordSessionAccess = await request(port, "/share/" + protectedPreviewToken + "/password", "POST", {

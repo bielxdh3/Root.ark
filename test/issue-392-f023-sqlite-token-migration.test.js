@@ -18,7 +18,10 @@ test("issue 392 F023 maps legacy share tokens to one-way storage verifiers", () 
   assert.equal(migrated.migrated, true);
   assert.equal(Object.hasOwn(migrated.entries, storageKey), true);
   assert.equal(Object.hasOwn(migrated.entries, token), false);
-  assert.deepEqual(migrated.entries[storageKey], link);
+  assert.deepEqual(migrated.entries[storageKey], {
+    ...link,
+    managementId: crypto.createHash("sha256").update(token, "utf8").digest("hex"),
+  }, "the migration preserves the #434 non-bearer management identifier before dropping the raw key");
   assert.equal(migratePublicLinkEntries(migrated.entries).migrated, false, "JSON migration is idempotent");
 });
 

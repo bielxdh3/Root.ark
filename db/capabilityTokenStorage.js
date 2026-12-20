@@ -42,7 +42,10 @@ function migratePublicLinkEntries(entries) {
     if (Object.hasOwn(migratedEntries, storageKey)) {
       throw new Error("Public link token storage migration conflict");
     }
-    migratedEntries[storageKey] = link;
+    const migratedLink = link && typeof link === "object" && !Array.isArray(link)
+      ? { ...link, managementId: crypto.createHash("sha256").update(token, "utf8").digest("hex") }
+      : link;
+    migratedEntries[storageKey] = migratedLink;
     delete migratedEntries[token];
     migrated = true;
   }
