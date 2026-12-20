@@ -216,9 +216,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
     const writerScript = `
       const fs = require("node:fs");
       const path = require("node:path");
-      const Database = require("better-sqlite3");
-      const database = require(${JSON.stringify(path.join(ROOT, "db"))});
-      const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
+      let database;
       process.on("uncaughtException", (error) => {
         const types = new Set(["AggregateError", "AssertionError", "Error", "EvalError", "RangeError",
           "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
@@ -285,6 +283,9 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
         } catch { /* The parent still reports process exit without private text. */ }
         process.exitCode = 1;
       });
+      const Database = require("better-sqlite3");
+      database = require(${JSON.stringify(path.join(ROOT, "db"))});
+      const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
       audit.ensurePendingAuditDatabase();
       fs.writeFileSync(${JSON.stringify(writerStartedPath)}, "started");
       const startDeadline = Date.now() + 15000;
