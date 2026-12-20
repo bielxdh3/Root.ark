@@ -1137,14 +1137,20 @@ class SyncObjectStore {
       throw new Error("Invalid persisted sync pause review state");
     }
     const bucket = ownRecord(ownRecord(user, "burstCounters"), pausedKey(deviceId));
-    const candidateSummary = validatePauseEvidenceSummary(Object.hasOwn(pause, "reviewSummary")
+    const hasReviewSummary = Object.hasOwn(pause, "reviewSummary");
+    const candidateSummary = validatePauseEvidenceSummary(hasReviewSummary
       ? pause.reviewSummary
       : summarizePauseEvidence(bucket, pausedAt, pause.windowMs));
     // Older stores could clip the device-wide event list independently of the
-    // per-object arrays after a threshold was lowered. Keep the pause
-    // reviewable, but mark contradictory evidence unavailable instead of
-    // returning a count set the CLI adapter must reject.
-    const summary = pauseEvidenceSummaryFitsEventCount(candidateSummary) ? candidateSummary : null;
+    // per-object arrays after a threshold was lowered. Pruning can also keep
+    // both lists consistent while leaving too few events to explain a legacy
+    // destructive-burst pause; mark either case unavailable.
+    const legacyBurstCountIsInconclusive = !hasReviewSummary
+      && pause.reason === "destructive_burst"
+      && candidateSummary !== null
+      && candidateSummary.destructiveEvents <= pause.limit;
+    const summary = pauseEvidenceSummaryFitsEventCount(candidateSummary)
+      && !legacyBurstCountIsInconclusive ? candidateSummary : null;
     return {
       protocolVersion: PROTOCOL_VERSION, deviceId, paused: true,
       reason: typeof pause.reason === "string" ? pause.reason.slice(0, 64) : "unknown",

@@ -304,6 +304,27 @@ test("#67 P3: pause review handles current and legacy evidence after reopening w
     /file-[1-5]\.txt|owner data|token|authorization/i);
 });
 
+test("#67 P3: pause review marks partially pruned legacy destructive-burst evidence unavailable", () => {
+  const pausedAt = Date.parse("2026-12-17T00:00:00.000Z");
+  const retainedEvents = [pausedAt - 1000, pausedAt - 500];
+  const store = Object.create(SyncObjectStore.prototype);
+  store.readSnapshot = () => ({ users: { alice: {
+    pausedDevices: { "d:device-a": {
+      pausedAt: new Date(pausedAt).toISOString(), reason: "destructive_burst", limit: 2, windowMs: 60000,
+    } },
+    burstCounters: { "d:device-a": {
+      events: [...retainedEvents], objects: { "o:object-a": [...retainedEvents] },
+    } },
+  } } });
+
+  assert.deepEqual(store.pauseReview("alice", "device-a"), {
+    protocolVersion: 2, deviceId: "device-a", paused: true,
+    reason: "destructive_burst", limit: 2, windowMs: 60000,
+    evidenceAvailable: false, destructiveEvents: 0, affectedObjectCount: 0,
+    affectedObjects: [], truncated: false,
+  });
+});
+
 test("#67: resume adapter refuses self-resume, unsafe ids, missing password and forged success", async () => {
   const requests = [];
   const adapter = createOpaqueSyncAdapter({ baseUrl: "https://example.invalid",
