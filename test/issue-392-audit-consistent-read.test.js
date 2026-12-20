@@ -14,10 +14,11 @@ const AUDIT_CHILD_STARTUP_TIMEOUT_MS = process.platform === "win32" ? 65_000 : 1
 const AUDIT_READ_TEST_TIMEOUT_MS = process.platform === "win32" ? 170_000 : 20_000;
 const CHILD_ERROR_TYPES = new Set(["AggregateError", "AssertionError", "Error", "EvalError",
   "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
-const CHILD_ERROR_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY", "SQLITE_LOCKED",
+const CHILD_ERROR_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_LOCKED",
   "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND",
   "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"]);
 const CHILD_ERROR_HINTS = [
+  ["SQLITE_BUSY", /SQLITE_BUSY|database is (?:locked|busy)/i],
   ["WINDOWS_ACL_TIMEOUT", /Windows chunk staging ACL validation timed out/],
   ["WINDOWS_ACL_REJECTED", /Windows chunk staging ACL validation failed/],
   ["WINDOWS_ACL_UNTRUSTED_PATH", /Untrusted principal can replace chunk staging path/],
@@ -51,8 +52,8 @@ function safeChildError(stderr) {
   };
 }
 
-function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "") {
-  const error = safeChildError(stderr);
+function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "", reportedError = null) {
+  const error = reportedError || safeChildError(stderr);
   let stateReads = "none";
   let paused = "none";
   let reportedErrorCode = error.errorCode;
@@ -86,6 +87,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
     const writerStartedPath = path.join(directory, "writer-started");
     const writerGoPath = path.join(directory, "writer-go");
     const writerBlockedPath = path.join(directory, "writer-blocked");
+    const writerFailurePath = path.join(directory, "writer-failure");
     const writerDeferReturnedPath = path.join(directory, "writer-defer-returned");
     const writerDonePath = path.join(directory, "writer-done");
     const seed = {
@@ -137,6 +139,28 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       const Database = require("better-sqlite3");
       const database = require(${JSON.stringify(path.join(ROOT, "db"))});
       const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
+      process.on("uncaughtException", (error) => {
+        const types = new Set(["AggregateError", "AssertionError", "Error", "EvalError", "RangeError",
+          "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
+        const codes = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT",
+          "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET",
+          "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
+          "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"]);
+        const message = String(error?.message || "");
+        const errorType = types.has(error?.name) ? error.name : "OTHER";
+        const errorCode = codes.has(error?.code) ? error.code : "OTHER";
+        const errorHint = /SQLITE_BUSY|database is (?:locked|busy)/i.test(message)
+          ? "SQLITE_BUSY"
+          : /Windows chunk staging ACL validation timed out/.test(message)
+            ? "WINDOWS_ACL_TIMEOUT"
+            : /Windows chunk staging ACL validation failed/.test(message)
+              ? "WINDOWS_ACL_REJECTED"
+              : "OTHER";
+        try {
+          fs.writeFileSync(${JSON.stringify(writerFailurePath)}, JSON.stringify({ errorType, errorCode, errorHint }));
+        } catch { /* The parent still reports process exit without private text. */ }
+        process.exitCode = 1;
+      });
       const db = database.getDb();
       const originalPrepare = Database.prototype.prepare;
       let paused = false;
@@ -266,7 +290,16 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       }
       if (!fs.existsSync(writerBlockedPath) && !fs.existsSync(writerDeferReturnedPath)
         && !fs.existsSync(writerDonePath)) {
-        reportAuditReadChildExit("writer_outcome", "writer", writer, writerError);
+        let writerFailure = null;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(writerFailurePath, "utf8"));
+          if (["NONE", "OTHER", ...CHILD_ERROR_TYPES].includes(parsed.errorType)
+            && ["NONE", "OTHER", ...CHILD_ERROR_CODES].includes(parsed.errorCode)
+            && ["NONE", "OTHER", ...CHILD_ERROR_HINTS.map(([hint]) => hint)].includes(parsed.errorHint)) {
+            writerFailure = parsed;
+          }
+        } catch { /* The writer may have exited before emitting its safe failure marker. */ }
+        reportAuditReadChildExit("writer_outcome", "writer", writer, writerError, "", writerFailure);
       }
       assert.ok(fs.existsSync(writerBlockedPath) || fs.existsSync(writerDeferReturnedPath)
         || fs.existsSync(writerDonePath), `the independent writer must report its defer attempt\n${writerError}`);

@@ -124,7 +124,7 @@ test("failed audit-read writer outcome exposes only bounded process state", () =
     "  ---",
     "  failureType: 'testCodeFailure'",
     "  error: |-",
-    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=writer_outcome child=writer exit=none signal=none errorType=NONE errorCode=NONE errorHint=WINDOWS_ACL_TIMEOUT stateReads=none paused=none",
+    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=writer_outcome child=writer exit=1 signal=none errorType=Error errorCode=SQLITE_BUSY errorHint=SQLITE_BUSY stateReads=none paused=none",
     "    UNTRUSTED_DIAGNOSTIC_TEXT",
     "  code: 'ERR_ASSERTION'",
     "  ...",
@@ -137,7 +137,7 @@ test("failed audit-read writer outcome exposes only bounded process state", () =
     "# todo 0",
   ].join("\n");
   const summary = summarizeFailedChildTests({ status: 1, stdout });
-  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=writer_outcome child=writer exit=none signal=none errorType=NONE errorCode=NONE errorHint=WINDOWS_ACL_TIMEOUT stateReads=none paused=none$/m);
+  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=writer_outcome child=writer exit=1 signal=none errorType=Error errorCode=SQLITE_BUSY errorHint=SQLITE_BUSY stateReads=none paused=none$/m);
   assert.doesNotMatch(summary, /UNTRUSTED_DIAGNOSTIC_TEXT|issue-392-audit-consistent-read\.test\.js|ROOTARK_ISSUE392_AUDIT_READ_V1/);
 });
 
