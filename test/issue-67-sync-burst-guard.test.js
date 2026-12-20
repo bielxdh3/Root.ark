@@ -482,7 +482,12 @@ test("issue 67 route: expiry and restore audit intents survive a committed write
     return options?.id;
   };
   let now = 10000;
-  const firstRun = await startServer(t, { storagePath, auditEvents, auditLogImpl });
+  const firstRun = await startServer(t, {
+    storagePath,
+    auditEvents,
+    auditLogImpl,
+    burstGuard: createSyncBurstGuard({ maxDestructive: 100, maxPerObject: 100, env: {} }),
+  });
   firstRun.route.store.now = () => now;
   firstRun.route.store.retentionMs = 1000;
   const key = crypto.randomBytes(32);
