@@ -1425,6 +1425,42 @@ test("folder-scoped pending cleanup cannot delete a same-named orphan from anoth
     "a same-named root upload cannot authorize deleting another folder's orphan");
 });
 
+test("periodic temp cleanup removes aged orphans while preserving active pending uploads", { timeout: 150_000 }, async (t) => {
+  const harness = await createHarness(t, { uploaderPermissions: { listPending: true } });
+  const session = await login(harness.port, "uploader", harness.password);
+  const activeName = "active-pending-upload.txt";
+  const activePath = path.join(harness.dir, "temp", activeName);
+  const orphanPath = path.join(harness.dir, "temp", "orphan.upload");
+  const incomingDirectory = path.join(harness.dir, "temp", ".incoming");
+  const incomingPath = path.join(incomingDirectory, `${Date.now()}-0123456789abcdef.upload`);
+  const activeBytes = Buffer.from("registered pending upload remains available");
+  fs.writeFileSync(activePath, activeBytes);
+  fs.writeFileSync(orphanPath, "stale orphan upload temporary");
+  fs.mkdirSync(incomingDirectory, { recursive: true });
+  fs.writeFileSync(incomingPath, "active incoming upload remains staged");
+
+  const activeTime = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  const orphanTime = new Date(Date.now() - 6 * 60 * 1000);
+  fs.utimesSync(activePath, activeTime, activeTime);
+  fs.utimesSync(orphanPath, orphanTime, orphanTime);
+  fs.writeFileSync(path.join(harness.dir, "data", "pending-uploads.json"), JSON.stringify({
+    [`root/${activeName}`]: { folderId: "root", fileName: activeName, uploadedBy: "uploader" },
+  }));
+
+  const repair = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
+  assert.equal(repair.status, 200, repair.body);
+  assert.equal(fs.existsSync(orphanPath), true, "owner repair does not perform global orphan cleanup");
+  assert.deepEqual(fs.readFileSync(activePath), activeBytes);
+
+  const deadline = Date.now() + 70_000;
+  while (fs.existsSync(orphanPath) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(fs.existsSync(orphanPath), false, "periodic maintenance removes aged orphan uploads");
+  assert.deepEqual(fs.readFileSync(activePath), activeBytes, "registered pending uploads remain untouched");
+  assert.equal(fs.existsSync(incomingPath), true, "active incoming uploads remain staged");
+});
+
 test("upload and naming routes reject Windows device names", { timeout: 60_000 }, async (t) => {
   const harness = await createHarness(t, { uploaderPermissions: { createFolders: true } });
   const session = await login(harness.port, "uploader", harness.password);

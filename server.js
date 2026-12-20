@@ -13687,7 +13687,6 @@ app.post("/pending/repair", pendingRepairRateLimit, authenticate, async (req, re
   if (!folder) return;
   const repairOptions = { folderId: folder.id, owner: req.user.username };
   await repairCompressedTempUploads(folder.tempDir, repairOptions);
-  cleanupOrphanTempUploads(folder.tempDir, repairOptions);
   return res.json({ message: "Uploads pendentes verificados" });
 });
 
@@ -14402,6 +14401,11 @@ setInterval(() => {
     console.error("[chunk-upload] expiry sweep failed:", sanitizeLogValue(error.message));
   });
 }, CHUNK_UPLOAD_SESSION_SWEEP_INTERVAL_MS);
+setInterval(() => {
+  void restoreRequestGate.run(() => cleanupOrphanTempUploads()).catch((error) => {
+    console.error("Falha ao limpar uploads temporarios orfaos:", sanitizeLogValue(error.message));
+  });
+}, 60 * 1000);
 setInterval(() => { void restoreRequestGate.run(() => cleanupIncomingUploads()); }, 60 * 1000);
 const listenForRequests = () => {
   const onListening = () => {
