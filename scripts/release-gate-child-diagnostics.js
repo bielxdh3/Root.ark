@@ -214,4 +214,4 @@ function summarizeFailedChildTests(child = {}) {
     + (backupRestoreOutput ? `\n${backupRestoreOutput}` : "")).slice(0, backupRestoreOutput ? 10_000 : 3000);
 }
 
-module.exports = { summarizeUnrecognizedChild, summarizeFailedChildTests };
+module.exports = { backupRestoreChildOutput, summarizeUnrecognizedChild, summarizeFailedChildTests };
