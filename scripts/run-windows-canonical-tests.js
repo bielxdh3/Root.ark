@@ -50,6 +50,7 @@ const ISSUE65_FIXTURE_TITLE_HASH = hash(ISSUE65_FIXTURE_TITLE);
 const ISSUE65_FIXTURE_PATH_HASH = hash(ISSUE65_FIXTURE_PATH);
 const BACKUP_RESTORE_TEST_PATH_HASH = hash("test/backup-restore-transaction-boundary.test.js");
 const ISSUE65_FIXTURE_DIAGNOSTIC = /^# ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_FILE_OPEN code=ENOENT fixtureId=([a-f0-9]{16})$/;
+const ISSUE65_FIXTURE_DIFF_DIAGNOSTIC = /^# ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_DIFF kind=(added|removed|modified) paths=([A-Za-z0-9._/,-]{1,1200}) more=(0|[1-9]\d{0,3})$/;
 const ISSUE392_AUDIT_TEMP_TITLE_HASH = hash("issue 392 audit fixture does not reuse an existing temp directory");
 const ISSUE392_AUDIT_TEMP_PATH_HASH = hash("test/issue-392-audit-temp-directory.test.js");
 const BACKUP_POLICY_RENAME_TITLE_HASH = hash("abrupt exit after provider-orphan policy rename restores the prior pair before provider work and listener resume");
@@ -168,6 +169,24 @@ function parseIssue65FixtureEntryDiagnostic(line, pending) {
   const match = typeof line === "string" && line.length <= 150
     ? ISSUE65_FIXTURE_DIAGNOSTIC.exec(line) : null;
   return match ? { stage: "SNAPSHOT_FILE_OPEN", code: "ENOENT", fixtureId: match[1] } : null;
+}
+
+function parseIssue65FixtureSnapshotDiffDiagnostic(line, pending) {
+  if (!pending || pending.nameHash !== ISSUE65_FIXTURE_TITLE_HASH
+    || pending.pathHash !== ISSUE65_FIXTURE_PATH_HASH) return null;
+  const match = typeof line === "string" && line.length <= 1400
+    ? ISSUE65_FIXTURE_DIFF_DIAGNOSTIC.exec(line) : null;
+  if (!match) return null;
+  const paths = match[2].split(",");
+  if (paths.length === 1 && paths[0] === "unclassified")
+    return { kind: match[1], paths, more: Number(match[3]) };
+  if (paths.length > 8 || paths.some((value) => {
+    const parts = value.split("/");
+    return !/^(?:uploads|temp|data)$/.test(parts[0]) || parts.length > 9
+      || parts.slice(1).some((part) => !/^[A-Za-z0-9._-]{1,160}$/.test(part)
+        || part === "." || part === "..");
+  })) return null;
+  return { kind: match[1], paths, more: Number(match[3]) };
 }
 // Only a complete, trailing TAP directive token excuses "not ok". Node's
 // TAP emitter preserves whitespace-only reasons (todo: " " -> "# TODO  ").
@@ -288,6 +307,9 @@ function createTapProgressRecorder(write) {
         ? ` edgeStage=${pending.edge.stage} edgeError=${pending.edge.code}` : "";
       const fixture = pending.fixtureEntry
         ? ` fixtureStage=${pending.fixtureEntry.stage} fixtureError=${pending.fixtureEntry.code} fixtureId=${pending.fixtureEntry.fixtureId}` : "";
+      const fixtureDiff = pending.fixtureDiff
+        ? ` fixtureDiffKind=${pending.fixtureDiff.kind} fixtureDiffPaths=${pending.fixtureDiff.paths.join(",")}`
+          + ` fixtureDiffMore=${pending.fixtureDiff.more}` : "";
       const accountRecreation = pending.accountRecreation
         ? ` groupRecreationStage=${pending.accountRecreation.stage} groupRecreationError=${pending.accountRecreation.code}` : "";
       const accountRecreationChild = pending.accountRecreationChild
@@ -309,7 +331,7 @@ function createTapProgressRecorder(write) {
       const assertion = pending.assertionLine === null ? "" : ` assertionLine=${pending.assertionLine}`;
       const message = pending.messageHash ? ` errorSha256=${pending.messageHash}` : "";
       const operator = pending.operator ? ` operator=${pending.operator}` : "";
-      write(`FAIL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} failureType=${pending.failureType} code=${pending.code} category=${category}${moduleExit}${location}${assertion}${message}${operator}${acl}${edge}${fixture}${accountRecreation}${accountRecreationChild}`);
+      write(`FAIL detail index=${pending.index} nameSha256=${pending.nameHash} testPathSha256=${pending.pathHash} failureType=${pending.failureType} code=${pending.code} category=${category}${moduleExit}${location}${assertion}${message}${operator}${acl}${edge}${fixture}${fixtureDiff}${accountRecreation}${accountRecreationChild}`);
       detailed++;
     } else if (pending.acl && verifiedAclOverflowDetails < 4) {
       // Numerous unrelated failed tests must not suppress the bounded, strictly
@@ -634,6 +656,8 @@ function createTapProgressRecorder(write) {
           && edge.caseId === "ISSUE63_REPLACEMENT")) pending.edge = edge;
         const fixtureEntry = parseIssue65FixtureEntryDiagnostic(line, pending);
         if (fixtureEntry) pending.fixtureEntry = fixtureEntry;
+        const fixtureDiff = parseIssue65FixtureSnapshotDiffDiagnostic(line, pending);
+        if (fixtureDiff) pending.fixtureDiff = fixtureDiff;
         const accountRecreation = parseIssue394AccountRecreateDiagnostic(line, pending);
         if (accountRecreation) pending.accountRecreation = accountRecreation;
         const accountRecreationChild = parseIssue394AccountRecreateChildDiagnostic(line, pending);

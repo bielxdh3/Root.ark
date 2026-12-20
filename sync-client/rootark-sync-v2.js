@@ -732,6 +732,46 @@ async function resume(options = {}) {
   return outcome;
 }
 
+async function reviewPause(options = {}) {
+  assertPlainDataObject(options, "Sync pause review options");
+  for (const key of nativeObjectKeys(options)) {
+    if (key !== "config" && key !== "device-id") {
+      throw new Error("Unsupported pause review option");
+    }
+  }
+  const deviceId = ownDataValue(options, "device-id");
+  if (typeof deviceId !== "string" || !regexTest(/^[A-Za-z0-9._:-]{1,160}$/, deviceId)) {
+    throw new Error("Valid --device-id is required");
+  }
+  const config = readPrivateV2Config(path.resolve(options.config || DEFAULT_CONFIG));
+  if (!config || typeof config.serverUrl !== "string" || !config.serverUrl
+    || typeof config.username !== "string" || !config.username
+    || typeof config.token !== "string" || !config.token
+    || typeof config.deviceId !== "string"
+    || !regexTest(/^[A-Za-z0-9._:-]{1,160}$/, config.deviceId)) {
+    throw new Error("Pause review requires private Sync v2 serverUrl, username, token and deviceId");
+  }
+  if (deviceId === config.deviceId) throw new Error("Paused device cannot review itself");
+  const adapter = createOpaqueSyncAdapter({
+    baseUrl: normalizeTrustedSyncServerUrl(config.serverUrl),
+    fetchImpl: (url, request = {}) => fetch(url, { ...request,
+      headers: { ...request.headers, Authorization: `Bearer ${config.token}` },
+    }),
+  });
+  let outcome;
+  try { outcome = await adapter.pauseReview(deviceId); }
+  catch (error) {
+    if (Number.isInteger(error?.status)) throw new Error(`Sync pause review denied (HTTP ${error.status})`);
+    throw new Error("Sync pause review failed; no credentials disclosed");
+  }
+  console.log(nativeCanonicalJson(outcome));
+  return outcome;
+}
+
+async function reviewPauseFromCli(argv) {
+  return reviewPause(args(argv));
+}
+
 async function resumeFromCli(argv) {
   return resume(args(argv, true));
 }
@@ -762,7 +802,10 @@ if (require.main === module) {
     [(error) => { console.error(`Sync restore failed: ${error.message}`); process.exitCode = 1; }]);
   else if (command === "resume") nativeReflectApply(nativePromiseCatch, resumeFromCli(rest),
     [(error) => { console.error(`Sync resume failed: ${error.message}`); process.exitCode = 1; }]);
+  else if (command === "review-pause") nativeReflectApply(nativePromiseCatch, reviewPauseFromCli(rest),
+    [(error) => { console.error(`Sync pause review failed: ${error.message}`); process.exitCode = 1; }]);
   else console.log("Root.ark Sync v2\n\nUse: npm run sync:start -- --config .rootark-sync.json --once\nOr: node sync-client/rootark-sync-v2.js history --config <private-config> --object-id <id>\nOr: node sync-client/rootark-sync-v2.js preview --config <private-config> --object-id <id> --version-id <id> (requires independently injected custody and current grant; never mutates files)\nOr: node sync-client/rootark-sync-v2.js preview-plan --config <private-config> --plan-stdin (JSON array of up to 32 {objectId,versionId}; independent custody required; never mutates)\nOr: node sync-client/rootark-sync-v2.js restore --config <private-config> --object-id <id> --version-id <id> (requires signing keys and authorized historical evidence)\nOr: node sync-client/rootark-sync-v2.js resume --config <private-config> --device-id <paused-device-id> --credentials-stdin (pipe private JSON {password,code?} from a separate trusted device)"
+    + "\nOr: node sync-client/rootark-sync-v2.js review-pause --config <private-config> --device-id <paused-device-id> (read-only opaque destructive-change summary from a separate trusted device)"
     + "\nFiles On-Demand:\n"
     + "  node sync-client/rootark-sync-v2.js browse --config <private-config> [--limit 64] [--cursor <nextCursor>]\n"
     + "  node sync-client/rootark-sync-v2.js hydrate --config <private-config> --path relative/file\n"
@@ -775,4 +818,4 @@ if (require.main === module) {
 module.exports = { args, fileKeyResolver, normalizeTrustedDevicePolicy,
   trustedAtomicBatchWitnessOptions, assertPinnedStrictLocalDeviceIdentity,
   syncCycleReport, assertOneShotSyncComplete,
-  start, history, resume, readResumeCredentials, previewPlan, readHistoricalRestorePlanInput };
+  start, history, resume, reviewPause, readResumeCredentials, previewPlan, readHistoricalRestorePlanInput };

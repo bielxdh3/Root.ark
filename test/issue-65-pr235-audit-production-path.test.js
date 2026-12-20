@@ -89,6 +89,18 @@ test("strict reserved sync writer defers failed login audit through durable repo
   assert.equal(state.legacyArchiveWrites.length, 0);
 });
 
+test("stable recovery audit IDs make delivery retries idempotent", () => {
+  const state = fixture({ database: false });
+  const options = { id: "sync-recovery-event-1", timestamp: "2026-12-20T00:00:00.000Z" };
+  const event = ["sync.recovery.expired", { username: "fixture", role: "user" },
+    { type: "sync_device", id: "device-a" }, "expire", "success",
+    { objectId: "object-a", versionCount: 1 }, options];
+  assert.equal(state.audit(...event), options.id);
+  assert.equal(state.audit(...event), options.id);
+  assert.equal(state.events.length, 1, "re-delivery must not append a duplicate JSON audit record");
+  assert.equal(state.writes.length, 1, "an exact retry must not rewrite the audit history");
+});
+
 test("SQLite retention archives both aged and count-evicted events in durable sidecar", () => {
   const now = Date.parse("2026-11-02T00:00:00Z");
   const state = fixture({ now, seed: [
