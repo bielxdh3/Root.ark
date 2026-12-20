@@ -174,7 +174,7 @@ function currentPublicShareRevokeHandler({ publicLinksRepository, publicLinksFil
   assert.notEqual(routeEnd, -1, "missing public-share management revoke route boundary");
   const functions = [
     extractNextFunction(serverSource, "function publicShareTokenDigest(token) {"),
-    extractNextFunction(serverSource, "function publicShareManagementId(tokenOrDigest) {"),
+    extractNextFunction(serverSource, "function publicShareManagementId(tokenOrDigest, link = null) {"),
     extractNextFunction(serverSource, "function publicLinkJsonKey(tokenOrDigest) {"),
     extractNextFunction(serverSource, "function publicLinkEntryKey(entries, token) {"),
     extractNextFunction(serverSource, "function loadPublicLinksFile(filePath) {"),

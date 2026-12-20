@@ -1260,9 +1260,12 @@ function publicShareTokenDigest(token) {
   return crypto.createHash("sha256").update(String(token || ""), "utf8").digest("hex");
 }
 
-function publicShareManagementId(tokenOrDigest) {
+function publicShareManagementId(tokenOrDigest, link = null) {
   if (/^C[a-f0-9]{47}$/.test(tokenOrDigest || "")) return null;
   if (/^[a-f0-9]{48}$/i.test(tokenOrDigest || "")) return publicShareTokenDigest(tokenOrDigest);
+  if (/^L[a-f0-9]{64}$/.test(tokenOrDigest || "")) {
+    return /^[a-f0-9]{64}$/.test(link?.managementId || "") ? link.managementId : tokenOrDigest.slice(1);
+  }
   return /^[a-f0-9]{64}$/.test(tokenOrDigest || "") ? tokenOrDigest : null;
 }
 
@@ -1280,7 +1283,7 @@ function publicLinkJsonKey(tokenOrDigest) {
   // case-insensitive legacy hexadecimal token pattern.
   if (/^C[a-f0-9]{47}$/.test(unmarked)) return publicLinkStorageKey(unmarked);
   if (/^[a-f0-9]{48}$/i.test(unmarked)) return publicShareTokenDigest(unmarked);
-  if (/^[a-f0-9]{64}$/.test(unmarked) || /^C[a-f0-9]{64}$/.test(unmarked)) return unmarked;
+  if (/^(?:L|C)?[a-f0-9]{64}$/.test(unmarked)) return unmarked;
   return null;
 }
 
@@ -1291,6 +1294,12 @@ function publicLinkEntryKey(entries, token) {
   const markedKey = `$${token}`;
   if (Object.hasOwn(entries, markedKey)) return markedKey;
   if (Object.hasOwn(entries, token)) return token;
+  const storageKey = publicLinkStorageKey(token);
+  if (storageKey && Object.hasOwn(entries, storageKey)) return storageKey;
+  if (/^[a-f0-9]{48}$/i.test(token || "")) {
+    const legacyDigest = publicShareTokenDigest(token);
+    if (Object.hasOwn(entries, legacyDigest)) return legacyDigest;
+  }
   return jsonKey && Object.hasOwn(entries, jsonKey) ? jsonKey : null;
 }
 
@@ -1405,14 +1414,21 @@ function loadPublicLinks() {
         return entries;
       }
       const recordedJsonKeys = new Set([
-        ...Object.keys(entries).map(publicLinkJsonKey).filter(Boolean),
+        ...Object.entries(entries).flatMap(([token, link]) => [
+          publicLinkJsonKey(token), publicShareManagementId(token, link),
+        ]).filter(Boolean),
         ...revokedJsonKeys,
       ]);
       const unrecordedFallbackEntries = Object.fromEntries(
-        Object.entries(fallbackEntries || {}).filter(([token]) => {
-          if (publicLinkStorageKey(token)) return !recordedTokens.has(token);
+        Object.entries(fallbackEntries || {}).filter(([token, link]) => {
+          const managementId = publicShareManagementId(token, link);
+          if (publicLinkStorageKey(token)) {
+            return !recordedTokens.has(token) && !(managementId
+              && (recordedTokens.has(managementId) || recordedJsonKeys.has(managementId)));
+          }
           const jsonKey = publicLinkJsonKey(token);
-          return Boolean(jsonKey && !recordedJsonKeys.has(jsonKey));
+          return Boolean(jsonKey && !recordedJsonKeys.has(jsonKey)
+            && !(managementId && recordedJsonKeys.has(managementId)));
         })
       );
       return { ...unrecordedFallbackEntries, ...entries };
@@ -1455,7 +1471,9 @@ function savePublicLinks(entries = {}, options = {}) {
   let removedFallbackEntries = {};
   if (shouldUseDatabase() && shouldReadJsonFallback() && fs.existsSync(PUBLIC_LINKS_FILE)) {
     const priorFallbackEntries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
-    const activeJsonKeys = new Set(Object.keys(normalizedEntries).map(publicLinkJsonKey).filter(Boolean));
+    const activeJsonKeys = new Set(Object.entries(normalizedEntries).flatMap(([token, link]) => [
+      publicLinkJsonKey(token), publicShareManagementId(token, link),
+    ]).filter(Boolean));
     removedFallbackEntries = Object.fromEntries(
       Object.entries(priorFallbackEntries || {}).filter(([token]) => {
         const jsonKey = publicLinkJsonKey(token);
@@ -1466,7 +1484,9 @@ function savePublicLinks(entries = {}, options = {}) {
   if (shouldUseDatabase()) {
     const repositoryEntries = Object.fromEntries(Object.entries(normalizedEntries).map(([token, link]) => {
       const rawToken = token.startsWith("$") ? token.slice(1) : token;
-      return [rawToken, withSharePasswordSessionTokenTransition(rawToken, link)];
+      const managementId = publicShareManagementId(rawToken, link);
+      return [rawToken, withSharePasswordSessionTokenTransition(rawToken, managementId && !link.managementId
+        ? { ...link, managementId } : link)];
     }));
     publicLinksRepository.savePublicLinks(repositoryEntries, {
       removedEntries: removedFallbackEntries,
@@ -13514,6 +13534,7 @@ const createPublicShare = async (req, res) => {
     createdAt: new Date().toISOString(),
     expiresAt,
     createdBy: req.user.username,
+    ...(!isCapability ? { managementId: publicShareManagementId(shareToken) } : {}),
     views: 0,
     maxViews,
     downloads: 0,
@@ -13776,7 +13797,7 @@ app.delete("/share/capabilities/:token", shareRateLimit, (_req, res) =>
 app.get("/share/manage", shareRateLimit, authenticate, requirePermission("listFiles"), (req, res) => {
   const shares = Object.entries(loadPublicLinks()).flatMap(([tokenOrDigest, link]) => {
     if (!link || link.shareKind === "capability-v1" || link.createdBy !== req.user.username) return [];
-    const id = publicShareManagementId(tokenOrDigest);
+    const id = publicShareManagementId(tokenOrDigest, link);
     if (!id) return [];
     return [{
       id,
@@ -13800,7 +13821,7 @@ app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission(
   const match = Object.entries(entries).find(([tokenOrDigest, link]) =>
     link?.shareKind !== "capability-v1"
       && link?.createdBy === req.user.username
-      && publicShareManagementId(tokenOrDigest) === shareId);
+      && publicShareManagementId(tokenOrDigest, link) === shareId);
   if (!match) return res.status(404).json({ error: "Link indisponivel." });
 
   const [tokenOrDigest, link] = match;
@@ -13818,7 +13839,7 @@ app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission(
           const candidate = fallbackKey ? fallbackEntries[fallbackKey] : null;
           if (candidate && candidate.shareKind !== "capability-v1"
             && candidate.createdBy === req.user.username
-            && publicShareManagementId(fallbackKey) === shareId) {
+            && publicShareManagementId(fallbackKey, candidate) === shareId) {
             fallbackLink = candidate;
           }
         }
@@ -13826,7 +13847,7 @@ app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission(
     } catch {
       // The repository can revoke an active SQLite row without the fallback file.
     }
-    const revoked = publicLinksRepository.revokePublicLink(shareId, req.user.username, fallbackLink);
+    const revoked = publicLinksRepository.revokePublicLink(shareId, req.user.username, fallbackLink, tokenOrDigest);
     if (revoked.status !== "ok") return res.status(404).json({ error: "Link indisponivel." });
     broadcastDataChanged("shares");
   } else {

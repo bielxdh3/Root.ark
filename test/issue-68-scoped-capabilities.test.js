@@ -9,7 +9,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 const { capabilityStorageKey } = require("../db/capabilityTokenStorage");
-const { publicShareEntryKey, publicShareTokenDigest, readPublicShareLink } = require("./support/publicShareJson");
+const { publicShareEntryKey, publicShareJsonKey, readPublicShareLink } = require("./support/publicShareJson");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -20,7 +20,7 @@ const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4
 const DENIED = "Operacao nao permitida por este link.";
 const ALL_OPERATIONS = ["view", "preview", "download"];
 
-const publicShareId = publicShareTokenDigest;
+const publicShareId = publicShareJsonKey;
 
 function getReportedPort(output) {
   const match = output.match(/Servidor rodando em http:\/\/(?:\[[^\]]+\]|[^/\s:]+):(\d+)/);
