@@ -91,6 +91,30 @@ test("failed audit-read child output is reduced to allowlisted readiness fields"
   assert.doesNotMatch(summary, /UNTRUSTED_DIAGNOSTIC_TEXT|issue-392-audit-consistent-read\.test\.js|ROOTARK_ISSUE392_AUDIT_READ_V1/);
 });
 
+test("failed audit-read writer outcome exposes only bounded process state", () => {
+  const stdout = [
+    "TAP version 13",
+    "not ok 1 - issue 392 audit reads reserve the chain and sidecar while a concurrent event is deferred",
+    "  ---",
+    "  failureType: 'testCodeFailure'",
+    "  error: |-",
+    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=writer_outcome child=writer exit=none signal=none errorType=NONE errorCode=NONE stateReads=none paused=none",
+    "    UNTRUSTED_DIAGNOSTIC_TEXT",
+    "  code: 'ERR_ASSERTION'",
+    "  ...",
+    "1..1",
+    "# tests 1",
+    "# pass 0",
+    "# fail 1",
+    "# cancelled 0",
+    "# skipped 0",
+    "# todo 0",
+  ].join("\n");
+  const summary = summarizeFailedChildTests({ status: 1, stdout });
+  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=writer_outcome child=writer exit=none signal=none errorType=NONE errorCode=NONE stateReads=none paused=none$/m);
+  assert.doesNotMatch(summary, /UNTRUSTED_DIAGNOSTIC_TEXT|issue-392-audit-consistent-read\.test\.js|ROOTARK_ISSUE392_AUDIT_READ_V1/);
+});
+
 test("issue 392 audit fixture does not reuse an existing temp directory", { timeout: AUDIT_FIXTURE_TEST_TIMEOUT_MS }, () => {
   // The canonical Windows runner points TEMP/TMP at an ACL-verified disposable root.
   const tempRoot = process.env.ROOTARK_TEST_TMP_DIR || os.tmpdir();

@@ -241,6 +241,10 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
         && Date.now() < writerOutcomeDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
+      if (!fs.existsSync(writerBlockedPath) && !fs.existsSync(writerDeferReturnedPath)
+        && !fs.existsSync(writerDonePath)) {
+        reportAuditReadChildExit("writer_outcome", "writer", writer, writerError);
+      }
       assert.ok(fs.existsSync(writerBlockedPath) || fs.existsSync(writerDeferReturnedPath)
         || fs.existsSync(writerDonePath), `the independent writer must report its defer attempt\n${writerError}`);
       assert.ok(fs.existsSync(writerBlockedPath),

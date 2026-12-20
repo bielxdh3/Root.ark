@@ -116,10 +116,10 @@ function summarizeUnrecognizedChild(child = {}) {
 function summarizeIssue392AuditReadDiagnostic(child = {}) {
   const stdout = typeof child.stdout === "string" ? child.stdout : "";
   if (child.status === 0 || stdout.length > 16 * 1024 * 1024) return "";
-  const marker = /(?:^|\r?\n)[ \t]*#?[ \t]*ROOTARK_ISSUE392_AUDIT_READ_V1 stage=(writer_startup|reader_ready) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)(?=\r?\n|$)/.exec(stdout);
+  const marker = /(?:^|\r?\n)[ \t]*#?[ \t]*ROOTARK_ISSUE392_AUDIT_READ_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)(?=\r?\n|$)/.exec(stdout);
   if (!marker) return "";
   const [, stage, childName, rawExit, signal, rawErrorType, rawErrorCode, rawStateReads, paused] = marker;
-  if ((stage === "writer_startup" && childName !== "writer")
+  if (((stage === "writer_startup" || stage === "writer_outcome") && childName !== "writer")
     || (stage === "reader_ready" && childName !== "reader")) return "";
   const exitCode = rawExit === "none" ? "none" : Number(rawExit);
   const stateReads = rawStateReads === "none" ? "none" : Number(rawStateReads);
