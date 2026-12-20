@@ -835,7 +835,7 @@ class SyncObjectStore {
           user.pausedDevices[pausedKey(input.deviceId)] = {
             pausedAt: new Date(at).toISOString(), pauseNonce: crypto.randomUUID(),
             reason: burst.reason,
-            limit, windowMs: burst.windowMs,
+            limit, limitKnown: true, windowMs: burst.windowMs,
             reviewSummary: summarizePauseEvidence(
               ownRecord(user.burstCounters, pausedKey(input.deviceId)), at, burst.windowMs),
           };
@@ -970,7 +970,7 @@ class SyncObjectStore {
               pausedAt: new Date(at).toISOString(),
               pauseNonce: crypto.randomUUID(),
               reason: burst.reason,
-              limit, windowMs: burst.windowMs,
+              limit, limitKnown: true, windowMs: burst.windowMs,
               reviewSummary: summarizePauseEvidence(
                 ownRecord(user.burstCounters, pausedKey(input.deviceId)), at, burst.windowMs),
             });
@@ -1151,10 +1151,11 @@ class SyncObjectStore {
       && candidateSummary.destructiveEvents <= pause.limit;
     const summary = pauseEvidenceSummaryFitsEventCount(candidateSummary)
       && !legacyBurstCountIsInconclusive ? candidateSummary : null;
+    const limit = pause.reason === "object_burst" && pause.limitKnown !== true ? null : pause.limit;
     return {
       protocolVersion: PROTOCOL_VERSION, deviceId, paused: true,
       reason: typeof pause.reason === "string" ? pause.reason.slice(0, 64) : "unknown",
-      limit: pause.limit, windowMs: pause.windowMs,
+      limit, windowMs: pause.windowMs,
       evidenceAvailable: summary !== null,
       destructiveEvents: summary?.destructiveEvents || 0,
       affectedObjectCount: summary?.affectedObjectCount || 0,

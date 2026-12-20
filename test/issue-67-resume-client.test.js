@@ -388,6 +388,20 @@ test("#67 P3: pause-review adapter accepts capacity-triggered pause reviews", as
   assert.deepEqual(await adapter.pauseReview("device-a"), expected);
 });
 
+test("#67 P3: pause-review adapter accepts an unknown threshold for a legacy object-burst pause", async () => {
+  const expected = {
+    protocolVersion: 2, deviceId: "device-a", paused: true,
+    reason: "object_burst", limit: null, windowMs: 60000,
+    evidenceAvailable: false, destructiveEvents: 0, affectedObjectCount: 0,
+    affectedObjects: [], truncated: false,
+  };
+  const adapter = createOpaqueSyncAdapter({ baseUrl: "https://example.invalid",
+    fetchImpl: async () => new Response(JSON.stringify(expected),
+      { status: 200, headers: { "content-type": "application/json" } }),
+  });
+  assert.deepEqual(await adapter.pauseReview("device-a"), expected);
+});
+
 test("#67: pause-review adapter reports when legacy pause evidence is unavailable", async () => {
   const payload = {
     protocolVersion: 2, deviceId: "device-a", paused: true,

@@ -284,6 +284,34 @@ test("issue 67 pause review: object-burst reason reports the per-object threshol
   }
 });
 
+test("issue 67 P3: legacy object-burst pause review hides an unrecoverable threshold and preserves the pause", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-legacy-object-review-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const { port, route } = await startServer(t, {
+    storagePath: path.join(dir, "objects.json"),
+    burstGuard: createSyncBurstGuard({ maxDestructive: 200, maxPerObject: 16, windowMs: 600000, env: {} }),
+  });
+  await route.store.transact((next) => {
+    const user = route.store.user(next, "alice");
+    user.pausedDevices ||= {};
+    user.pausedDevices["d:device-a"] = {
+      pausedAt: "2026-12-20T12:00:00.000Z", pauseNonce: "legacy-pause",
+      reason: "object_burst", limit: 200, windowMs: 600000,
+    };
+  });
+
+  const response = await fetch(`http://127.0.0.1:${port}/sync/v1/devices/device-a/pause-review`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    protocolVersion: 2, deviceId: "device-a", paused: true,
+    reason: "object_burst", limit: null, windowMs: 600000,
+    evidenceAvailable: false, destructiveEvents: 0, affectedObjectCount: 0,
+    affectedObjects: [], truncated: false,
+  });
+  assert.equal(route.store.isDevicePaused("alice", "device-a"), true,
+    "pause review must not release the legacy pause");
+});
+
 test("issue 67 pause review keeps evidence after capacity pruning expires the live bucket", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-pause-evidence-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));

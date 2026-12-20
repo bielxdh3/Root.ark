@@ -404,7 +404,8 @@
           ? Boolean(payload.destructiveEvents || payload.affectedObjectCount)
           : payload.evidenceAvailable;
         if (!new Set(["destructive_burst", "object_burst", "capacity_limit", "unknown"]).has(payload.reason)
-          || !Number.isSafeInteger(payload.limit) || payload.limit < 1
+          || (payload.limit === null ? payload.reason !== "object_burst"
+            : !Number.isSafeInteger(payload.limit) || payload.limit < 1)
           || !Number.isSafeInteger(payload.windowMs) || payload.windowMs < 1
           || typeof evidenceAvailable !== "boolean"
           || !Number.isSafeInteger(payload.destructiveEvents) || payload.destructiveEvents < 0
