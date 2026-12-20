@@ -34,6 +34,40 @@ test("failed canonical child emits only bounded existing name and path hashes, n
   assert.match(source, /record\(name, "FAIL", `exit \$\{result\.status \?\? "unknown"\}`\)/);
 });
 
+test("backup restore child diagnostics are shown only for the allowlisted failed test", () => {
+  const name = "restart rolls back crashes inside quarantine journal and commit boundaries";
+  const file = "test/backup-restore-transaction-boundary.test.js";
+  const sha = (input) => createHash("sha256").update(input).digest("hex").slice(0, 24);
+  const stdout = ["TAP version 13", `not ok 391 - ${name}`, "  ---",
+    `  location: 'C:\\runner\\repo\\${file.replaceAll("/", "\\\\")}:3794:1'`,
+    "  failureType: 'testCodeFailure'", "  code: 'ERR_ASSERTION'", "  ...",
+    "1..391", "# tests 391", "# pass 390", "# fail 1", "# cancelled 0", "# skipped 0", "# todo 0"].join("\n");
+  const childOutput = "ROOTARK_BACKUP_RESTORE_CHILD_OUTPUT_V1 " + JSON.stringify({
+    version: 1, stage: "restore.quarantine.journal.persisted", status: 1,
+    signal: null, spawnErrorCode: null,
+    stderr: "AssertionError [ERR_ASSERTION]: injected child failure",
+    stdout: "synthetic child stdout",
+  });
+  const output = summarizeFailedChildTests({ status: 1, stdout, stderr: childOutput });
+  assert.match(output, /BACKUP_RESTORE_CHILD_OUTPUT_V1 stage=restore\.quarantine\.journal\.persisted status=1/);
+  assert.match(output, /BACKUP_RESTORE_CHILD_STDERR_BEGIN[\s\S]*injected child failure[\s\S]*BACKUP_RESTORE_CHILD_STDERR_END/);
+  assert.match(output, /BACKUP_RESTORE_CHILD_STDOUT_BEGIN[\s\S]*synthetic child stdout[\s\S]*BACKUP_RESTORE_CHILD_STDOUT_END/);
+  assert.match(output, new RegExp(`nameSha256=${sha(name)}`));
+  assert.match(output, new RegExp(`testPathSha256=${sha(file)}`));
+
+  const unrelated = summarizeFailedChildTests({ status: 1,
+    stdout: stdout.replace(name, "unrelated test failure"), stderr: childOutput });
+  assert.doesNotMatch(unrelated, /BACKUP_RESTORE_CHILD_STDOUT_BEGIN/);
+
+  const poisonedOutput = childOutput.replace("synthetic child stdout", "password=synthetic-secret");
+  const unsafe = summarizeFailedChildTests({ status: 1, stdout, stderr: poisonedOutput });
+  assert.doesNotMatch(unsafe, /synthetic-secret|BACKUP_RESTORE_CHILD_STDOUT_BEGIN/);
+
+  const privatePathOutput = childOutput.replace("synthetic child stdout", "C:\\\\private\\\\runner\\\\fixture.js:1");
+  const privatePath = summarizeFailedChildTests({ status: 1, stdout, stderr: privatePathOutput });
+  assert.doesNotMatch(privatePath, /private\\\\runner|BACKUP_RESTORE_CHILD_STDOUT_BEGIN/);
+});
+
 test("failure hashes are diagnostic-only, bounded, and absent for successful or non-TAP children", () => {
   assert.equal(summarizeFailedChildTests({ status: 0, stdout: "TAP version 13\nnot ok 1 - poisoned" }), "");
   assert.equal(summarizeFailedChildTests({ status: 1, stdout: "arbitrary child output" }), "");

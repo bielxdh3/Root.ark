@@ -14,6 +14,20 @@ const SPAWN_ERRORS = new Set(["EACCES", "EAGAIN", "EINTR", "EMFILE", "ENOBUFS", 
 const FOOTER_COUNT = /^# (tests|pass|fail|cancelled|skipped|todo) (0|[1-9][0-9]{0,6})$/;
 const PLAN = /^1\.\.(0|[1-9][0-9]{0,6})$/;
 const PROGRESS = /^(?:ok|not ok) ([1-9][0-9]{0,6}) - /;
+const BACKUP_RESTORE_TEST_NAME_HASH = "7d6ecd6038974ed13d344ed6";
+const BACKUP_RESTORE_TEST_PATH_HASH = "6cd12cfa4f2cd9a055e49821";
+const BACKUP_RESTORE_CRASH_STEPS = new Set([
+  "restore.quarantine.journal.persisted",
+  "restore.quarantine.old-payload.moved",
+  "restore.quarantine.new-payload.installed",
+  "restore.quarantine.metadata.installed",
+  "restore.quarantine.committed-marker.persisted",
+]);
+const BACKUP_RESTORE_SPAWN_ERRORS = new Set(["EACCES", "EAGAIN", "EINTR", "EMFILE", "ENOBUFS", "ENOENT",
+  "ENOMEM", "EPERM", "ETIMEDOUT", "EPIPE"]);
+const BACKUP_RESTORE_SIGNALS = new Set(["SIGABRT", "SIGBREAK", "SIGINT", "SIGKILL", "SIGQUIT", "SIGSEGV", "SIGTERM"]);
+const BACKUP_RESTORE_SECRET_ASSIGNMENT = /\b(?:password|token|cookie|authorization|jwt_secret|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+/i;
+const BACKUP_RESTORE_ABSOLUTE_PATH = /(?:^|[\s("'=])(?:[A-Za-z]:[\\/]|\/(?:[^/\s]+\/)+)[^\s)'"`]*/m;
 // Read only indentation and a bounded decimal, never the remaining TAP name.
 // A full linear scan is needed: the failing case may be between both sampled
 // windows. The caller's spawnSync already limits total stdout to 16 MiB.
@@ -21,6 +35,40 @@ const FAILURE_ORDINAL = /^( {0,24})not ok ([1-9][0-9]{0,6}) - /gm;
 
 function boundedOrdinals(values) {
   return values.length ? `${values.slice(0, MAX_FAILED_ORDINALS).join(",")}${values.length > MAX_FAILED_ORDINALS ? "+" : ""}` : "none";
+}
+
+function backupRestoreChildOutput(child) {
+  const marker = "ROOTARK_BACKUP_RESTORE_CHILD_OUTPUT_V1 ";
+  const streams = [child.stderr, child.stdout].filter((value) => typeof value === "string");
+  for (const stream of streams) {
+    for (const line of stream.split(/\r?\n/)) {
+      const candidate = line.startsWith("# ") ? line.slice(2) : line;
+      if (!candidate.startsWith(marker) || candidate.length > 10_000) continue;
+      let detail;
+      try { detail = JSON.parse(candidate.slice(marker.length)); } catch { continue; }
+      if (detail?.version !== 1 || !BACKUP_RESTORE_CRASH_STEPS.has(detail.stage)
+        || !Number.isInteger(detail.status) || detail.status < 1 || detail.status > 255
+        || (detail.signal !== null && !BACKUP_RESTORE_SIGNALS.has(detail.signal))
+        || (detail.spawnErrorCode !== null && !BACKUP_RESTORE_SPAWN_ERRORS.has(detail.spawnErrorCode))
+        || typeof detail.stderr !== "string" || detail.stderr.length > 4_000
+        || typeof detail.stdout !== "string" || detail.stdout.length > 4_000
+        || BACKUP_RESTORE_SECRET_ASSIGNMENT.test(detail.stderr)
+        || BACKUP_RESTORE_SECRET_ASSIGNMENT.test(detail.stdout)
+        || BACKUP_RESTORE_ABSOLUTE_PATH.test(detail.stderr)
+        || BACKUP_RESTORE_ABSOLUTE_PATH.test(detail.stdout)) continue;
+      return [
+        `BACKUP_RESTORE_CHILD_OUTPUT_V1 stage=${detail.stage} status=${detail.status}`
+          + ` signal=${detail.signal || "none"} spawn=${detail.spawnErrorCode || "none"}`,
+        "BACKUP_RESTORE_CHILD_STDERR_BEGIN",
+        detail.stderr || "(empty)",
+        "BACKUP_RESTORE_CHILD_STDERR_END",
+        "BACKUP_RESTORE_CHILD_STDOUT_BEGIN",
+        detail.stdout || "(empty)",
+        "BACKUP_RESTORE_CHILD_STDOUT_END",
+      ].join("\n");
+    }
+  }
+  return "";
 }
 
 function summarizeUnrecognizedChild(child = {}) {
@@ -156,9 +204,14 @@ function summarizeFailedChildTests(child = {}) {
     }
     return "";
   }
+  const backupRestoreFailure = safe.some((line) =>
+    line.includes(`nameSha256=${BACKUP_RESTORE_TEST_NAME_HASH}`)
+      && line.includes(`testPathSha256=${BACKUP_RESTORE_TEST_PATH_HASH}`));
+  const backupRestoreOutput = backupRestoreFailure ? backupRestoreChildOutput(child) : "";
   return (`CHILD_FAIL_HASH_V1 observed=${tracker.state.failures}`
     + ` hints=${safe.length} incomplete=${incomplete ? 1 : 0}\n`
-    + safe.join("\n")).slice(0, 3000);
+    + safe.join("\n")
+    + (backupRestoreOutput ? `\n${backupRestoreOutput}` : "")).slice(0, backupRestoreOutput ? 10_000 : 3000);
 }
 
 module.exports = { summarizeUnrecognizedChild, summarizeFailedChildTests };
