@@ -1,3 +1,4 @@
+const crypto = require("node:crypto");
 const { getDb } = require("../db");
 const { ensureFolderId, ensureRootFolder, jsonStringify, nowIso, safeJsonParse, basename } = require("./repositoryUtils");
 const { CAPABILITY_STORAGE_KEY_PATTERN, isStoredCapabilityToken, publicLinkStorageKey } = require("../db/capabilityTokenStorage");
@@ -42,6 +43,21 @@ function linkAllowsOperation(link, operation) {
   return Array.isArray(link.permissions) && link.permissions.includes(operation);
 }
 
+function publicLinkManagementId(token) {
+  if (/^[a-f0-9]{48}$/i.test(token || "")) {
+    return crypto.createHash("sha256").update(token, "utf8").digest("hex");
+  }
+  return /^[a-f0-9]{64}$/.test(token || "") ? token : null;
+}
+
+function publicLinkRepositoryStorageKey(token) {
+  return /^[a-f0-9]{64}$/.test(token || "") ? token : publicLinkStorageKey(token);
+}
+
+function publicLinkRevocationIdentity(token) {
+  return publicLinkManagementId(token) || publicLinkRepositoryStorageKey(token);
+}
+
 function rowToLink(row) {
   const metadata = safeJsonParse(row.metadata_json, {});
   const permissions = rowPermissions(row, metadata);
@@ -65,7 +81,11 @@ function loadPublicLinks() {
     FROM public_links
     WHERE revoked_at IS NULL
   `).all();
-  return Object.fromEntries(rows.map((row) => [row.token, rowToLink(row)]));
+  const revokedJsonKeys = getRevokedPublicLinkJsonKeys();
+  return Object.fromEntries(rows.flatMap((row) => {
+    const revocationIdentity = publicLinkRevocationIdentity(row.token);
+    return revocationIdentity && revokedJsonKeys.has(revocationIdentity) ? [] : [[row.token, rowToLink(row)]];
+  }));
 }
 
 function addCapabilityLinkToIndex(token, link) {
@@ -129,14 +149,21 @@ function initializeCapabilitySessionIndex() {
 }
 
 function getPublicLinkByToken(token) {
-  const storageToken = publicLinkStorageKey(token);
+  const storageToken = publicLinkRepositoryStorageKey(token);
   if (!storageToken) return null;
+  const managementId = publicLinkManagementId(token);
   const row = getDb().prepare(`
     SELECT token, folder_id, file_name, created_by, created_at, expires_at,
       max_views, views, password_hash, metadata_json, permissions_json
-    FROM public_links
-    WHERE token = ? AND revoked_at IS NULL
-  `).get(storageToken);
+    FROM public_links AS active
+    WHERE active.token IN (?, ?) AND active.revoked_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM public_links AS tombstone
+        WHERE tombstone.token IN (?, ?) AND tombstone.revoked_at IS NOT NULL
+      )
+    ORDER BY CASE WHEN active.token = ? THEN 0 ELSE 1 END
+    LIMIT 1
+  `).get(storageToken, managementId, storageToken, managementId, storageToken);
   return row ? rowToLink(row) : null;
 }
 
@@ -178,12 +205,15 @@ function findCapabilitySessionByAlias(alias) {
 function getRecordedPublicLinkTokens(tokens = []) {
   const db = getDb();
   const recorded = new Set();
+  const inputTokens = [...new Set((tokens || []).filter((input) => publicLinkRepositoryStorageKey(input)))];
   const inputByStorageToken = new Map();
-  for (const token of new Set((tokens || []).filter((input) => publicLinkStorageKey(input)))) {
-    const storageToken = publicLinkStorageKey(token);
-    const inputs = inputByStorageToken.get(storageToken) || [];
-    inputs.push(token);
-    inputByStorageToken.set(storageToken, inputs);
+  for (const token of inputTokens) {
+    const storageTokens = new Set([publicLinkRepositoryStorageKey(token), publicLinkManagementId(token)].filter(Boolean));
+    for (const storageToken of storageTokens) {
+      const inputs = inputByStorageToken.get(storageToken) || [];
+      inputs.push(token);
+      inputByStorageToken.set(storageToken, inputs);
+    }
   }
   const storageTokens = [...inputByStorageToken.keys()];
   for (let index = 0; index < storageTokens.length; index += 500) {
@@ -194,7 +224,23 @@ function getRecordedPublicLinkTokens(tokens = []) {
       for (const inputToken of inputByStorageToken.get(row.token) || []) recorded.add(inputToken);
     }
   }
+  const revokedJsonKeys = getRevokedPublicLinkJsonKeys();
+  for (const token of inputTokens) {
+    const managementId = publicLinkManagementId(token);
+    if (managementId && revokedJsonKeys.has(managementId)) recorded.add(token);
+  }
   return recorded;
+}
+
+function getRevokedPublicLinkJsonKeys() {
+  const rows = getDb().prepare("SELECT token FROM public_links WHERE revoked_at IS NOT NULL").all();
+  return new Set(rows.flatMap(({ token }) => {
+    if (/^[a-f0-9]{48}$/i.test(token || "")) {
+      return [crypto.createHash("sha256").update(token, "utf8").digest("hex")];
+    }
+    return /^[a-f0-9]{64}$/.test(token || "") || /^C[a-f0-9]{64}$/.test(token || "")
+      ? [token] : [];
+  }));
 }
 
 function savePublicLinks(entries = {}, options = {}) {
@@ -223,6 +269,11 @@ function savePublicLinks(entries = {}, options = {}) {
       WHERE revoked_at IS NULL
     `).all();
     const existingByToken = new Map(existingRows.map((row) => [row.token, row]));
+    const existingByManagementId = new Map(existingRows.flatMap((row) => {
+      const managementId = publicLinkManagementId(row.token);
+      return managementId ? [[managementId, row]] : [];
+    }));
+    const revokedJsonKeys = getRevokedPublicLinkJsonKeys();
     const activeTokens = new Set();
     const insert = db.prepare(`
       INSERT INTO public_links (token, folder_id, file_name, created_by, created_at, expires_at, max_views, views, password_hash, metadata_json, permissions_json, revoked_at)
@@ -240,11 +291,15 @@ function savePublicLinks(entries = {}, options = {}) {
         revoked_at = NULL
       WHERE public_links.revoked_at IS NULL
     `);
-
     for (const [token, link] of Object.entries(entries || {})) {
       const fileName = basename(link?.fileName);
-      const storageToken = publicLinkStorageKey(token);
+      let storageToken = publicLinkRepositoryStorageKey(token);
       if (!storageToken || !fileName) continue;
+      const managementId = publicLinkManagementId(token);
+      const existingById = managementId && existingByManagementId.get(managementId);
+      if (existingById) storageToken = existingById.token;
+      const revocationIdentity = publicLinkRevocationIdentity(token);
+      if (revocationIdentity && revokedJsonKeys.has(revocationIdentity)) continue;
       ensureFolderId(db, link.folderId || "root");
       const existing = existingByToken.get(storageToken);
       const existingLink = existing ? rowToLink(existing) : null;
@@ -347,7 +402,10 @@ function savePublicLinks(entries = {}, options = {}) {
     `);
     for (const [token, link] of Object.entries(options.removedEntries || {})) {
       const fileName = basename(link?.fileName);
-      const storageToken = publicLinkStorageKey(token);
+      let storageToken = publicLinkRepositoryStorageKey(token);
+      const managementId = publicLinkManagementId(token);
+      const existingById = managementId && existingByManagementId.get(managementId);
+      if (existingById) storageToken = existingById.token;
       if (!storageToken || activeTokens.has(storageToken) || !fileName) continue;
       ensureFolderId(db, link.folderId || "root");
       insertRevoked.run(
@@ -396,6 +454,79 @@ function createCapability(token, link) {
   }).immediate();
 }
 
+function revokePublicLink(token, username, fallbackLink = null) {
+  const managementId = /^[a-f0-9]{64}$/.test(token || "") ? token : null;
+  const legacyToken = /^[a-f0-9]{48}$/i.test(token || "") ? token : null;
+  if (!managementId && !legacyToken) return { status: "missing" };
+  const storageToken = legacyToken ? publicLinkStorageKey(legacyToken) : null;
+  const db = getDb();
+  return db.transaction(() => {
+    if (managementId) {
+      const existing = db.prepare(`SELECT created_by, metadata_json, revoked_at
+        FROM public_links WHERE token = ?`).get(managementId);
+      if (existing) {
+        if (existing.revoked_at) return { status: "missing" };
+        const metadata = safeJsonParse(existing.metadata_json, {});
+        if (metadata.shareKind === "capability-v1") return { status: "missing" };
+        const owner = existing.created_by || metadata.createdBy;
+        if (typeof owner !== "string" || !owner || owner !== username) return { status: "forbidden" };
+        const result = db.prepare(`UPDATE public_links SET revoked_at = ?
+          WHERE token = ? AND revoked_at IS NULL`).run(nowIso(), managementId);
+        return { status: result.changes === 1 ? "ok" : "missing" };
+      }
+      if (!fallbackLink || fallbackLink.shareKind === "capability-v1") return { status: "missing" };
+      if (typeof fallbackLink.createdBy !== "string" || fallbackLink.createdBy !== username) {
+        return { status: "forbidden" };
+      }
+      const fileName = basename(fallbackLink.fileName);
+      if (!fileName || !fallbackLink.expiresAt) return { status: "missing" };
+      ensureFolderId(db, fallbackLink.folderId || "root");
+      const result = db.prepare(`INSERT OR IGNORE INTO public_links
+        (token, folder_id, file_name, created_by, created_at, expires_at, max_views, views,
+         password_hash, metadata_json, permissions_json, revoked_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(managementId, fallbackLink.folderId || "root", fileName, username,
+          fallbackLink.createdAt || nowIso(), fallbackLink.expiresAt,
+          Number(fallbackLink.maxViews) || 0, Number(fallbackLink.views) || 0,
+          fallbackLink.passwordHash || fallbackLink.password_hash || null,
+          jsonStringify(fallbackLink), permissionsToColumn(fallbackLink.permissions), nowIso());
+      return { status: result.changes === 1 ? "ok" : "missing" };
+    }
+
+    const row = db.prepare(`SELECT token, folder_id, file_name, created_by, created_at,
+      expires_at, max_views, views, password_hash, metadata_json, permissions_json, revoked_at
+      FROM public_links WHERE token = ?`).get(storageToken);
+    if (row) {
+      if (row.revoked_at) return { status: "missing" };
+      const metadata = safeJsonParse(row.metadata_json, {});
+      if (metadata.shareKind === "capability-v1") return { status: "missing" };
+      const owner = row.created_by || metadata.createdBy;
+      if (typeof owner !== "string" || !owner || owner !== username) return { status: "forbidden" };
+      const result = db.prepare(`UPDATE public_links SET revoked_at = ?
+        WHERE token = ? AND revoked_at IS NULL`).run(nowIso(), storageToken);
+      return { status: result.changes === 1 ? "ok" : "missing" };
+    }
+
+    if (!fallbackLink || fallbackLink.shareKind === "capability-v1") return { status: "missing" };
+    if (typeof fallbackLink.createdBy !== "string" || fallbackLink.createdBy !== username) {
+      return { status: "forbidden" };
+    }
+    const fileName = basename(fallbackLink.fileName);
+    if (!fileName || !fallbackLink.expiresAt) return { status: "missing" };
+    ensureFolderId(db, fallbackLink.folderId || "root");
+    const result = db.prepare(`INSERT OR IGNORE INTO public_links
+      (token, folder_id, file_name, created_by, created_at, expires_at, max_views, views,
+       password_hash, metadata_json, permissions_json, revoked_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(storageToken, fallbackLink.folderId || "root", fileName, username,
+        fallbackLink.createdAt || nowIso(), fallbackLink.expiresAt,
+        Number(fallbackLink.maxViews) || 0, Number(fallbackLink.views) || 0,
+        fallbackLink.passwordHash || fallbackLink.password_hash || null,
+        jsonStringify(fallbackLink), permissionsToColumn(fallbackLink.permissions), nowIso());
+    return { status: result.changes === 1 ? "ok" : "missing" };
+  }).immediate();
+}
+
 function revokeCapability(token, username) {
   if (!/^C[a-f0-9]{47}$/.test(token || "")) return { status: "missing" };
   const storageToken = publicLinkStorageKey(token);
@@ -421,19 +552,29 @@ function revokeCapability(token, username) {
 }
 
 function incrementPublicLinkViews(token, link) {
-  const storageToken = publicLinkStorageKey(token);
+  const storageToken = publicLinkRepositoryStorageKey(token);
   if (!storageToken) return null;
+  const managementId = publicLinkManagementId(token);
   const db = getDb();
   const update = () => {
-    const row = db.prepare("SELECT views FROM public_links WHERE token = ? AND revoked_at IS NULL").get(storageToken);
+    const row = db.prepare(`SELECT token, views FROM public_links AS active
+      WHERE active.token IN (?, ?) AND active.revoked_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM public_links AS tombstone
+          WHERE tombstone.token IN (?, ?) AND tombstone.revoked_at IS NOT NULL)
+      ORDER BY CASE WHEN active.token = ? THEN 0 ELSE 1 END
+      LIMIT 1`)
+      .get(storageToken, managementId, storageToken, managementId, storageToken);
     if (!row) return null;
 
-    db.prepare(`
+    const result = db.prepare(`
       UPDATE public_links
       SET views = views + 1,
           metadata_json = ?
-      WHERE token = ?
-    `).run(jsonStringify(link), storageToken);
+      WHERE token = ? AND revoked_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM public_links AS tombstone
+          WHERE tombstone.token IN (?, ?) AND tombstone.revoked_at IS NOT NULL)
+    `).run(jsonStringify(link), row.token, storageToken, managementId);
+    if (result.changes !== 1) return null;
 
     return (Number(row.views) || 0) + 1;
   };
@@ -501,20 +642,29 @@ function consumePublicLinkQuota(token, options = {}) {
   const db = getDb();
   const kind = options.kind;
   if (kind !== "view" && kind !== "download" && kind !== "session") throw new TypeError("Invalid public link quota kind");
-  const storageToken = publicLinkStorageKey(token);
+  const storageToken = publicLinkRepositoryStorageKey(token);
   if (!storageToken) return { status: "missing" };
+  const managementId = publicLinkManagementId(token);
 
   return db.transaction(() => {
+    const hasManagementTombstone = db.prepare(`
+      SELECT 1 FROM public_links WHERE token IN (?, ?) AND revoked_at IS NOT NULL
+    `);
+    if (hasManagementTombstone.get(storageToken, managementId)) return { status: "missing" };
     const fallbackLinks = options.fallbackLinks && typeof options.fallbackLinks === "object" ? options.fallbackLinks : {};
     const insertFallback = db.prepare(`
       INSERT OR IGNORE INTO public_links (token, folder_id, file_name, created_by, created_at, expires_at, max_views, views, password_hash, metadata_json, permissions_json, revoked_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
     `);
+    const hasRecordedFallback = db.prepare("SELECT 1 FROM public_links WHERE token IN (?, ?)");
     const now = nowIso();
     for (const [fallbackToken, fallbackLink] of Object.entries(fallbackLinks)) {
       const fileName = basename(fallbackLink?.fileName);
-      const fallbackStorageToken = publicLinkStorageKey(fallbackToken);
+      const fallbackStorageToken = publicLinkRepositoryStorageKey(fallbackToken);
       if (!fallbackStorageToken || !fileName) continue;
+      const fallbackManagementId = publicLinkManagementId(fallbackToken);
+      if (hasManagementTombstone.get(fallbackStorageToken, fallbackManagementId)) continue;
+      if (hasRecordedFallback.get(fallbackStorageToken, fallbackManagementId)) continue;
       ensureFolderId(db, fallbackLink.folderId || "root");
       insertFallback.run(
         fallbackStorageToken,
@@ -534,9 +684,15 @@ function consumePublicLinkQuota(token, options = {}) {
     const row = db.prepare(`
       SELECT token, folder_id, file_name, created_by, created_at, expires_at,
         max_views, views, password_hash, metadata_json, permissions_json
-      FROM public_links
-      WHERE token = ? AND revoked_at IS NULL
-    `).get(storageToken);
+      FROM public_links AS active
+      WHERE active.token IN (?, ?) AND active.revoked_at IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM public_links AS tombstone
+          WHERE tombstone.token IN (?, ?) AND tombstone.revoked_at IS NOT NULL
+        )
+      ORDER BY CASE WHEN active.token = ? THEN 0 ELSE 1 END
+      LIMIT 1
+    `).get(storageToken, managementId, storageToken, managementId, storageToken);
     if (!row) return { status: "missing" };
 
     const link = rowToLink(row);
@@ -579,7 +735,7 @@ function consumePublicLinkQuota(token, options = {}) {
         link.activeViewers = viewers;
       }
       db.prepare("UPDATE public_links SET views = ?, metadata_json = ? WHERE token = ? AND revoked_at IS NULL")
-        .run(link.views, jsonStringify(link), storageToken);
+        .run(link.views, jsonStringify(link), row.token);
     } else {
       const downloads = Number(link.downloads) || 0;
       const maxDownloads = Number(link.maxDownloads) || 0;
@@ -605,7 +761,7 @@ function consumePublicLinkQuota(token, options = {}) {
         link.activeViewers = viewers;
       }
       db.prepare("UPDATE public_links SET metadata_json = ? WHERE token = ? AND revoked_at IS NULL")
-        .run(jsonStringify(link), storageToken);
+        .run(jsonStringify(link), row.token);
     }
 
     return { status: "ok", link };
@@ -618,10 +774,12 @@ module.exports = {
   consumePublicLinkQuota,
   findCapabilitySessionByAlias,
   getRecordedPublicLinkTokens,
+  getRevokedPublicLinkJsonKeys,
   getPublicLinkByToken,
   initializeCapabilitySessionIndex,
   incrementPublicLinkViews,
   loadPublicLinks,
   revokeCapability,
+  revokePublicLink,
   savePublicLinks,
 };

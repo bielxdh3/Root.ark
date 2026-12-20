@@ -369,11 +369,29 @@ function runFixture(body, envOverrides = {}, timeoutMs = 30_000) {
   };
   try {
     const result = spawnSync(process.execPath, ["-e", script], { cwd: runtime, env, encoding: "utf8", timeout: timeoutMs });
+    const safeOutput = (value) => String(value || "")
+      .replaceAll(ROOT, "[repository]")
+      .replaceAll(runtime, "[fixture runtime]")
+      .replaceAll(quarantineDir, "[fixture quarantine]")
+      .replaceAll(path.dirname(process.execPath), "[node runtime]")
+      .replace(/(\b(?:password|token|cookie|authorization|jwt_secret|secret|api[_-]?key)\s*[:=]\s*)[^\s,;]+/gi, "$1[redacted]")
+      .slice(0, 4_000);
+    if (result.status !== 0 && typeof envOverrides.CRASH_STEP === "string") {
+      console.error(`ROOTARK_BACKUP_RESTORE_CHILD_OUTPUT_V1 ${JSON.stringify({
+        version: 1,
+        stage: envOverrides.CRASH_STEP,
+        status: result.status,
+        signal: result.signal,
+        spawnErrorCode: result.error?.code || null,
+        stderr: safeOutput(result.stderr),
+        stdout: safeOutput(result.stdout),
+      })}\n`);
+    }
     assert.equal(result.status, 0, [
-      `spawn error: ${result.error?.message || "none"}`,
+      `spawn error: ${safeOutput(result.error?.message) || "none"}`,
       `signal: ${result.signal || "none"}`,
-      `stderr:\n${result.stderr || ""}`,
-      `stdout:\n${result.stdout || ""}`,
+      `stderr:\n${safeOutput(result.stderr) || "(empty)"}`,
+      `stdout:\n${safeOutput(result.stdout) || "(empty)"}`,
     ].join("\n"));
     const outcome = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
     assert.equal(outcome.ok, true);
@@ -3812,7 +3830,12 @@ test("restart rolls back crashes inside quarantine journal and commit boundaries
         write(path.join(dataDir, "runtime.json"), "live state");
         const crashScript = "const fs=require('node:fs');fs.writeFileSync(" + JSON.stringify(ownerPidPath) + ",String(process.pid));const restore=require(" + JSON.stringify(restorePath) + ");restore.restoreBackup(" + JSON.stringify(backup.id) + ",{confirmation:'RESTORE',failureInjector(step){if(step===" + JSON.stringify(process.env.CRASH_STEP) + ")process.exit(86)}}).then(()=>process.exit(0)).catch(error=>{console.error(error);process.exit(1)});";
         const crashed = spawnSync(process.execPath, ["-e", crashScript], { cwd: process.cwd(), env: process.env, encoding: "utf8", timeout: 20_000 });
-        assert.equal(crashed.status, 86, crashed.stderr || crashed.stdout);
+        assert.equal(crashed.status, 86, [
+          "spawn error: " + (crashed.error?.code || "none"),
+          "signal: " + (crashed.signal || "none"),
+          "stderr:", crashed.stderr || "(empty)",
+          "stdout:", crashed.stdout || "(empty)",
+        ].join(" "));
         assert.equal(crashed.pid, Number(fs.readFileSync(ownerPidPath, "utf8")), "spawnSync confirmed the lock owner child has exited");
         const crashedOwnerPid = Number(fs.readFileSync(ownerPidPath, "utf8"));
         assert.ok(Number.isInteger(crashedOwnerPid) && crashedOwnerPid > 0, "the interrupted restore owner must be recorded");

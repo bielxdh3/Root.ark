@@ -261,10 +261,47 @@
     window.setTimeout(() => item.remove(), 5000);
   }
 
+  let activeDialog = null;
+  const dialogQueue = [];
+
   function dialog(options) {
+    if (activeDialog) {
+      return new Promise((resolve, reject) => dialogQueue.push({ options, resolve, reject }));
+    }
+
+    const result = showDialog(options);
+    activeDialog = result;
+    result.then(() => {
+      if (activeDialog === result) activeDialog = null;
+      showNextDialog();
+    }, () => {
+      if (activeDialog === result) activeDialog = null;
+      showNextDialog();
+    });
+    return result;
+  }
+
+  function showNextDialog() {
+    if (activeDialog) return;
+    const pending = dialogQueue.shift();
+    if (!pending) return;
+
+    let result;
+    try {
+      result = dialog(pending.options);
+    } catch (error) {
+      pending.reject(error);
+      showNextDialog();
+      return;
+    }
+    result.then(pending.resolve, pending.reject);
+  }
+
+  function showDialog(options) {
     const opts = options || {};
     const element = document.getElementById("app-dialog");
     if (!element) return Promise.resolve(null);
+    element.returnValue = "";
     const opener = document.activeElement;
     const focusFallback = document.getElementById("main");
     element.innerHTML = [

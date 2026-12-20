@@ -7,6 +7,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
+const { publicShareEntryKey, readPublicShareLink } = require("./support/publicShareJson");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -65,7 +66,7 @@ async function startFixture(t, mode, extraEnv = {}) {
       fileName: FILE_NAME,
       createdAt: new Date(now).toISOString(),
       expiresAt: new Date(now + 60 * 60 * 1000).toISOString(),
-      createdBy: "tester",
+      createdBy: mode === "sqlite" ? "admin" : "tester",
       views: 0,
       maxViews: 0,
       downloads: 0,
@@ -160,7 +161,9 @@ function setLinkPermissions(mode, dataDir, token, permissions) {
   }
   const file = path.join(dataDir, "public-links.json");
   const links = JSON.parse(fs.readFileSync(file, "utf8"));
-  links[token].permissions = permissions;
+  const entryKey = publicShareEntryKey(links, token);
+  assert.ok(entryKey);
+  links[entryKey].permissions = permissions;
   fs.writeFileSync(file, JSON.stringify(links, null, 2));
 }
 
@@ -177,7 +180,8 @@ function revokeStoredLink(mode, dataDir, token) {
   }
   const file = path.join(dataDir, "public-links.json");
   const links = JSON.parse(fs.readFileSync(file, "utf8"));
-  delete links[token];
+  const entryKey = publicShareEntryKey(links, token);
+  if (entryKey) delete links[entryKey];
   fs.writeFileSync(file, JSON.stringify(links));
 }
 
@@ -395,12 +399,14 @@ test("an in-flight download is re-authorized at the final quota reservation (jso
   await sleep(500);
   const linksPath = path.join(dataDir, "public-links.json");
   const beforeRevocation = JSON.parse(fs.readFileSync(linksPath, "utf8"));
-  delete beforeRevocation[revokedToken];
+  const revokedEntryKey = publicShareEntryKey(beforeRevocation, revokedToken);
+  assert.ok(revokedEntryKey);
+  delete beforeRevocation[revokedEntryKey];
   fs.writeFileSync(linksPath, JSON.stringify(beforeRevocation));
   const afterRevocation = await pendingRevocation;
   assert.equal(afterRevocation.status, 404, "revoked share must not finish its in-flight download");
   assert.equal(afterRevocation.body.includes(FILE_CONTENT), false);
-  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(linksPath, "utf8")), revokedToken), false,
+  assert.equal(publicShareEntryKey(JSON.parse(fs.readFileSync(linksPath, "utf8")), revokedToken), null,
     "the in-flight request must not resurrect a revoked link");
 
   const exhausted = await authed("/share", { name: FILE_NAME, folderId: "root", expiresInMinutes: 60, permissions: ["download"] });
@@ -409,8 +415,10 @@ test("an in-flight download is re-authorized at the final quota reservation (jso
   const pendingExhaustion = publicPost(exhaustedToken, "download");
   await sleep(500);
   const beforeExhaustion = JSON.parse(fs.readFileSync(linksPath, "utf8"));
-  beforeExhaustion[exhaustedToken].maxDownloads = 1;
-  beforeExhaustion[exhaustedToken].downloads = 1;
+  const exhaustedEntryKey = publicShareEntryKey(beforeExhaustion, exhaustedToken);
+  assert.ok(exhaustedEntryKey);
+  beforeExhaustion[exhaustedEntryKey].maxDownloads = 1;
+  beforeExhaustion[exhaustedEntryKey].downloads = 1;
   fs.writeFileSync(linksPath, JSON.stringify(beforeExhaustion));
   const afterExhaustion = await pendingExhaustion;
   assert.equal(afterExhaustion.status, 410, "exhausted share must fail at final reservation");
@@ -482,7 +490,7 @@ test("permissions null and malformed stored values fail closed, legacy absence s
   const nullToken = crypto.randomBytes(24).toString("hex");
   const badToken = crypto.randomBytes(24).toString("hex");
   const links = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"));
-  const base = { folderId: "root", fileName: FILE_NAME, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 0, activeViewers: {} };
+  const base = { folderId: "root", fileName: FILE_NAME, createdBy: "tester", createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(), views: 0, maxViews: 0, downloads: 0, maxDownloads: 0, activeViewers: {} };
   links[nullToken] = { ...base, permissions: null };
   links[badToken] = { ...base, permissions: "download" };
   fs.writeFileSync(path.join(dataDir, "public-links.json"), JSON.stringify(links, null, 2));
@@ -510,7 +518,7 @@ for (const mode of ["json", "sqlite"]) {
     const { token } = JSON.parse(absent.body);
     assert.deepEqual(JSON.parse(absent.body).permissions, ALL_OPERATIONS);
     if (mode === "json") {
-      const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"))[token];
+      const stored = readPublicShareLink(path.join(dataDir, "public-links.json"), token);
       assert.deepEqual(stored.permissions, ALL_OPERATIONS, "absent field stores an explicit full allowlist");
     }
   });

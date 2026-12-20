@@ -62,6 +62,7 @@ const {
   quotaAccountKeyMayBelongToUsername,
 } = require("./services/chunkUploadQuota");
 const dbConfig = require("./db");
+const { publicLinkStorageKey } = require("./db/capabilityTokenStorage");
 const { runMigrations } = require("./db/migrations");
 const usersRepository = require("./repositories/usersRepository");
 const foldersRepository = require("./repositories/foldersRepository");
@@ -1224,6 +1225,131 @@ function logAnalyticsEvent(type, payload = {}) {
   }
 }
 
+function publicShareTokenDigest(token) {
+  return crypto.createHash("sha256").update(String(token || ""), "utf8").digest("hex");
+}
+
+function publicShareManagementId(tokenOrDigest) {
+  if (/^C[a-f0-9]{47}$/.test(tokenOrDigest || "")) return null;
+  if (/^[a-f0-9]{48}$/i.test(tokenOrDigest || "")) return publicShareTokenDigest(tokenOrDigest);
+  return /^[a-f0-9]{64}$/.test(tokenOrDigest || "") ? tokenOrDigest : null;
+}
+
+function publicShareAuditId(tokenOrStorageKey) {
+  const value = String(tokenOrStorageKey || "");
+  if (/^C[a-f0-9]{47}$/.test(value)) return publicLinkStorageKey(value);
+  if (/^C[a-f0-9]{64}$/.test(value)) return value;
+  return publicShareManagementId(value);
+}
+
+function publicLinkJsonKey(tokenOrDigest) {
+  const value = String(tokenOrDigest || "");
+  const unmarked = value.startsWith("$") ? value.slice(1) : value;
+  // Uppercase C is reserved for capabilities; check it before the
+  // case-insensitive legacy hexadecimal token pattern.
+  if (/^C[a-f0-9]{47}$/.test(unmarked)) return publicLinkStorageKey(unmarked);
+  if (/^[a-f0-9]{48}$/i.test(unmarked)) return publicShareTokenDigest(unmarked);
+  if (/^[a-f0-9]{64}$/.test(unmarked) || /^C[a-f0-9]{64}$/.test(unmarked)) return unmarked;
+  return null;
+}
+
+function publicLinkEntryKey(entries, token) {
+  if (!entries || typeof entries !== "object") return null;
+  const jsonKey = publicLinkJsonKey(token);
+  if (!jsonKey) return null;
+  const markedKey = `$${token}`;
+  if (Object.hasOwn(entries, markedKey)) return markedKey;
+  if (Object.hasOwn(entries, token)) return token;
+  return jsonKey && Object.hasOwn(entries, jsonKey) ? jsonKey : null;
+}
+
+function publicLinkEntry(entries, token) {
+  const key = publicLinkEntryKey(entries, token);
+  return key ? entries[key] : null;
+}
+
+function setPublicLinkEntry(entries, token, link) {
+  if (!entries || typeof entries !== "object" || !publicLinkJsonKey(token)) return false;
+  // The marker keeps attacker-controlled tokens away from object prototype properties.
+  entries[`$${token}`] = link;
+  return true;
+}
+
+function encryptSharePasswordSessionToken(token) {
+  if (!/^C[a-f0-9]{47}$/.test(token || "")) return null;
+  const transitionUntil = Date.now() + SHARE_PASSWORD_SESSION_MS;
+  const key = crypto.createHash("sha256")
+    .update("rootark:share-password-session-transition-key:v1\0", "utf8")
+    .update(String(JWT_SECRET), "utf8")
+    .digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(Buffer.from(`rootark:share-password-session-transition:v1\0${transitionUntil}`, "utf8"));
+  const ciphertext = Buffer.concat([cipher.update(token, "utf8"), cipher.final()]);
+  return {
+    version: 1,
+    transitionUntil,
+    iv: iv.toString("base64url"),
+    tag: cipher.getAuthTag().toString("base64url"),
+    ciphertext: ciphertext.toString("base64url"),
+  };
+}
+
+function decryptSharePasswordSessionToken(envelope) {
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)
+    || envelope.version !== 1 || !Number.isSafeInteger(envelope.transitionUntil)
+    || envelope.transitionUntil <= Date.now()
+    || typeof envelope.iv !== "string" || typeof envelope.tag !== "string"
+    || typeof envelope.ciphertext !== "string") return null;
+  try {
+    const iv = Buffer.from(envelope.iv, "base64url");
+    const tag = Buffer.from(envelope.tag, "base64url");
+    const ciphertext = Buffer.from(envelope.ciphertext, "base64url");
+    if (iv.length !== 12 || tag.length !== 16 || ciphertext.length !== 48
+      || iv.toString("base64url") !== envelope.iv
+      || tag.toString("base64url") !== envelope.tag
+      || ciphertext.toString("base64url") !== envelope.ciphertext) return null;
+    const key = crypto.createHash("sha256")
+      .update("rootark:share-password-session-transition-key:v1\0", "utf8")
+      .update(String(JWT_SECRET), "utf8")
+      .digest();
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAAD(Buffer.from(`rootark:share-password-session-transition:v1\0${envelope.transitionUntil}`, "utf8"));
+    decipher.setAuthTag(tag);
+    const token = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    return /^C[a-f0-9]{47}$/.test(token)
+      ? { token, transitionUntil: envelope.transitionUntil }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function withSharePasswordSessionTokenTransition(token, link) {
+  if (!/^C[a-f0-9]{47}$/.test(token || "") || link?.shareKind !== "capability-v1"
+    || !(link.passwordHash || link.password_hash)) return link;
+  const previous = decryptSharePasswordSessionToken(link.passwordSessionTokenTransition);
+  if (previous?.token === token) return link;
+  // The prior password-session MAC used the bearer; keep its verifier input encrypted while old cookies expire.
+  const transition = encryptSharePasswordSessionToken(token);
+  if (!transition) return link;
+  const { passwordSessionTokenTransition, ...metadata } = link;
+  return { ...metadata, passwordSessionTokenTransition: transition };
+}
+
+function serializePublicLinks(entries) {
+  return Object.fromEntries(Object.entries(entries || {}).flatMap(([tokenOrDigest, link]) => {
+    const key = publicLinkJsonKey(tokenOrDigest);
+    if (!key) return [];
+    const token = tokenOrDigest.startsWith("$") ? tokenOrDigest.slice(1) : tokenOrDigest;
+    return [[key, withSharePasswordSessionTokenTransition(token, link)]];
+  }));
+}
+
+function writePublicLinksJson(entries) {
+  fs.writeFileSync(PUBLIC_LINKS_FILE, JSON.stringify(serializePublicLinks(entries), null, 2));
+}
+
 function loadPublicLinks() {
   if (shouldUseDatabase()) {
     try {
@@ -1239,14 +1365,25 @@ function loadPublicLinks() {
       }
 
       let recordedTokens;
+      let revokedJsonKeys;
       try {
-        recordedTokens = publicLinksRepository.getRecordedPublicLinkTokens(Object.keys(fallbackEntries || {}));
+        const candidates = Object.keys(fallbackEntries || {}).filter((token) => publicLinkStorageKey(token));
+        recordedTokens = publicLinksRepository.getRecordedPublicLinkTokens(candidates);
+        revokedJsonKeys = publicLinksRepository.getRevokedPublicLinkJsonKeys();
       } catch (error) {
         console.error("Falha ao reconciliar links publicos JSON com SQLite:", error.message);
         return entries;
       }
+      const recordedJsonKeys = new Set([
+        ...Object.keys(entries).map(publicLinkJsonKey).filter(Boolean),
+        ...revokedJsonKeys,
+      ]);
       const unrecordedFallbackEntries = Object.fromEntries(
-        Object.entries(fallbackEntries || {}).filter(([token]) => /^[a-f0-9]{48}$/i.test(token) && !recordedTokens.has(token))
+        Object.entries(fallbackEntries || {}).filter(([token]) => {
+          if (publicLinkStorageKey(token)) return !recordedTokens.has(token);
+          const jsonKey = publicLinkJsonKey(token);
+          return Boolean(jsonKey && !recordedJsonKeys.has(jsonKey));
+        })
       );
       return { ...unrecordedFallbackEntries, ...entries };
     } catch (error) {
@@ -1260,20 +1397,20 @@ function loadPublicLinks() {
 
 function loadPublicLinkByToken(token) {
   const storedCapabilityToken = /^C[a-f0-9]{64}$/.test(token || "");
-  if (!/^[a-f0-9]{48}$/i.test(token || "") && !storedCapabilityToken) return null;
+  if (!/^[a-f0-9]{48}$/i.test(token || "") && !/^C[a-f0-9]{47}$/.test(token || "") && !storedCapabilityToken) return null;
   if (!shouldUseDatabase()) {
     if (storedCapabilityToken) return null;
-    const links = loadPublicLinks();
-    return Object.hasOwn(links, token) ? links[token] : null;
+    return publicLinkEntry(loadPublicLinks(), token);
   }
   try {
     const link = publicLinksRepository.getPublicLinkByToken(token);
     if (link || !shouldReadJsonFallback() || !fs.existsSync(PUBLIC_LINKS_FILE)) return link;
     const fallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
-    if (!fallbackEntries || typeof fallbackEntries !== "object" || !Object.hasOwn(fallbackEntries, token)) return null;
+    const entryKey = publicLinkEntryKey(fallbackEntries, token);
+    if (!entryKey) return null;
     // A revoked SQLite row is authoritative over a stale JSON fallback entry.
     return publicLinksRepository.getRecordedPublicLinkTokens([token]).has(token)
-      ? null : fallbackEntries[token];
+      ? null : fallbackEntries[entryKey];
   } catch (error) {
     console.error("Falha ao ler link publico pelo token:", error.message);
     return null;
@@ -1285,18 +1422,26 @@ function savePublicLinks(entries = {}, options = {}) {
   let removedFallbackEntries = {};
   if (shouldUseDatabase() && shouldReadJsonFallback() && fs.existsSync(PUBLIC_LINKS_FILE)) {
     const priorFallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
+    const activeJsonKeys = new Set(Object.keys(nextEntries).map(publicLinkJsonKey).filter(Boolean));
     removedFallbackEntries = Object.fromEntries(
-      Object.entries(priorFallbackEntries || {}).filter(([token]) => !Object.prototype.hasOwnProperty.call(nextEntries, token))
+      Object.entries(priorFallbackEntries || {}).filter(([token]) => {
+        const jsonKey = publicLinkJsonKey(token);
+        return jsonKey && !activeJsonKeys.has(jsonKey);
+      })
     );
   }
   if (shouldUseDatabase()) {
-    publicLinksRepository.savePublicLinks(nextEntries, {
+    const repositoryEntries = Object.fromEntries(new Map(Object.entries(nextEntries).map(([token, link]) => {
+      const rawToken = token.startsWith("$") ? token.slice(1) : token;
+      return [rawToken, withSharePasswordSessionTokenTransition(rawToken, link)];
+    })));
+    publicLinksRepository.savePublicLinks(repositoryEntries, {
       removedEntries: removedFallbackEntries,
       ...(options.capabilityRevocation
         ? { capabilityRevocation: options.capabilityRevocation } : {}),
     });
   }
-  if (shouldWriteLegacyJson()) fs.writeFileSync(PUBLIC_LINKS_FILE, JSON.stringify(nextEntries, null, 2));
+  if (shouldWriteLegacyJson()) writePublicLinksJson(nextEntries);
   broadcastDataChanged("shares");
 }
 
@@ -1306,8 +1451,9 @@ function incrementPublicLinkViews(shareToken, link, links) {
     if (updatedViews !== null) {
       broadcastDataChanged("shares");
       if (shouldWriteLegacyJson() && links) {
-        links[shareToken].views = updatedViews;
-        fs.writeFileSync(PUBLIC_LINKS_FILE, JSON.stringify(links, null, 2));
+        const key = publicLinkEntryKey(links, shareToken);
+        if (key) links[key].views = updatedViews;
+        writePublicLinksJson(links);
       }
       return updatedViews;
     }
@@ -1958,8 +2104,11 @@ function hasSharePassword(link) {
 }
 
 function shareCookieId(req, token) {
-  // Capability HTTP requests identify only the public routing alias. The
-  // original bearer must never enter Cookie names, paths or response headers.
+  if (req?.capabilityAlias) return req.capabilityAlias;
+  return crypto.createHash("sha256").update(String(token || ""), "utf8").digest("hex");
+}
+
+function shareRouteId(req, token) {
   return req?.capabilityAlias || token;
 }
 
@@ -1977,7 +2126,7 @@ function setSharePasswordCookie(req, res, token, link) {
   const expiresAtMs = Math.min(Date.now() + SHARE_PASSWORD_SESSION_MS, linkExpiresAtMs);
   if (!passwordHash || !Number.isFinite(linkExpiresAtMs) || expiresAtMs <= Date.now()) return;
 
-  const mac = getSharePasswordSessionMac(token, passwordHash, expiresAtMs).toString("base64url");
+  const mac = getSharePasswordSessionMac(shareRouteId(req, token), passwordHash, expiresAtMs).toString("base64url");
   res.cookie(getSharePasswordCookieName(token, req), `v2.${expiresAtMs}.${mac}`, {
     httpOnly: true,
     sameSite: req.capabilityAlias ? "strict" : "lax",
@@ -1992,6 +2141,9 @@ function hasValidSharePasswordSession(req, token, link) {
   let cookieValue = "";
   try {
     cookieValue = getCookieValue(req, getSharePasswordCookieName(token, req));
+    if (!cookieValue && !req?.capabilityAlias && /^[a-f0-9]{48}$/i.test(token || "")) {
+      cookieValue = getCookieValue(req, `rootark_share_pwd_${token}`);
+    }
   } catch {
     return false;
   }
@@ -2010,10 +2162,24 @@ function hasValidSharePasswordSession(req, token, link) {
   if (providedMac.length !== 32 || providedMac.toString("base64url") !== match[3]) return false;
 
   const passwordHash = link.passwordHash || link.password_hash;
-  const expectedMac = version === 1
-    ? getLegacySharePasswordSessionMac(JWT_SECRET, token, passwordHash, expiresAtMs)
-    : getSharePasswordSessionMac(token, passwordHash, expiresAtMs);
-  return crypto.timingSafeEqual(providedMac, expectedMac);
+  const expectedMacs = version === 1
+    ? [
+      getLegacySharePasswordSessionMac(JWT_SECRET, token, passwordHash, expiresAtMs),
+      getLegacySharePasswordSessionMac(JWT_SECRET, shareRouteId(req, token), passwordHash, expiresAtMs),
+    ]
+    : [
+      getSharePasswordSessionMac(shareRouteId(req, token), passwordHash, expiresAtMs),
+      getSharePasswordSessionMac(token, passwordHash, expiresAtMs),
+    ];
+  if (expectedMacs.some((expectedMac) => crypto.timingSafeEqual(providedMac, expectedMac))) return true;
+  if (!req?.capabilityAlias || link.shareKind !== "capability-v1") return false;
+
+  const transition = decryptSharePasswordSessionToken(link.passwordSessionTokenTransition);
+  if (!transition || expiresAtMs > transition.transitionUntil) return false;
+  const transitionMac = version === 1
+    ? getLegacySharePasswordSessionMac(JWT_SECRET, transition.token, passwordHash, expiresAtMs)
+    : getSharePasswordSessionMac(transition.token, passwordHash, expiresAtMs);
+  return crypto.timingSafeEqual(providedMac, transitionMac);
 }
 
 function getShareFailurePage(message = "Este link nao esta disponivel.") {
@@ -2128,12 +2294,13 @@ function setShareDownloadReceiptCookie(req, res, token) {
     // The fragment landing page stays at /share/c after the exchange. Its
     // JavaScript must be able to observe the receipt; an alias-only cookie
     // path would be invisible there and leave the download UI blocked.
-    path: req.capabilityAlias ? "/share/c" : `/share/${alias}`,
+    path: req.capabilityAlias ? "/share/c" : `/share/${shareRouteId(req, token)}`,
   });
 }
 
 function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
   const safeToken = capabilityLanding ? "" : String(token).replace(/[^a-f0-9]/gi, "");
+  const safeCookieId = capabilityLanding ? "" : publicShareTokenDigest(safeToken);
 
   return `<!doctype html>
 <html lang="pt-BR">
@@ -2347,6 +2514,9 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
       <section class="file-box">
         <h2 id="fileName">Validando link...</h2>
         <p class="status" id="status" role="status" aria-live="polite" aria-atomic="true">Aguarde um instante.</p>
+        <div class="actions">
+          <button type="button" class="hidden" id="downloadRecoveryButton">Abrir link original</button>
+        </div>
 
         <div id="passwordBox" class="hidden">
           <p>Este link esta protegido. Digite a senha para continuar.</p>
@@ -2376,6 +2546,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
     </main>
     <script nonce="${scriptNonce}">
       let token = "${safeToken}";
+      let receiptId = "${safeCookieId}";
       const capabilityLanding = ${capabilityLanding ? "true" : "false"};
       // Only volatile memory retains the original fragment for Copy / QR.
       // The request target and every subsequent Cookie use an unrelated
@@ -2384,6 +2555,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
       let capabilitySecret = "";
       const fileName = document.getElementById("fileName");
       const status = document.getElementById("status");
+      const downloadRecoveryButton = document.getElementById("downloadRecoveryButton");
       const passwordBox = document.getElementById("passwordBox");
       const contentBox = document.getElementById("contentBox");
       const passwordForm = document.getElementById("sharePasswordForm");
@@ -2402,7 +2574,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
       let downloadReceiptPending = false;
 
       function readDownloadReceipt() {
-        const prefix = "rootark_share_dl_" + token + "=";
+        const prefix = "rootark_share_dl_" + receiptId + "=";
         return String(document.cookie || "").split(";").map((cookie) => cookie.trim())
           .find((cookie) => cookie.startsWith(prefix))?.slice(prefix.length) || "";
       }
@@ -2422,7 +2594,9 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         contentBox.classList.remove("hidden");
         const allowedOperations = Array.isArray(data.permissions) ? data.permissions : ["view", "preview", "download"];
         fileName.textContent = data.fileName || "Arquivo compartilhado";
-        status.textContent = "Link valido ate " + new Date(data.expiresAt).toLocaleString("pt-BR") + ".";
+        status.textContent = downloadReceiptPending && !readDownloadReceipt()
+          ? "O download ainda nao foi confirmado. Aguarde antes de tentar novamente."
+          : "Link valido ate " + new Date(data.expiresAt).toLocaleString("pt-BR") + ".";
         meta.innerHTML = [
           data.fileType ? '<span class="pill">' + String(data.fileType).replace(/[&<>"']/g, (char) => "&#" + char.charCodeAt(0) + ";") + '</span>' : "",
           typeof data.size === "number" ? '<span class="pill">' + formatSize(data.size) + '</span>' : "",
@@ -2432,7 +2606,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         downloadForm.hidden = !allowedOperations.includes("download");
         previewButton.hidden = !data.canPreview || !allowedOperations.includes("preview");
         previewButton.classList.toggle("hidden", previewButton.hidden);
-        downloadButton.disabled = data.remainingDownloads === 0;
+        downloadButton.disabled = downloadReceiptPending || data.remainingDownloads === 0;
       }
 
       async function refreshShareAccess() {
@@ -2456,17 +2630,23 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
               delete previewBox.dataset.loaded;
               previewBox.classList.add("hidden");
               passwordInput.focus();
-              return;
+              return false;
             }
             throw new Error("Share access refresh failed");
           }
           renderAccess({ ...currentShareAccess, ...data });
-          if (data.remainingDownloads === 0) status.textContent = "Limite de downloads atingido.";
+          if (data.remainingDownloads === 0 && (!downloadReceiptPending || readDownloadReceipt())) {
+            status.textContent = "Limite de downloads atingido.";
+          }
+          return true;
         } catch {
           downloadButton.disabled = true;
-          status.textContent = capabilityLanding
+          status.textContent = downloadReceiptPending && !readDownloadReceipt()
+            ? "O download ainda nao foi confirmado. Aguarde antes de tentar novamente."
+            : capabilityLanding
             ? "A sessao temporaria expirou. Abra novamente o link original."
             : "Nao foi possivel atualizar os limites. Recarregue a pagina.";
+          return false;
         }
       }
 
@@ -2501,17 +2681,23 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
             status.textContent = data.error || "Nao foi possivel acessar este compartilhamento.";
             passwordBox.classList.add("hidden");
             contentBox.classList.add("hidden");
-            return;
+            return false;
           }
 
+          if (capabilityLanding && !downloadRecoveryButton.classList.contains("hidden")) {
+            downloadReceiptPending = false;
+            downloadRecoveryButton.classList.add("hidden");
+          }
           renderAccess(data);
           if (password) {
             const nextControl = data.canPreview ? previewButton : downloadButton;
             if (!nextControl.hidden && !nextControl.disabled) nextControl.focus();
           }
+          return true;
         } catch {
           fileName.textContent = "Validacao indisponivel";
           status.textContent = "Nao foi possivel validar o link. Tente novamente ou recarregue a pagina.";
+          return false;
         } finally {
           accessRequestPending = false;
           passwordButton.disabled = false;
@@ -2519,9 +2705,40 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         }
       }
 
+      async function activateCapability(secret) {
+        const response = await fetch("/share/c/exchange", {
+          method: "POST", credentials: "same-origin", cache: "no-store",
+          redirect: "error", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: secret }),
+        });
+        if (!response.ok) throw new Error("capability unavailable");
+        const data = await response.json();
+        if (!/^[a-f0-9]{32}$/.test(data.handle)) throw new Error("invalid handle");
+        token = data.handle;
+        receiptId = data.handle;
+        downloadForm.action = "/share/" + token + "/download";
+        return accessShare();
+      }
+
       passwordForm.addEventListener("submit", (event) => {
         event.preventDefault();
         accessShare(passwordInput.value);
+      });
+
+      downloadRecoveryButton.addEventListener("click", async () => {
+        if (!capabilityLanding) {
+          window.location.assign(originalShareUrl);
+          return;
+        }
+        downloadRecoveryButton.disabled = true;
+        try {
+          await activateCapability(capabilitySecret);
+        } catch {
+          fileName.textContent = "Link indisponivel";
+          status.textContent = "Nao foi possivel ativar este compartilhamento.";
+        } finally {
+          downloadRecoveryButton.disabled = false;
+        }
       });
 
       downloadForm.addEventListener("submit", (event) => {
@@ -2532,20 +2749,37 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         downloadReceiptPending = true;
         const previousReceipt = readDownloadReceipt();
         let attempts = 0;
+        let statusRefreshAttempted = false;
+        const initialReceiptPollLimit = 80;
+        const statusReceiptPollLimit = 20;
         downloadButton.disabled = true;
         status.textContent = "Download solicitado. Atualizando os limites...";
         const waitForDownloadReceipt = () => {
           const receipt = readDownloadReceipt();
           if (receipt && receipt !== previousReceipt) {
-            refreshShareAccess().finally(() => { downloadReceiptPending = false; });
+            refreshShareAccess().then((refreshed) => {
+              downloadReceiptPending = false;
+              downloadButton.disabled = !refreshed || currentShareAccess?.remainingDownloads === 0;
+            });
             return;
           }
           attempts += 1;
-          if (attempts >= 80) {
-            status.textContent = "O servidor ainda nao confirmou o download. Recarregue a pagina para atualizar os limites.";
+          if (attempts >= (statusRefreshAttempted ? statusReceiptPollLimit : initialReceiptPollLimit)) {
+            if (!statusRefreshAttempted) {
+              statusRefreshAttempted = true;
+              attempts = 0;
+              refreshShareAccess().finally(() => {
+                setTimeout(waitForDownloadReceipt, 1000);
+              });
+              return;
+            }
+
+            status.textContent = "O download nao foi confirmado. Abra o link original para revalidar o acesso.";
+            downloadRecoveryButton.classList.remove("hidden");
+            downloadRecoveryButton.focus();
             return;
           }
-          setTimeout(waitForDownloadReceipt, 250);
+          setTimeout(waitForDownloadReceipt, statusRefreshAttempted ? 1000 : 250);
         };
         setTimeout(waitForDownloadReceipt, 250);
       });
@@ -2629,18 +2863,7 @@ function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
         } else {
           capabilitySecret = secret;
           originalShareUrl = window.location.origin + "/share/c#" + secret;
-          fetch("/share/c/exchange", {
-            method: "POST", credentials: "same-origin", cache: "no-store",
-            redirect: "error", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ token: secret }),
-          }).then(async (response) => {
-            if (!response.ok) throw new Error("capability unavailable");
-            const data = await response.json();
-            if (!/^[a-f0-9]{32}$/.test(data.handle)) throw new Error("invalid handle");
-            token = data.handle;
-            downloadForm.action = "/share/" + token + "/download";
-            await accessShare();
-          }).catch(() => {
+          activateCapability(secret).catch(() => {
             fileName.textContent = "Link indisponivel";
             status.textContent = "Nao foi possivel ativar este compartilhamento.";
           });
@@ -2743,19 +2966,19 @@ function getShareAuditActor(req) {
 }
 
 function logShareAudit(req, eventType, token, link, action, result, details = {}) {
-  const auditTokenId = crypto.createHash("sha256").update(token, "utf8").digest("hex");
-  const capability = link?.shareKind === "capability-v1" || token.startsWith("C");
+  const auditTokenId = publicShareAuditId(token);
+  const auditDetails = redactShareTokenFromAuditValue(details, token);
+  if (auditDetails && typeof auditDetails === "object") {
+    delete auditDetails.fileName;
+    delete auditDetails.folderId;
+  }
   auditLog(
     eventType,
     redactShareTokenFromAuditValue(getShareAuditActor(req), token),
     { type: "public_link", id: auditTokenId },
     action,
     result,
-    redactShareTokenFromAuditValue({
-      fileName: capability ? null : link?.fileName || null,
-      folderId: capability ? null : link?.folderId || ROOT_FOLDER_ID,
-      ...details,
-    }, token)
+    auditDetails
   );
 }
 
@@ -2834,9 +3057,17 @@ function getPublicShareCanPreview(fileName) {
 
 function getActiveShareViewer(req, token, link) {
   const { viewers } = cleanupShareViewers(link);
-  const viewerId = getCookieValue(req, `rootark_share_${shareCookieId(req, token)}`);
-  if (!isShareViewerId(viewerId) || !Object.prototype.hasOwnProperty.call(viewers, viewerId)) return null;
-  return { id: viewerId, viewer: viewers[viewerId] };
+  const cookieNames = [`rootark_share_${shareCookieId(req, token)}`];
+  if (!req?.capabilityAlias && /^[a-f0-9]{48}$/i.test(token || "")) {
+    cookieNames.push(`rootark_share_${token}`);
+  }
+  for (const cookieName of cookieNames) {
+    const viewerId = getCookieValue(req, cookieName);
+    if (isShareViewerId(viewerId) && Object.prototype.hasOwnProperty.call(viewers, viewerId)) {
+      return { id: viewerId, viewer: viewers[viewerId] };
+    }
+  }
+  return null;
 }
 
 function createShareViewer(req, res, token, link, expiresAt) {
@@ -2976,13 +3207,14 @@ async function resolveShareAccess(req, res, token, options = {}) {
   if (!liveCapabilitySession()) return { status: 404, error: "Capacidade indisponivel" };
   const databaseBacked = shouldUseDatabase();
   let currentLinks = databaseBacked ? null : loadPublicLinks();
-  const link = databaseBacked ? loadPublicLinkByToken(token) : currentLinks[token];
+  const link = databaseBacked ? loadPublicLinkByToken(token) : publicLinkEntry(currentLinks, token);
   if (!link) return { status: 404, error: "Link indisponivel." };
+  if (!hasCurrentShareCreatorAccess(link)) return { status: 404, error: "Link indisponivel." };
 
   const expiresAt = new Date(link.expiresAt).getTime();
   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
     logShareAudit(req, "share.expired", token, link, "expired", "failure");
-    return { status: 410, error: "Link indisponivel." };
+    return { status: 404, error: "Link indisponivel." };
   }
 
   let viewPermitted = getShareLinkPermissions(link).includes("view");
@@ -3038,16 +3270,17 @@ async function resolveShareAccess(req, res, token, options = {}) {
   // or overwrite link metadata saved while this request was waiting.
   await pauseShareAccessForTest("reload");
   currentLinks = databaseBacked ? null : loadPublicLinks();
-  let currentLink = databaseBacked ? loadPublicLinkByToken(token) : currentLinks[token];
+  let currentLink = databaseBacked ? loadPublicLinkByToken(token) : publicLinkEntry(currentLinks, token);
   if (!liveCapabilitySession()) return { status: 404, error: "Capacidade indisponivel" };
   if (!currentLink || currentLink.fileName !== link.fileName || (currentLink.folderId || ROOT_FOLDER_ID) !== (link.folderId || ROOT_FOLDER_ID)) {
     return { status: 404, error: "Link indisponivel." };
   }
+  if (!hasCurrentShareCreatorAccess(currentLink)) return { status: 404, error: "Link indisponivel." };
   if (!shareCapabilityMatches(currentLink, fileInfo, token)) return { status: 404, error: "Link indisponivel." };
   const currentExpiresAt = new Date(currentLink.expiresAt).getTime();
   if (!Number.isFinite(currentExpiresAt) || currentExpiresAt <= Date.now()) {
     logShareAudit(req, "share.expired", token, currentLink, "expired", "failure");
-    return { status: 410, error: "Link indisponivel." };
+    return { status: 404, error: "Link indisponivel." };
   }
   const currentPasswordHash = currentLink.passwordHash || currentLink.password_hash || null;
   if (currentPasswordHash && !hasValidSharePasswordSession(req, token, currentLink) && currentPasswordHash !== verifiedPasswordHash) {
@@ -3109,7 +3342,7 @@ async function resolveShareAccess(req, res, token, options = {}) {
       }
       if (reservation.status === "expired") {
         logShareAudit(req, "share.expired", token, currentLink, "expired", "failure");
-        return { status: 410, error: "Link indisponivel." };
+        return { status: 404, error: "Link indisponivel." };
       }
       if (reservation.status === "password_changed") {
         return { status: 401, error: "Senha obrigatoria.", passwordRequired: true };
@@ -3118,14 +3351,14 @@ async function resolveShareAccess(req, res, token, options = {}) {
     }
 
     currentLink = reservation.link;
-    if (currentLinks) currentLinks[token] = currentLink;
+    if (currentLinks) setPublicLinkEntry(currentLinks, token, currentLink);
     if (kind === "download") {
       downloadAlreadyCounted = Boolean(reservation.alreadyConsumed);
     }
     if (shouldWriteLegacyJson()) {
       const legacyLinks = currentLinks || loadPublicLinks();
-      legacyLinks[token] = currentLink;
-      fs.writeFileSync(PUBLIC_LINKS_FILE, JSON.stringify(legacyLinks, null, 2));
+      setPublicLinkEntry(legacyLinks, token, currentLink);
+      writePublicLinksJson(legacyLinks);
     }
     broadcastDataChanged("shares");
     return null;
@@ -3148,7 +3381,7 @@ async function resolveShareAccess(req, res, token, options = {}) {
         currentLink.lastViewedAt = new Date().toISOString();
         currentLink.views = incrementPublicLinkViews(token, currentLink, currentLinks);
       } else {
-        currentLinks[token] = currentLink;
+        setPublicLinkEntry(currentLinks, token, currentLink);
         savePublicLinks(currentLinks);
       }
     }
@@ -3162,18 +3395,19 @@ async function resolveShareAccess(req, res, token, options = {}) {
       return { status: 404, error: "Capacidade indisponivel" };
     }
     const latestLinks = databaseBacked ? null : loadPublicLinks();
-    const latestLink = databaseBacked ? loadPublicLinkByToken(token) : latestLinks[token];
+    const latestLink = databaseBacked ? loadPublicLinkByToken(token) : publicLinkEntry(latestLinks, token);
     if (!latestLink || latestLink.fileName !== currentLink.fileName
       || (latestLink.folderId || ROOT_FOLDER_ID) !== (currentLink.folderId || ROOT_FOLDER_ID)) {
       return { status: 404, error: "Link indisponivel." };
     }
+    if (!hasCurrentShareCreatorAccess(latestLink)) return { status: 404, error: "Link indisponivel." };
     if (!shareCapabilityMatches(latestLink, fileInfo, token, readHandle?.stats)) {
       return { status: 404, error: "Link indisponivel." };
     }
     const latestExpiresAt = new Date(latestLink.expiresAt).getTime();
     if (!Number.isFinite(latestExpiresAt) || latestExpiresAt <= Date.now()) {
       logShareAudit(req, "share.expired", token, latestLink, "expired", "failure");
-      return { status: 410, error: "Link indisponivel." };
+      return { status: 404, error: "Link indisponivel." };
     }
     const latestPasswordHash = latestLink.passwordHash || latestLink.password_hash || null;
     if (latestPasswordHash && !hasValidSharePasswordSession(req, token, latestLink)
@@ -3227,7 +3461,7 @@ async function resolveShareAccess(req, res, token, options = {}) {
         currentShareViewer.viewer.downloadCounted = true;
         currentLink.activeViewers = currentLink.activeViewers || {};
       }
-      currentLinks[token] = currentLink;
+      setPublicLinkEntry(currentLinks, token, currentLink);
       savePublicLinks(currentLinks);
     }
     if (downloadAlreadyCounted) return null;
@@ -4741,6 +4975,26 @@ function hasPublicShareAccess(req, folder, fileName, entries = loadFilePermissio
   // public capability for the owner's private file.
   return typeof owner === "string" && owner.trim() !== "" && !sameUsername(owner, "sistema")
     && owner === req.user?.username;
+}
+
+function hasCurrentShareCreatorAccess(link) {
+  const creatorUsername = typeof link?.createdBy === "string" ? link.createdBy : "";
+  if (!creatorUsername) return false;
+  try {
+    const creator = loadCurrentAuthenticatedUser(creatorUsername);
+    const folder = getFolderById(link.folderId || ROOT_FOLDER_ID);
+    if (!creator || creator.disabled || creator.username !== creatorUsername || !folder) return false;
+    const permissions = normalizeUserPermissions(creator);
+    if (permissions.listFiles !== true) return false;
+    const creatorUser = {
+      username: creator.username,
+      role: creator.role,
+      permissions,
+    };
+    return hasPublicShareAccess({ user: creatorUser }, folder, link.fileName);
+  } catch {
+    return false;
+  }
 }
 
 function hasReadableFolderAccess(req, folder) {
@@ -6552,7 +6806,41 @@ const versionsRateLimit = createRouteRateLimit();
 const fileOpenTokenRateLimit = createRouteRateLimit();
 const openFileRedemptionRateLimit = createRouteRateLimit();
 const versionOpenTokenRateLimit = createRouteRateLimit();
-const shareRateLimit = createRouteRateLimit();
+function shareRateLimitOperation(req) {
+  const routePath = String(req.route?.path || "");
+  if (routePath === "/share/c") return "capability-page";
+  if (routePath === "/share/c/exchange") return "capability-exchange";
+  if (routePath === "/share/c/qr") return "capability-qr";
+  if (routePath === "/share/manage") return "owner-list";
+  if (routePath === "/share/manage/:id") return "owner-revoke";
+  if (routePath === "/share/capabilities/revoke") return "capability-revoke";
+  if (routePath === "/share/capabilities") return "capability-create";
+  if (routePath === "/share") return "legacy-create";
+  if (routePath === "/share/capabilities/:token") return "capability-revoke";
+  const legacyRoute = /^\/share\/:token(?:\/(password|status|view|download|preview|file|qr))?$/.exec(routePath);
+  if (legacyRoute) {
+    const namespace = /^[a-f0-9]{32}$/.test(String(req.params?.token || ""))
+      ? "capability" : "legacy";
+    return `${namespace}-${legacyRoute[1] || "open"}`;
+  }
+  return `other-${String(req.method || "get").toLowerCase()}`;
+}
+const shareRateLimitStore = new SqliteSlidingWindowStore(
+  path.resolve("./data/.public-share-rate-limit.sqlite"),
+  ROUTE_RATE_LIMIT_WINDOW_MS,
+  ROUTE_RATE_LIMIT_MAX,
+);
+shareRateLimitStore.prefix = "public-share";
+const shareRateLimit = rateLimit({
+  windowMs: ROUTE_RATE_LIMIT_WINDOW_MS,
+  limit: ROUTE_RATE_LIMIT_MAX,
+  store: shareRateLimitStore,
+  keyGenerator: (req) => `${shareRateLimitOperation(req)}:${ipKeyGenerator(
+    req.ip || req.socket?.remoteAddress || "unknown")}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Muitas solicitações. Tente novamente mais tarde." },
+});
 const pendingRepairRateLimit = createRouteRateLimit();
 const approveRateLimit = createRouteRateLimit();
 const rejectRateLimit = createRouteRateLimit();
@@ -13257,9 +13545,8 @@ const createPublicShare = async (req, res) => {
     permissions: sharePermissions,
   });
   auditLog(isCapability ? "share.capability_created" : "share.created", getAuditActor(req),
-    isCapability ? { type: "public_link", id: crypto.createHash("sha256").update(shareToken).digest("hex") }
-      : { type: "file", id: name }, "created", "success", {
-    ...(!isCapability ? { folderId: currentFolder.id, token: shareToken } : {}),
+    { type: "public_link", id: publicShareAuditId(shareToken) },
+    "created", "success", {
     expiresAt,
     maxViews,
     maxDownloads,
@@ -13278,7 +13565,9 @@ const createPublicShare = async (req, res) => {
     maxDownloads,
     passwordProtected: Boolean(passwordHash),
     permissions: sharePermissions,
-    ...(isCapability ? { capability: true, scope: { type: "file", folderId: finalFolder.id, fileName: name } } : {}),
+    ...(isCapability
+      ? { capability: true, scope: { type: "file", folderId: finalFolder.id, fileName: name } }
+      : { managementId: publicShareManagementId(shareToken) }),
     remainingViews: maxViews > 0 ? maxViews : null,
     remainingDownloads: maxDownloads > 0 ? maxDownloads : null,
   });
@@ -13340,10 +13629,11 @@ app.post("/share/c/exchange", shareRateLimit, requireSameOriginPublicShareMutati
     let links = databaseBacked ? null : loadPublicLinks();
     let link = databaseBacked
       ? loadPublicLinkByToken(token)
-      : (Object.hasOwn(links, token) ? links[token] : null);
+      : publicLinkEntry(links, token);
     if (!link || link.shareKind !== "capability-v1"
       || new Date(link.expiresAt).getTime() <= Date.now()
-      || !shareCapabilityPageAvailable(link, token)) {
+      || !shareCapabilityPageAvailable(link, token)
+      || !hasCurrentShareCreatorAccess(link)) {
       return res.status(404).json({ error: "Capacidade indisponivel" });
     }
     // File/provider checks can await; re-read the authoritative capability
@@ -13354,11 +13644,12 @@ app.post("/share/c/exchange", shareRateLimit, requireSameOriginPublicShareMutati
     links = databaseBacked ? null : loadPublicLinks();
     link = databaseBacked
       ? loadPublicLinkByToken(token)
-      : (Object.hasOwn(links, token) ? links[token] : null);
+      : publicLinkEntry(links, token);
     const linkExpiry = new Date(link?.expiresAt).getTime();
     if (!link || link.shareKind !== "capability-v1"
       || !Number.isFinite(linkExpiry) || linkExpiry <= Date.now()
-      || !shareCapabilityPageAvailable(link, token)) {
+      || !shareCapabilityPageAvailable(link, token)
+      || !hasCurrentShareCreatorAccess(link)) {
       return res.status(404).json({ error: "Capacidade indisponivel" });
     }
     const until = Math.min(Date.now() + CAPABILITY_SESSION_MS, linkExpiry);
@@ -13400,9 +13691,9 @@ app.post("/share/c/exchange", shareRateLimit, requireSameOriginPublicShareMutati
       Object.setPrototypeOf(sessions, null);
       // Never mutate an object selected through a bearer-controlled property
       // lookup. Build an independent own-property map for the JSON fallback.
-      savePublicLinks(Object.fromEntries([...Object.entries(links), [token, {
-        ...link, capabilitySessions: sessions,
-      }]]));
+      const nextLinks = { ...links };
+      setPublicLinkEntry(nextLinks, token, { ...link, capabilitySessions: sessions });
+      savePublicLinks(nextLinks);
     }
     res.cookie(`rootark_cap_${alias}`, cookie, {
       httpOnly: true, sameSite: "strict", secure: isShareCookieSecure(req),
@@ -13425,6 +13716,7 @@ app.post("/share/c/qr", shareRateLimit, requireSameOriginPublicShareMutation,
       || !Number.isFinite(new Date(link.expiresAt).getTime())
       || new Date(link.expiresAt).getTime() <= Date.now()
       || !shareCapabilityPageAvailable(link, token)
+      || !hasCurrentShareCreatorAccess(link)
       || capabilityPublicOrigin(req) !== getExpectedOrigin(req, app.get("trust proxy fn"))) {
       return res.status(404).send("Capacidade indisponivel");
     }
@@ -13455,12 +13747,13 @@ app.delete("/share/capabilities/revoke", shareRateLimit, authenticate, requirePe
     if (revoked.status !== "ok") return res.status(404).json({ error: "Capacidade indisponivel" });
     broadcastDataChanged("shares");
     auditLog("share.capability_revoked", getAuditActor(req),
-      { type: "public_link", id: crypto.createHash("sha256").update(token).digest("hex") },
+      { type: "public_link", id: publicShareAuditId(token) },
       "revoked", "success", { scope: "file" });
     return res.status(204).end();
   }
   const links = loadPublicLinks();
-  const link = links[token];
+  const entryKey = publicLinkEntryKey(links, token);
+  const link = entryKey ? links[entryKey] : null;
   if (!link || link.shareKind !== "capability-v1") {
     return res.status(404).json({ error: "Capacidade indisponivel" });
   }
@@ -13469,16 +13762,81 @@ app.delete("/share/capabilities/revoke", shareRateLimit, authenticate, requirePe
   if (link.createdBy !== req.user.username) {
     return res.status(403).json({ error: "Acesso negado" });
   }
-  delete links[token];
+  delete links[entryKey];
   savePublicLinks(links);
   auditLog("share.capability_revoked", getAuditActor(req),
-    { type: "public_link", id: crypto.createHash("sha256").update(token).digest("hex") },
+    { type: "public_link", id: publicShareAuditId(token) },
     "revoked", "success", { scope: "file" });
   return res.status(204).end();
 });
 
 app.delete("/share/capabilities/:token", shareRateLimit, (_req, res) =>
   res.status(404).json({ error: "Capacidade indisponivel" }));
+
+app.get("/share/manage", shareRateLimit, authenticate, requirePermission("listFiles"), (req, res) => {
+  const shares = Object.entries(loadPublicLinks()).flatMap(([tokenOrDigest, link]) => {
+    if (!link || link.shareKind === "capability-v1" || link.createdBy !== req.user.username) return [];
+    const id = publicShareManagementId(tokenOrDigest);
+    if (!id) return [];
+    return [{
+      id,
+      fileName: path.basename(String(link.fileName || "")),
+      expiresAt: link.expiresAt || null,
+      passwordProtected: hasSharePassword(link),
+      permissions: getShareLinkPermissions(link),
+      maxViews: Number(link.maxViews) || 0,
+      views: Number(link.views) || 0,
+      maxDownloads: Number(link.maxDownloads) || 0,
+      downloads: Number(link.downloads) || 0,
+    }];
+  }).sort((left, right) => left.fileName.localeCompare(right.fileName) || left.id.localeCompare(right.id));
+  return res.json({ shares });
+});
+
+app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission("listFiles"), (req, res) => {
+  const shareId = String(req.params.id || "");
+  if (!/^[a-f0-9]{64}$/.test(shareId)) return res.status(404).json({ error: "Link indisponivel." });
+  const entries = loadPublicLinks();
+  const match = Object.entries(entries).find(([tokenOrDigest, link]) =>
+    link?.shareKind !== "capability-v1"
+      && link?.createdBy === req.user.username
+      && publicShareManagementId(tokenOrDigest) === shareId);
+  if (!match) return res.status(404).json({ error: "Link indisponivel." });
+
+  const [tokenOrDigest, link] = match;
+  if (shouldUseDatabase() && /^[a-f0-9]{48}$/i.test(tokenOrDigest)) {
+    const revoked = publicLinksRepository.revokePublicLink(tokenOrDigest, req.user.username, link);
+    if (revoked.status !== "ok") return res.status(404).json({ error: "Link indisponivel." });
+    broadcastDataChanged("shares");
+  } else if (shouldUseDatabase()) {
+    let fallbackLink = null;
+    try {
+      if (shouldReadJsonFallback() && fs.existsSync(PUBLIC_LINKS_FILE)) {
+        const fallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
+        if (fallbackEntries && typeof fallbackEntries === "object" && !Array.isArray(fallbackEntries)) {
+          const fallbackKey = publicLinkEntryKey(fallbackEntries, tokenOrDigest);
+          const candidate = fallbackKey ? fallbackEntries[fallbackKey] : null;
+          if (candidate && candidate.shareKind !== "capability-v1"
+            && candidate.createdBy === req.user.username
+            && publicShareManagementId(fallbackKey) === shareId) {
+            fallbackLink = candidate;
+          }
+        }
+      }
+    } catch {
+      // The repository can revoke an active SQLite row without the fallback file.
+    }
+    const revoked = publicLinksRepository.revokePublicLink(shareId, req.user.username, fallbackLink);
+    if (revoked.status !== "ok") return res.status(404).json({ error: "Link indisponivel." });
+    broadcastDataChanged("shares");
+  } else {
+    delete entries[tokenOrDigest];
+    savePublicLinks(entries);
+  }
+  auditLog("share.revoked", getAuditActor(req),
+    { type: "public_link", id: shareId }, "revoked", "success", { scope: "legacy_link" });
+  return res.status(204).end();
+});
 
 app.get("/share/:token", shareRateLimit, (req, res) => {
   const shareToken = String(req.params.token || "");
@@ -13487,13 +13845,13 @@ app.get("/share/:token", shareRateLimit, (req, res) => {
   }
 
   const link = loadPublicLinkByToken(shareToken);
-  if (!link || !shareCapabilityPageAvailable(link, shareToken)) {
+  if (!link || !shareCapabilityPageAvailable(link, shareToken) || !hasCurrentShareCreatorAccess(link)) {
     return res.status(404).type("html").send(getShareFailurePage("Este link nao esta disponivel."));
   }
 
   const expiresAt = new Date(link.expiresAt).getTime();
   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-    return res.status(410).type("html").send(getShareFailurePage("Este link nao esta disponivel."));
+    return res.status(404).type("html").send(getShareFailurePage("Este link nao esta disponivel."));
   }
 
   const scriptNonce = crypto.randomBytes(16).toString("base64");
@@ -13527,13 +13885,17 @@ app.post("/share/:token/status", shareRateLimit, requireSameOriginPublicShareMut
   const shareToken = validateShareToken(req.params.token, req);
   if (!shareToken) return res.status(404).json({ error: "Link indisponivel." });
 
-  const link = loadPublicLinkByToken(shareToken);
-  if (!link || !shareCapabilityPageAvailable(link, shareToken)) return res.status(404).json({ error: "Link indisponivel." });
+  const link = !shouldUseDatabase() && req.capabilityAlias && /^C[a-f0-9]{64}$/.test(shareToken)
+    ? publicLinkEntry(loadPublicLinks(), shareToken)
+    : loadPublicLinkByToken(shareToken);
+  if (!link || !shareCapabilityPageAvailable(link, shareToken) || !hasCurrentShareCreatorAccess(link)) {
+    return res.status(404).json({ error: "Link indisponivel." });
+  }
 
   const expiresAt = new Date(link.expiresAt).getTime();
   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
     logShareAudit(req, "share.expired", shareToken, link, "expired", "failure");
-    return res.status(410).json({ error: "Link indisponivel." });
+    return res.status(404).json({ error: "Link indisponivel." });
   }
 
   const passwordHash = link.passwordHash || link.password_hash || null;
@@ -13561,7 +13923,7 @@ app.post("/share/:token/view", shareRateLimit, requireSameOriginPublicShareMutat
 
   res.json({
     ...getSharePublicPayload(access.link, access.fileInfo, access.limits),
-    url: `/share/${shareCookieId(req, shareToken)}/file`,
+    url: `/share/${shareRouteId(req, shareToken)}/file`,
     urlMethod: "POST",
   });
 });
