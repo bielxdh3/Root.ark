@@ -64,18 +64,19 @@ function safeChildError(stderr) {
   };
 }
 
-function safeWriterFailureRecord(filename) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filename, "utf8"));
-    return {
-      errorType: CHILD_ERROR_TYPES.has(parsed.errorType) ? parsed.errorType : "OTHER",
-      errorCode: CHILD_ERROR_CODES.has(parsed.errorCode) ? parsed.errorCode : "OTHER",
-      errorHint: CHILD_ERROR_HINTS.some(([hint]) => hint === parsed.errorHint) ? parsed.errorHint : "OTHER",
-      fileState: CHILD_ERROR_FILE_STATES.has(parsed.fileState) ? parsed.fileState : "UNKNOWN",
-      fileLinks: Number.isSafeInteger(parsed.fileLinks) && parsed.fileLinks >= 0 && parsed.fileLinks <= 999999
-        ? parsed.fileLinks : null,
-    };
-  } catch { return null; }
+function safeWriterFailureRecord(stdout) {
+  const marker = /(?:^|\r?\n)ROOTARK_ISSUE392_WRITER_FAILURE_V1 errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(SAFE|UNKNOWN|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5})(?=\r?\n|$)/.exec(stdout);
+  if (!marker) return null;
+  const [, rawType, rawCode, rawHint, fileState, rawLinks] = marker;
+  const fileLinks = rawLinks === "none" ? null : Number(rawLinks);
+  if (fileLinks !== null && (!Number.isSafeInteger(fileLinks) || fileLinks > 999999)) return null;
+  return {
+    errorType: CHILD_ERROR_TYPES.has(rawType) ? rawType : "OTHER",
+    errorCode: CHILD_ERROR_CODES.has(rawCode) ? rawCode : "OTHER",
+    errorHint: CHILD_ERROR_HINTS.some(([hint]) => hint === rawHint) ? rawHint : "OTHER",
+    fileState,
+    fileLinks,
+  };
 }
 
 function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "", reportedError = null) {
@@ -118,7 +119,6 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
     const writerStartedPath = path.join(directory, "writer-started");
     const writerGoPath = path.join(directory, "writer-go");
     const writerBlockedPath = path.join(directory, "writer-blocked");
-    const writerFailurePath = path.join(directory, "writer-failure");
     const writerDeferReturnedPath = path.join(directory, "writer-defer-returned");
     const writerDonePath = path.join(directory, "writer-done");
     const seed = {
@@ -274,7 +274,14 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
           }
         } catch { fileState = "UNKNOWN"; }
         try {
-          fs.writeFileSync(${JSON.stringify(writerFailurePath)}, JSON.stringify({ errorType, errorCode, errorHint, fileState, fileLinks }));
+          const fileStateText = ["SAFE", "UNKNOWN", "DB_NOT_FILE", "DB_SYMLINK", "DB_LINK_COUNT", "WAL_NOT_FILE",
+            "WAL_SYMLINK", "WAL_LINK_COUNT", "SHM_NOT_FILE", "SHM_SYMLINK", "SHM_LINK_COUNT"].includes(fileState)
+            ? fileState : "UNKNOWN";
+          const fileLinksText = Number.isSafeInteger(fileLinks) && fileLinks >= 0 && fileLinks <= 999999
+            ? String(fileLinks) : "none";
+          const diagnostic = "ROOTARK_ISSUE392_WRITER_FAILURE_V1 errorType=" + errorType + " errorCode=" + errorCode
+            + " errorHint=" + errorHint + " fileState=" + fileStateText + " fileLinks=" + fileLinksText + "\\n";
+          fs.writeSync(1, diagnostic);
         } catch { /* The parent still reports process exit without private text. */ }
         process.exitCode = 1;
       });
@@ -309,12 +316,13 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
     let readerOutput = "";
     let readerError = "";
     let writerError = "";
+    let writerOutput = "";
     const waitForFile = async (filename, child, timeoutMs, stage, childName, description) => {
       const deadline = Date.now() + timeoutMs;
       while (!fs.existsSync(filename)) {
         if (child.exitCode !== null || child.signalCode !== null) {
           const childFailure = childName === "writer"
-            ? safeWriterFailureRecord(writerFailurePath) || { ...safeChildError(writerError), fileState: "RECORD_UNAVAILABLE" }
+            ? safeWriterFailureRecord(writerOutput) || { ...safeChildError(writerError), fileState: "RECORD_UNAVAILABLE" }
             : null;
           reportAuditReadChildExit(stage, childName, child,
             childName === "reader" ? readerError : writerError,
@@ -337,8 +345,9 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
         cwd: ROOT,
         env,
         windowsHide: true,
-        stdio: ["ignore", "ignore", "pipe"],
+        stdio: ["ignore", "pipe", "pipe"],
       });
+      writer.stdout.setEncoding("utf8").on("data", (chunk) => { writerOutput += chunk; });
       writer.stderr.setEncoding("utf8").on("data", (chunk) => { writerError += chunk; });
       await waitForFile(writerStartedPath, writer, AUDIT_CHILD_STARTUP_TIMEOUT_MS,
         "writer_startup", "writer", "the independent SQLite writer to prepare its journal");
@@ -363,7 +372,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       }
       if (!fs.existsSync(writerBlockedPath) && !fs.existsSync(writerDeferReturnedPath)
         && !fs.existsSync(writerDonePath)) {
-        const writerFailure = safeWriterFailureRecord(writerFailurePath)
+        const writerFailure = safeWriterFailureRecord(writerOutput)
           || { ...safeChildError(writerError), fileState: "RECORD_UNAVAILABLE" };
         reportAuditReadChildExit("writer_outcome", "writer", writer, writerError, "", writerFailure);
       }
