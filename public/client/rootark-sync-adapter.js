@@ -387,7 +387,7 @@
       pauseReview: async (targetDeviceId) => {
         if (typeof targetDeviceId !== "string") fail("Valid sync device id is required");
         const target = id(targetDeviceId);
-        const payload = await request(`/sync/v1/devices/${encodeURIComponent(target)}/pause-review`, {}, 16 * 1024);
+        const payload = await request(`/sync/v1/devices/pause-review?deviceId=${encodeURIComponent(target)}`, {}, 16 * 1024);
         if (!payload || typeof payload !== "object" || Array.isArray(payload)
           || payload.protocolVersion !== PROTOCOL_VERSION || payload.deviceId !== target
           || typeof payload.paused !== "boolean") fail("Invalid sync pause review response");

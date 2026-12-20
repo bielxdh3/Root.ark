@@ -410,6 +410,45 @@ test("#67: pause-review adapter reports when legacy pause evidence is unavailabl
   assert.deepEqual(await adapter.pauseReview("device-a"), expected);
 });
 
+test("#67 P3: pause-review transport preserves dot-only device ids", async (t) => {
+  const requestedIds = [];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const deviceId = url.searchParams.get("deviceId");
+    if (req.method !== "GET" || url.pathname !== "/sync/v1/devices/pause-review"
+      || deviceId === null) {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Not found" }));
+      return;
+    }
+    requestedIds.push(deviceId);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({
+      protocolVersion: 2, deviceId, paused: true,
+      reason: "destructive_burst", limit: 1, windowMs: 600000,
+      evidenceAvailable: true, destructiveEvents: 2, affectedObjectCount: 1,
+      affectedObjects: [{ objectId: "object-a", count: 2 }], truncated: false,
+    }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+
+  const adapter = createOpaqueSyncAdapter({
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+  });
+  for (const deviceId of [".", ".."]) {
+    await t.test(`preserves ${JSON.stringify(deviceId)} as the pause-review device id`, async () => {
+      assert.deepEqual(await adapter.pauseReview(deviceId), {
+        protocolVersion: 2, deviceId, paused: true,
+        reason: "destructive_burst", limit: 1, windowMs: 600000,
+        evidenceAvailable: true, destructiveEvents: 2, affectedObjectCount: 1,
+        affectedObjects: [{ objectId: "object-a", count: 2 }], truncated: false,
+      });
+    });
+  }
+  assert.deepEqual(requestedIds, [".", ".."]);
+});
+
 test("#67: private credential stdin rejects oversize, unexpected keys and malformed JSON", async () => {
   await assert.rejects(readResumeCredentials(Readable.from([Buffer.alloc(2049, 32)])), /credentials/i);
   await assert.rejects(readResumeCredentials(Readable.from(['{"password":"ok","key":"leak"}'])), /credentials/i);

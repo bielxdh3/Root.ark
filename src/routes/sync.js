@@ -1745,10 +1745,10 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     return res.json({ protocolVersion: PROTOCOL_VERSION, versions: boundedPage,
       versionRetention: boundedRetention, nextCursor });
   }));
-  app.get("/sync/v1/devices/:deviceId/pause-review", authenticate, requirePermission("listFiles"), fenceLegacySync("read", async (req, res, lease) => {
+  const pauseReviewRoute = (readDeviceId) => fenceLegacySync("read", async (req, res, lease) => {
     await ready;
     if (store.commitIndeterminate) return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
-    const deviceId = req.params.deviceId;
+    const deviceId = readDeviceId(req);
     if (typeof deviceId !== "string" || !/^[A-Za-z0-9._:-]{1,160}$/.test(deviceId)) {
       return errorResponse(res, 400, "Invalid sync device id");
     }
@@ -1762,7 +1762,11 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       destructiveEvents: review.destructiveEvents || 0,
     });
     return res.json(review);
-  }));
+  });
+  app.get("/sync/v1/devices/:deviceId/pause-review", authenticate,
+    requirePermission("listFiles"), pauseReviewRoute((req) => req.params.deviceId));
+  app.get("/sync/v1/devices/pause-review", authenticate,
+    requirePermission("listFiles"), pauseReviewRoute((req) => req.query.deviceId));
   app.post("/sync/v1/objects", sizeGuard, authenticate, requirePermission("upload"),
     fenceLegacySync("write", (req, res, lease) => write(req, res, undefined, lease)));
   app.post("/sync/v1/objects/batch", sizeGuard, authenticate, requirePermission("upload"), async (req, res) => {

@@ -275,6 +275,13 @@ test("issue 67 pause review: object-burst reason reports the per-object threshol
   assert.equal(review.evidenceAvailable, true);
   assert.equal(review.destructiveEvents, 2);
   assert.deepEqual(review.affectedObjects, [{ objectId: "object-1", count: 2 }]);
+  for (const deviceId of [".", ".."]) {
+    const specialDeviceResponse = await fetch(`http://127.0.0.1:${port}/sync/v1/devices/pause-review?deviceId=${encodeURIComponent(deviceId)}`);
+    assert.equal(specialDeviceResponse.status, 200);
+    assert.deepEqual(await specialDeviceResponse.json(), {
+      protocolVersion: 2, deviceId, paused: false,
+    });
+  }
 });
 
 test("issue 67 pause review keeps evidence after capacity pruning expires the live bucket", async (t) => {
