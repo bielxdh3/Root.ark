@@ -37,7 +37,7 @@ test("Windows canonical output keeps hash-only audit child failure details", () 
 
   const output = emitted.join("\n");
   assert.match(output, /^FAIL audit child detail index=1 nameSha256=7de42ea56988b1d501c076c7 testPathSha256=1c53cc36da681d103bdb3884 failureType=testCodeFailure code=ERR_ASSERTION category=assertion locationLine=212 assertionLine=217 operator=strictEqual$/m);
-  assert.match(output, /^FAIL audit read child stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE stateReads=1 paused=0$/m);
+  assert.match(output, /^FAIL audit read child stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE stateReads=1 paused=0$/m);
   assert.doesNotMatch(output, /issue-392-audit-consistent-read\.test\.js|RAW_AUDIT_EVIDENCE_MARKER/);
 });
 
