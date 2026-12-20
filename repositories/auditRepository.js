@@ -3,8 +3,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const Database = require("better-sqlite3");
 const { getDb, getDatabasePath, isDbEnabled, isStrictSyncModeObserved } = require("../db");
-const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
-const { verifyWindowsChunkUploadTree } = require("../services/chunkUploadWindowsAcl");
+const { ensureAndVerifyWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
 const { assertNoLocalStrictSyncWriter, isStrictSyncAccountFenceConfigured } =
   require("../src/services/syncSqliteAccountWriteFence");
 const { assertPrivateSqliteDirectory } = require("../src/services/zk1PrivateSqlitePath");
@@ -112,11 +111,10 @@ function preparePendingAuditJournal() {
   // Initial setup runs at strict Sync route registration, BEFORE requests.
   // Never create sensitive audit content in an untrusted inherited-ACL file.
   if (process.platform === "win32") {
-    ensureWindowsChunkUploadRoot(dir);
-    // "create" checks ancestors but does NOT verify an existing directory
-    // DACL or its SQLite/WAL/SHM children. A hostile preexisting tree must
-    // fail closed at strict-mode startup.
-    verifyWindowsChunkUploadTree(dir);
+    // Keep creation and full tree verification in one bounded PowerShell run.
+    // A split invocation can spend its entire startup budget loading the ACL
+    // verifier before creating the private sidecar tree has even begun.
+    ensureAndVerifyWindowsChunkUploadRoot(dir);
   } else {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const info = fs.lstatSync(dir);

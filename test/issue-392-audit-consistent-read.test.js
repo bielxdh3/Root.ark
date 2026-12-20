@@ -9,7 +9,7 @@ const { spawn } = require("node:child_process");
 const test = require("node:test");
 
 const ROOT = path.resolve(__dirname, "..");
-// Each Windows sidecar setup can spend 30s on ACL creation and another 30s on verification.
+// The Windows sidecar setup combines ACL creation and full verification in one 60s child call.
 const AUDIT_CHILD_STARTUP_TIMEOUT_MS = process.platform === "win32" ? 65_000 : 10_000;
 const AUDIT_READ_TEST_TIMEOUT_MS = process.platform === "win32" ? 170_000 : 20_000;
 const CHILD_ERROR_TYPES = new Set(["AggregateError", "AssertionError", "Error", "EvalError",
