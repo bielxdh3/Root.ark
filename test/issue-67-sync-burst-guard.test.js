@@ -10,9 +10,11 @@ const path = require("node:path");
 const test = require("node:test");
 
 const protocol = require("../sync-client/rootark-sync-protocol");
+const { createAuthorizationProof } = require("../sync-client/rootark-sync-authorization");
 const { SyncObjectStore, registerSyncRoutes } = require("../src/routes/sync");
 const { applySyncResumeAccountProof } = require("../src/services/syncResumeAccountProof");
 const { DEFAULT_MAX_DESTRUCTIVE, DEFAULT_WINDOW_MS, createSyncBurstGuard } = require("../src/services/syncBurstGuard");
+const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
 
 // ---- unit tests of the metadata-only guard ----
 
@@ -132,7 +134,7 @@ const TEST_TOTP_KEY = crypto.randomBytes(32);
 
 // Account state persists through load/save like the users file does, so replay state and consumed
 // recovery codes are real. Each load returns a fresh copy.
-async function startServer(t, { storagePath, burstGuard, auditEvents = [], bcryptImpl = bcrypt, accountUsers = null, totpKey = TEST_TOTP_KEY, atomicResumeAvailable = true, username = "alice", allowListFiles = true }) {
+async function startServer(t, { storagePath, burstGuard, auditEvents = [], auditLogImpl = null, bcryptImpl = bcrypt, accountUsers = null, totpKey = TEST_TOTP_KEY, atomicResumeAvailable = true, username = "alice", allowListFiles = true }) {
   const accountState = { users: accountUsers || [{ username: "alice", password: ALICE_HASH }] };
   const app = express();
   app.use("/sync/v1", express.json({ limit: "9mb" }));
@@ -140,7 +142,7 @@ async function startServer(t, { storagePath, burstGuard, auditEvents = [], bcryp
   const authenticate = (req, _res, next) => { req.user = { username, role: "user", permissions: { delete: true } }; next(); };
   const requirePermission = (permission) => (_req, res, next) => permission === "listFiles" && !allowListFiles
     ? res.status(403).json({ error: "Not authorized" }) : next();
-  const auditLog = (eventType, actor, target, action, result, details) => auditEvents.push({ eventType, actor, target, action, result, details });
+  const auditLog = auditLogImpl || ((eventType, actor, target, action, result, details) => auditEvents.push({ eventType, actor, target, action, result, details }));
   const loadUsers = () => JSON.parse(JSON.stringify(accountState.users));
   const saveUsers = (users) => { accountState.users = JSON.parse(JSON.stringify(users)); };
   const commitSyncResumeProof = (claim) => {
@@ -241,6 +243,157 @@ test("issue 67 route: destructive burst pauses the device with 423 while reads a
   assert.equal((await jsonRequest(port, "/sync/v1/objects/object-4", "DELETE", deleteFor(4, created[3], key, "device-b"))).status, 200);
 });
 
+test("issue 67 pause review: object-burst reason reports the per-object threshold", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-object-review-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const { port } = await startServer(t, {
+    storagePath: path.join(dir, "objects.json"),
+    burstGuard: createSyncBurstGuard({ maxDestructive: 100, maxPerObject: 1, windowMs: 600000, env: {} }),
+  });
+  const key = crypto.randomBytes(32);
+  const original = createFor(1, key);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", original)).status, 201);
+  let previous = original;
+  for (const counter of [2, 3]) {
+    const update = protocol.createOperation({
+      operation: "update", objectId: "object-1", fileId: "file-1",
+      versionId: `object-review-${counter}`, operationId: `object-review-op-${counter}`,
+      deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision: previous.revision,
+      metadata: { path: "f1.txt", name: "f1.txt", size: 4 },
+      plaintext: Buffer.from("private update"), fileKey: key,
+    });
+    const result = await jsonRequest(port, "/sync/v1/objects", "POST", update);
+    assert.equal(result.status, counter === 2 ? 201 : 423);
+    previous = update;
+  }
+  const response = await fetch(`http://127.0.0.1:${port}/sync/v1/devices/device-a/pause-review`);
+  assert.equal(response.status, 200);
+  const review = await response.json();
+  assert.equal(review.reason, "object_burst");
+  assert.equal(review.limit, 1, "review shows the per-object limit that actually tripped");
+  assert.equal(review.evidenceAvailable, true);
+  assert.equal(review.destructiveEvents, 2);
+  assert.deepEqual(review.affectedObjects, [{ objectId: "object-1", count: 2 }]);
+  for (const deviceId of [".", ".."]) {
+    const specialDeviceResponse = await fetch(`http://127.0.0.1:${port}/sync/v1/devices/pause-review?deviceId=${encodeURIComponent(deviceId)}`);
+    assert.equal(specialDeviceResponse.status, 200);
+    assert.deepEqual(await specialDeviceResponse.json(), {
+      protocolVersion: 2, deviceId, paused: false,
+    });
+  }
+});
+
+test("issue 67 P3: legacy object-burst pause review hides an unrecoverable threshold and preserves the pause", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-legacy-object-review-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const { port, route } = await startServer(t, {
+    storagePath: path.join(dir, "objects.json"),
+    burstGuard: createSyncBurstGuard({ maxDestructive: 200, maxPerObject: 16, windowMs: 600000, env: {} }),
+  });
+  await route.store.transact((next) => {
+    const user = route.store.user(next, "alice");
+    user.pausedDevices ||= {};
+    user.pausedDevices["d:device-a"] = {
+      pausedAt: "2026-12-20T12:00:00.000Z", pauseNonce: "legacy-pause",
+      reason: "object_burst", limit: 200, windowMs: 600000,
+    };
+  });
+
+  const response = await fetch(`http://127.0.0.1:${port}/sync/v1/devices/device-a/pause-review`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    protocolVersion: 2, deviceId: "device-a", paused: true,
+    reason: "object_burst", limit: null, windowMs: 600000,
+    evidenceAvailable: false, destructiveEvents: 0, affectedObjectCount: 0,
+    affectedObjects: [], truncated: false,
+  });
+  assert.equal(route.store.isDevicePaused("alice", "device-a"), true,
+    "pause review must not release the legacy pause");
+});
+
+test("issue 67 pause review keeps evidence after capacity pruning expires the live bucket", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-pause-evidence-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  let clock = 1000;
+  const burstGuard = createSyncBurstGuard({ maxDestructive: 1, maxPerObject: 10, windowMs: 100, maxKeys: 1, env: {} });
+  const store = await new SyncObjectStore(path.join(dir, "objects.json"), { burstGuard, now: () => clock }).open();
+  const key = crypto.randomBytes(32);
+  const created = createFor(1, key);
+  assert.equal((await store.put("alice", created)).kind, "stored");
+
+  let previous = created;
+  for (const counter of [2, 3]) {
+    clock = 999 + counter;
+    const update = protocol.createOperation({
+      operation: "update", objectId: "object-1", fileId: "file-1",
+      versionId: `pause-evidence-${counter}`, operationId: `pause-evidence-op-${counter}`,
+      deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision: previous.revision,
+      metadata: { path: "f1.txt", name: "f1.txt", size: 4 },
+      plaintext: Buffer.from("private update"), fileKey: key,
+    });
+    assert.equal((await store.put("alice", update)).kind, counter === 2 ? "stored" : "paused");
+    previous = update;
+  }
+
+  const beforePruning = store.pauseReview("alice", "device-a");
+  assert.equal(beforePruning.destructiveEvents, 2);
+  assert.deepEqual(beforePruning.affectedObjects, [{ objectId: "object-1", count: 2 }]);
+
+  // A different device needs a new durable bucket, so capacity pressure prunes
+  // device-a's expired live counters while its sticky pause remains active.
+  const reopened = await new SyncObjectStore(path.join(dir, "objects.json"), { burstGuard, now: () => clock }).open();
+  clock = 1103;
+  assert.equal(reopened.state.users.alice.pausedDevices["d:device-a"].reviewSummary.destructiveEvents, 2);
+  await reopened.transact((next) => reopened.recordDurableBurst(reopened.user(next, "alice"), "device-b", "object-2", clock));
+  assert.equal(reopened.state.users.alice.burstCounters["d:device-a"], undefined);
+
+  const afterPruning = reopened.pauseReview("alice", "device-a");
+  assert.equal(afterPruning.paused, true);
+  assert.equal(afterPruning.evidenceAvailable, true);
+  assert.equal(afterPruning.destructiveEvents, 2);
+  assert.equal(afterPruning.affectedObjectCount, 1);
+  assert.deepEqual(afterPruning.affectedObjects, [{ objectId: "object-1", count: 2 }]);
+
+  await reopened.resumeDevice("alice", "device-a");
+  assert.equal(reopened.pauseReview("alice", "device-a").paused, false);
+  assert.equal(reopened.state.users.alice.pausedDevices["d:device-a"], undefined);
+});
+
+test("issue 67 pause review stores only the bounded affected-object summary", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-bounded-pause-evidence-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  let clock = 1000;
+  const burstGuard = createSyncBurstGuard({ maxDestructive: 1, maxPerObject: 10, windowMs: 100, maxKeys: 64, env: {} });
+  const store = await new SyncObjectStore(path.join(dir, "objects.json"), { burstGuard, now: () => clock }).open();
+  const key = crypto.randomBytes(32);
+  const created = createFor(1, key);
+  assert.equal((await store.put("alice", created)).kind, "stored");
+
+  await store.transact((next) => {
+    const user = store.user(next, "alice");
+    for (let index = 1; index <= 40; index += 1) {
+      store.recordDurableBurst(user, "device-a", `object-${index}`, 1001);
+    }
+  });
+  clock = 1002;
+  const update = protocol.createOperation({
+    operation: "update", objectId: "object-1", fileId: "file-1",
+    versionId: "bounded-pause-evidence", operationId: "bounded-pause-evidence-op",
+    deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 2, deviceId: "device-a" }, baseRevision: created.revision,
+    metadata: { path: "f1.txt", name: "f1.txt", size: 4 },
+    plaintext: Buffer.from("private update"), fileKey: key,
+  });
+  assert.equal((await store.put("alice", update)).kind, "paused");
+
+  const summary = store.state.users.alice.pausedDevices["d:device-a"].reviewSummary;
+  assert.equal(summary.affectedObjectCount, 40);
+  assert.equal(summary.affectedObjects.length, 32);
+  assert.equal(summary.truncated, true);
+});
+
 test("issue 67 route: recoverable ciphertext history is readable by its owner only", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-history-http-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
@@ -284,6 +437,101 @@ test("issue 67 route: recoverable ciphertext history is readable by its owner on
   assert.equal((await fetch(`http://127.0.0.1:${otherPort}/sync/v1/objects/object-1/history`)).status, 404);
   const { port: forbiddenPort } = await startServer(t, { storagePath, allowListFiles: false });
   assert.equal((await fetch(`http://127.0.0.1:${forbiddenPort}/sync/v1/objects/object-1/history`)).status, 403);
+});
+
+test("issue 67 route: historical restore-shaped updates emit a content-free audit event", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-restore-audit-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const auditEvents = [];
+  const { port } = await startServer(t, { storagePath: path.join(dir, "objects.json"), auditEvents });
+  const key = crypto.randomBytes(32);
+  const original = createFor(1, key);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", original)).status, 201);
+  const restored = protocol.createOperation({
+    operation: "update", objectId: "object-1", fileId: "file-1",
+    versionId: "restore-version-2", operationId: `histrestore-${crypto.randomUUID()}`,
+    deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 2, deviceId: "device-a" }, baseRevision: original.revision,
+    metadata: { path: "f1.txt", name: "f1.txt", size: 17 },
+    plaintext: Buffer.from("recovered private bytes"), fileKey: key,
+  });
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", restored)).status, 201);
+  const event = auditEvents.find((entry) => entry.eventType === "sync.recovery.restore_operation");
+  assert.ok(event, "a committed historical restore operation must be auditable");
+  assert.equal(event.target.id, "device-a");
+  assert.equal(event.action, "restore_operation");
+  assert.equal(event.result, "success");
+  assert.equal(event.details.objectId, "object-1");
+  assert.equal(event.details.versionId, "restore-version-2");
+  assert.equal(event.details.operationId, restored.operationId);
+  assert.doesNotMatch(JSON.stringify(event), /recovered private bytes|f1\.txt|ciphertext|nonce|tag|fileKey/);
+});
+
+test("issue 67 route: expiry and restore audit intents survive a committed write and restart", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-recovery-audit-restart-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const storagePath = path.join(dir, "objects.json");
+  const auditEvents = [];
+  let failNextAudit = true;
+  const auditLogImpl = (eventType, actor, target, action, result, details, options) => {
+    if (failNextAudit) {
+      failNextAudit = false;
+      return false;
+    }
+    auditEvents.push({ eventType, actor, target, action, result, details, ...options });
+    return options?.id;
+  };
+  let now = 10000;
+  const firstRun = await startServer(t, {
+    storagePath,
+    auditEvents,
+    auditLogImpl,
+    burstGuard: createSyncBurstGuard({ maxDestructive: 100, maxPerObject: 100, env: {} }),
+  });
+  firstRun.route.store.now = () => now;
+  firstRun.route.store.retentionMs = 1000;
+  const key = crypto.randomBytes(32);
+  let previous = createFor(9, key);
+  assert.equal((await jsonRequest(firstRun.port, "/sync/v1/objects", "POST", previous)).status, 201);
+  for (let counter = 2; counter <= 32; counter += 1) {
+    const update = protocol.createOperation({
+      operation: "update", objectId: "object-9", fileId: "file-9",
+      versionId: `version-9-${counter}`, operationId: `crash-recovery-${counter}`,
+      deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision: previous.revision,
+      metadata: { path: "f9.txt", name: "f9.txt", size: 4 },
+      plaintext: Buffer.from("private expired bytes"), fileKey: key,
+    });
+    assert.equal((await jsonRequest(firstRun.port, "/sync/v1/objects", "POST", update)).status, 201);
+    previous = update;
+  }
+
+  now = 12000;
+  const restored = protocol.createOperation({
+    operation: "update", objectId: "object-9", fileId: "file-9",
+    versionId: "version-9-33", operationId: "histrestore-crash-recovery",
+    deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 33, deviceId: "device-a" }, baseRevision: previous.revision,
+    metadata: { path: "f9.txt", name: "f9.txt", size: 4 },
+    plaintext: Buffer.from("current private bytes"), fileKey: key,
+  });
+  const committedButUnaudited = await jsonRequest(firstRun.port, "/sync/v1/objects", "POST", restored);
+  assert.equal(committedButUnaudited.status, 503, "the committed write reports that its durable audit intent is still pending");
+  assert.equal(firstRun.route.store.history("alice", "object-9").length, 32,
+    "the object mutation and replay marker commit with the audit intents");
+  assert.equal(auditEvents.length, 0);
+  await firstRun.close();
+
+  const restarted = await startServer(t, { storagePath, auditEvents, auditLogImpl });
+  await restarted.route.recoveryAuditReady;
+  assert.deepEqual(auditEvents.map((entry) => entry.eventType).sort(), [
+    "sync.recovery.expired", "sync.recovery.restore_operation",
+  ]);
+  const retry = await jsonRequest(restarted.port, "/sync/v1/objects", "POST", restored);
+  assert.equal(retry.status, 409, "replay stays rejected after restart");
+  assert.equal(auditEvents.length, 2, "replay does not duplicate either recovered audit event");
+  assert.equal(new Set(auditEvents.map((entry) => entry.id)).size, 2,
+    "each durably queued audit intent retains a stable sink identity");
 });
 
 test("issue 67 route: oversized history rejects unpaginated reads with 413 and paginates safely with cursor", async (t) => {
@@ -357,13 +605,14 @@ test("issue 67 route: oversized history rejects unpaginated reads with 413 and p
 
   assert.deepEqual(page1.versionRetention, [{
     nominalExpiresAt: null,
+    retentionExpired: false,
     retainedByPausedDevice: false,
   }]);
   assert.equal(page2.versionRetention.length, page2.versions.length);
   assert.equal(page3.versionRetention.length, page3.versions.length);
 });
 
-test("issue 67 history route: reports nominal expiry without implying a hard expiry", async (t) => {
+test("issue 67 history route: reports when the protected window ends without implying deletion", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-expiry-metadata-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
   const { port, route } = await startServer(t, { storagePath: path.join(dir, "objects.json") });
@@ -373,6 +622,11 @@ test("issue 67 history route: reports nominal expiry without implying a hard exp
   const key = crypto.randomBytes(32);
   const created = createFor(8, key);
   assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", created)).status, 201);
+  const shortened = await jsonRequest(port, "/sync/v1/objects", "POST",
+    { ...created, retentionMs: 1, nominalExpiresAt: 1 });
+  assert.equal(shortened.status, 400, "client-supplied retention values are outside the signed operation schema");
+  assert.deepEqual(route.store.history("alice", "object-8").map((entry) => entry.versionId), [created.versionId],
+    "a rejected client retention claim cannot change protected history");
 
   now = 12000;
   const response = await fetch(`http://127.0.0.1:${port}/sync/v1/objects/object-8/history`);
@@ -383,12 +637,60 @@ test("issue 67 history route: reports nominal expiry without implying a hard exp
   assert.equal(history.versions[0].ciphertext, created.ciphertext, "the existing response boundary remains intact");
   assert.deepEqual(history.versionRetention, [{
     nominalExpiresAt: 11000,
+    retentionExpired: true,
     retainedByPausedDevice: false,
   }]);
   assert.equal(history.versions[0].retention, undefined, "metadata stays outside attested version records");
-  assert.deepEqual(Object.keys(history.versionRetention[0]).sort(), ["nominalExpiresAt", "retainedByPausedDevice"]);
+  assert.deepEqual(Object.keys(history.versionRetention[0]).sort(), ["nominalExpiresAt", "retainedByPausedDevice", "retentionExpired"]);
   assert.equal(typeof history.versionRetention[0].nominalExpiresAt, "number");
   assert.equal(typeof history.versionRetention[0].retainedByPausedDevice, "boolean");
+});
+
+test("issue 67 route: service pruning of expired history emits a content-free audit event", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-expiry-audit-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const auditEvents = [];
+  const { port, route } = await startServer(t, {
+    storagePath: path.join(dir, "objects.json"), auditEvents,
+    burstGuard: createSyncBurstGuard({ maxDestructive: 100, maxPerObject: 100, windowMs: 600000, env: {} }),
+  });
+  let now = 10000;
+  route.store.now = () => now;
+  route.store.retentionMs = 1000;
+  const key = crypto.randomBytes(32);
+  let previous = createFor(9, key);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", previous)).status, 201);
+  for (let counter = 2; counter <= 32; counter += 1) {
+    const update = protocol.createOperation({
+      operation: "update", objectId: "object-9", fileId: "file-9",
+      versionId: `version-9-${counter}`, operationId: `expiry-audit-${counter}`,
+      deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision: previous.revision,
+      metadata: { path: "f9.txt", name: "f9.txt", size: 4 },
+      plaintext: Buffer.from("private expired bytes"), fileKey: key,
+    });
+    assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", update)).status, 201);
+    previous = update;
+  }
+  now = 12000;
+  const next = protocol.createOperation({
+    operation: "update", objectId: "object-9", fileId: "file-9",
+    versionId: "version-9-33", operationId: "expiry-audit-33",
+    deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 33, deviceId: "device-a" }, baseRevision: previous.revision,
+    metadata: { path: "f9.txt", name: "f9.txt", size: 4 },
+    plaintext: Buffer.from("current private bytes"), fileKey: key,
+  });
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", next)).status, 201);
+  const event = auditEvents.find((entry) => entry.eventType === "sync.recovery.expired");
+  assert.ok(event, "service pruning must be visible in the audit log");
+  assert.equal(event.details.objectId, "object-9");
+  assert.equal(event.details.versionCount, 1);
+  assert.doesNotMatch(JSON.stringify(event), /f9\.txt|private expired bytes|current private bytes|ciphertext|nonce|tag|fileKey/);
+  const history = route.store.history("alice", "object-9");
+  assert.equal(history.length, 32);
+  assert.equal(history[0].versionId, "version-9-2", "the newest pre-window checkpoint remains available");
+  assert.equal(history.at(-1).versionId, "version-9-33");
 });
 
 test("issue 67 history route: preserves paused-device retention and rejects over-cap writes", async (t) => {
@@ -439,11 +741,13 @@ test("issue 67 history route: preserves paused-device retention and rejects over
   assert.equal(history.versions[0].versionId, first.versionId);
   assert.deepEqual(history.versionRetention[0], {
     nominalExpiresAt: 11000,
+    retentionExpired: true,
     retainedByPausedDevice: true,
   });
-  assert.deepEqual(Object.keys(history.versionRetention[0]).sort(), ["nominalExpiresAt", "retainedByPausedDevice"]);
+  assert.deepEqual(Object.keys(history.versionRetention[0]).sort(), ["nominalExpiresAt", "retainedByPausedDevice", "retentionExpired"]);
   assert.deepEqual(history.versionRetention.at(-1), {
     nominalExpiresAt: 11000,
+    retentionExpired: true,
     retainedByPausedDevice: true,
   });
 });
@@ -1225,6 +1529,8 @@ test("issue 67 store: durable device-key capacity returns a pause decision witho
   const full = await record("device-b", "object-b", 1001);
   assert.equal(full.exceeded, true);
   assert.equal(full.objectExceeded, false);
+  assert.equal(full.reason, "capacity_limit");
+  assert.equal(full.limit, 1);
 
   const restarted = await new SyncObjectStore(storagePath, { burstGuard }).open();
   const buckets = restarted.state.users.alice.burstCounters;
@@ -1244,12 +1550,192 @@ test("issue 67 store: durable object-key capacity returns a pause decision witho
   assert.equal((await record("object-a", 1000)).exceeded, false);
   const full = await record("object-b", 1001);
   assert.equal(full.exceeded, true);
-  assert.equal(full.objectExceeded, true);
+  assert.equal(full.objectExceeded, false, "capacity exhaustion did not cross the per-object burst threshold");
+  assert.equal(full.reason, "capacity_limit");
+  assert.equal(full.limit, 1);
 
   const restarted = await new SyncObjectStore(storagePath, { burstGuard }).open();
   const bucket = restarted.state.users.alice.burstCounters["d:device-a"];
   assert.deepEqual(bucket.events, [1000, 1001]);
   assert.deepEqual(bucket.objects, { "o:object-a": [1000] });
+});
+
+test("issue 67 store: capacity pauses report the capacity reason and key limit", async (t) => {
+  for (const scenario of [
+    { name: "device table", overflowingDevice: "device-b", overflowingObject: "object-2" },
+    { name: "object table", overflowingDevice: "device-a", overflowingObject: "object-2" },
+  ]) {
+    await t.test(scenario.name, async (child) => {
+      const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-capacity-review-"));
+      child.after(() => fsp.rm(dir, { recursive: true, force: true }));
+      const burstGuard = createSyncBurstGuard({
+        maxDestructive: 8, maxPerObject: 16, windowMs: 600000, maxKeys: 1, env: {},
+      });
+      const store = await new SyncObjectStore(path.join(dir, "objects.json"), { burstGuard }).open();
+      const key = crypto.randomBytes(32);
+      const first = createFor(1, key);
+      const second = createFor(2, key);
+      assert.equal((await store.put("alice", first)).kind, "stored");
+      assert.equal((await store.put("alice", second)).kind, "stored");
+
+      const update = (created, deviceId) => protocol.createOperation({
+        operation: "update", objectId: created.objectId, fileId: created.fileId,
+        versionId: `${created.objectId}-v2`, operationId: `${created.objectId}-${deviceId}-update`,
+        deviceId, keyEpoch: "epoch-1", compartmentId: "private",
+        revision: { counter: 2, deviceId }, baseRevision: created.revision,
+        metadata: { path: created.metadata.path, name: created.metadata.name, size: 4 },
+        plaintext: Buffer.from("updated"), fileKey: key,
+      });
+
+      assert.equal((await store.put("alice", update(first, "device-a"))).kind, "stored");
+      const attempted = await store.put("alice", update(second, scenario.overflowingDevice));
+      assert.equal(attempted.kind, "paused", "capacity pressure must remain fail-closed");
+      assert.equal(store.list("alice", scenario.overflowingObject)[0].revision.counter, 1,
+        "the rejected destructive operation must not change the current object");
+
+      const review = store.pauseReview("alice", scenario.overflowingDevice);
+      assert.equal(review.paused, true);
+      assert.equal(review.reason, "capacity_limit");
+      assert.equal(review.limit, 1, "the review must report the configured key capacity, not a burst threshold");
+    });
+  }
+});
+
+test("issue 67 signed batch: capacity pauses retain the capacity reason and limit", async (t) => {
+  const dir = process.platform === "win32"
+    ? path.join(process.env.LOCALAPPDATA, `rootark-issue67-signed-capacity-${crypto.randomBytes(8).toString("hex")}`)
+    : await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-signed-capacity-"));
+  if (process.platform === "win32") ensureWindowsChunkUploadRoot(dir);
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const burstGuard = createSyncBurstGuard({
+    maxDestructive: 8, maxPerObject: 16, windowMs: 600000, maxKeys: 1, env: {},
+  });
+  const store = await new SyncObjectStore(path.join(dir, "objects.json"), {
+    atomicDeviceRegistry: true, burstGuard,
+  }).open();
+  const signers = new Map(["device-a", "device-b"].map((deviceId) => [
+    deviceId, crypto.generateKeyPairSync("ed25519"),
+  ]));
+  const fileKeys = new Map(["object-a", "object-b"].map((objectId) => [
+    objectId, crypto.randomBytes(32),
+  ]));
+  const publicKey = (deviceId) => signers.get(deviceId).publicKey
+    .export({ format: "der", type: "spki" }).toString("base64url");
+  let epoch = (await store.enrollDevice({
+    username: "alice", deviceId: "device-a", publicKey: publicKey("device-a"), expectedEpoch: 0,
+  })).epoch;
+  epoch = (await store.enrollDevice({
+    username: "alice", deviceId: "device-b", publicKey: publicKey("device-b"), expectedEpoch: epoch,
+  })).epoch;
+
+  const make = async (operation, objectId, deviceId, counter, baseRevision, metadata) => {
+    const input = protocol.createOperation({
+      operation, objectId, fileId: `file-${objectId}`, versionId: `${objectId}-v${counter}`,
+      operationId: `${operation}-${objectId}-${deviceId}-${counter}`,
+      deviceId, keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId }, baseRevision,
+      metadata, plaintext: Buffer.from("disposable ciphertext"), fileKey: fileKeys.get(objectId),
+    });
+    const signer = signers.get(deviceId);
+    input.authorization = await createAuthorizationProof(input, {
+      username: "alice", publicKey: publicKey(deviceId), privateKey: signer.privateKey,
+      expiresAt: Date.now() + 60000,
+    });
+    return input;
+  };
+
+  const createA = await make("create", "object-a", "device-a", 1, null, { path: "a.txt" });
+  const createB = await make("create", "object-b", "device-a", 1, null, { path: "b.txt" });
+  assert.equal((await store.put("alice", createA)).kind, "stored");
+  assert.equal((await store.put("alice", createB)).kind, "stored");
+  const updateA = await make("update", "object-a", "device-a", 2, createA.revision, { path: "a.txt" });
+  assert.equal((await store.put("alice", updateA)).kind, "stored");
+  const before = store.list("alice");
+
+  const deleted = await make("delete", "object-a", "device-b", 3, updateA.revision, { path: "a.txt" });
+  const moved = await make("move", "object-b", "device-b", 2, createB.revision,
+    { path: "a.txt", sourcePath: "b.txt" });
+  assert.equal((await store.putSignedBatch("alice", [deleted, moved])).kind, "paused");
+  assert.deepEqual(store.list("alice"), before, "capacity rejection must preserve both batch objects");
+
+  const review = store.pauseReview("alice", "device-b");
+  assert.equal(review.reason, "capacity_limit");
+  assert.equal(review.limit, 1);
+});
+
+test("issue 67 signed batch: pruned history audit intent survives restart and idempotent delivery", async (t) => {
+  const dir = process.platform === "win32"
+    ? path.join(process.env.LOCALAPPDATA, `rootark-issue67-batch-audit-${crypto.randomBytes(8).toString("hex")}`)
+    : await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-batch-audit-"));
+  if (process.platform === "win32") ensureWindowsChunkUploadRoot(dir);
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const storagePath = path.join(dir, "objects.json");
+  let now = 10000;
+  const store = await new SyncObjectStore(storagePath, {
+    atomicDeviceRegistry: true, retentionMs: 1000, now: () => now,
+    burstGuard: createSyncBurstGuard({ maxDestructive: 200, maxPerObject: 200, windowMs: 600000, env: {} }),
+  }).open();
+  const signer = crypto.generateKeyPairSync("ed25519");
+  const publicKey = signer.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
+  await store.enrollDevice({ username: "alice", deviceId: "device-a", publicKey, expectedEpoch: 0 });
+  const fileKeys = new Map([["object-a", crypto.randomBytes(32)], ["object-b", crypto.randomBytes(32)]]);
+  const make = async (operation, objectId, counter, baseRevision, metadata) => {
+    const input = protocol.createOperation({
+      operation, objectId, fileId: `file-${objectId}`, versionId: `${objectId}-v${counter}`,
+      operationId: `${operation}-${objectId}-${counter}`, deviceId: "device-a",
+      keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision, metadata,
+      plaintext: Buffer.from("disposable encrypted input"), fileKey: fileKeys.get(objectId),
+    });
+    input.authorization = await createAuthorizationProof(input, {
+      username: "alice", publicKey, privateKey: signer.privateKey,
+      expiresAt: Date.now() + 60000,
+    });
+    return input;
+  };
+  const latest = new Map();
+  for (const [objectId, filename] of [["object-a", "a.txt"], ["object-b", "b.txt"]]) {
+    let previous = await make("create", objectId, 1, null, { path: filename });
+    assert.equal((await store.put("alice", previous)).kind, "stored");
+    for (let counter = 2; counter <= 32; counter += 1) {
+      const update = await make("update", objectId, counter, previous.revision, { path: filename });
+      assert.equal((await store.put("alice", update)).kind, "stored");
+      previous = update;
+    }
+    latest.set(objectId, previous);
+  }
+
+  now = 12000;
+  const deleted = await make("delete", "object-a", 33, latest.get("object-a").revision, { path: "a.txt" });
+  const moved = await make("move", "object-b", 33, latest.get("object-b").revision,
+    { path: "a.txt", sourcePath: "b.txt" });
+  const batch = await store.putSignedBatch("alice", [deleted, moved], { actorRole: "user" });
+  assert.equal(batch.historyPruned.length, 2);
+  const pending = await store.pendingRecoveryAudits();
+  assert.deepEqual(pending.map((event) => event.details.objectId).sort(), ["object-a", "object-b"]);
+
+  const delivered = new Map();
+  let crashAfterSinkAccept = true;
+  const auditLog = (...args) => {
+    const options = args[6];
+    if (!delivered.has(options.id)) {
+      delivered.set(options.id, { eventType: args[0], details: args[5] });
+    }
+    if (crashAfterSinkAccept) {
+      crashAfterSinkAccept = false;
+      throw new Error("simulated process loss after idempotent sink acceptance");
+    }
+    return options.id;
+  };
+  await assert.rejects(store.deliverRecoveryAudits(auditLog), /simulated process loss/);
+  const restarted = await new SyncObjectStore(storagePath, {
+    atomicDeviceRegistry: true, retentionMs: 1000, now: () => now,
+  }).open();
+  await restarted.deliverRecoveryAudits(auditLog);
+  await restarted.deliverRecoveryAudits(auditLog);
+  assert.equal(delivered.size, 2, "retry after restart does not duplicate an accepted event");
+  assert.equal((await restarted.pendingRecoveryAudits()).length, 0);
+  assert.ok([...delivered.values()].every((event) => event.eventType === "sync.recovery.expired"));
 });
 
 async function raceTwoDeviceResumes(t, codeForAccount) {

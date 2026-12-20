@@ -1842,6 +1842,11 @@ function appendAuditLogUnlocked(log, sqliteAudit) {
     return;
   }
   const entries = loadAuditLogs(AUDIT_LOGS_FILE, !sqliteAudit);
+  const existing = entries.logs.find((entry) => entry?.id === log.id);
+  if (existing) {
+    if (JSON.stringify(existing) !== JSON.stringify(log)) throw new Error("Audit event identity collision");
+    return;
+  }
   const cutoff = Date.now() - AUDIT_RETENTION_MS;
   const expired = [];
   const retained = entries.logs.filter((entry) => {
@@ -1880,10 +1885,14 @@ function appendAuditLogUnlocked(log, sqliteAudit) {
   }
 }
 
-function auditLog(eventType, actor, target, action, result, details = {}) {
+function auditLog(eventType, actor, target, action, result, details = {}, options = {}) {
+  if (options?.id !== undefined
+    && (typeof options.id !== "string" || !options.id || options.id.length > 128)) {
+    throw new TypeError("Invalid audit event ID");
+  }
   const log = {
-    id: crypto.randomUUID(),
-    timestamp: new Date().toISOString(),
+    id: options?.id || crypto.randomUUID(),
+    timestamp: options?.timestamp || new Date().toISOString(),
     eventType: sanitizeAuditValue(eventType, 120),
     severity: AUDIT_EVENTS[eventType]?.severity || "info",
     actor: sanitizeAuditValue({

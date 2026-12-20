@@ -23,6 +23,7 @@ const { assertAtomicRegistryStoragePermissions } =
 const STORE_VERSION = 2;
 const MAX_HISTORY_PER_OBJECT = 32;
 const MAX_SEEN_OPERATIONS = 10000;
+const MAX_RECOVERY_AUDIT_OUTBOX = 4096;
 const MAX_REQUEST_BYTES = 9 * 1024 * 1024;
 const MAX_CIPHERTEXT_BYTES = 8 * 1024 * 1024;
 const WINDOWS_RENAME_MAX_ATTEMPTS = 3;
@@ -118,6 +119,7 @@ const INVENTORY_MAX_PAGE_ITEMS = 64;
 const INVENTORY_MAX_RESPONSE_BYTES = 128 * 1024;
 const INVENTORY_MAX_CURSOR_CHARS = 1024;
 const INVENTORY_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const PAUSE_REVIEW_MAX_OBJECTS = 32;
 const INVENTORY_CACHE_TOTAL_MAX_BYTES = 64 * 1024 * 1024;
 const INVENTORY_CACHE_MAX_TENANTS = 2;
 const INVENTORY_OVERFLOW_MARKERS_MAX_TENANTS = 32;
@@ -125,6 +127,76 @@ const INVENTORY_OVERFLOW_MARKERS_MAX_TENANTS = 32;
 const HISTORY_MAX_PAGE_ITEMS = 32;
 const HISTORY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const HISTORY_MAX_CURSOR_CHARS = 1024;
+
+function summarizePauseEvidence(bucket, pausedAt, windowMs) {
+  if (!bucket) return null;
+  const cutoff = pausedAt - windowMs;
+  const recentCount = (values) => {
+    if (!Array.isArray(values) || values.some((value) => !Number.isSafeInteger(value))) {
+      throw new Error("Invalid persisted sync pause review counters");
+    }
+    return values.filter((value) => value > cutoff && value <= pausedAt).length;
+  };
+  const events = recentCount(bucket.events);
+  const objectCounters = bucket.objects;
+  if (!objectCounters || typeof objectCounters !== "object" || Array.isArray(objectCounters)) {
+    throw new Error("Invalid persisted sync pause review counters");
+  }
+  const affected = Object.entries(objectCounters).map(([key, values]) => {
+    const objectId = key.startsWith("o:") ? key.slice(2) : "";
+    if (!/^[A-Za-z0-9._:-]{1,160}$/.test(objectId)) {
+      throw new Error("Invalid persisted sync pause review object");
+    }
+    return { objectId, count: recentCount(values), lastSeen: values.at(-1) || 0 };
+  }).filter((entry) => entry.count > 0)
+    .sort((left, right) => left.lastSeen - right.lastSeen || left.objectId.localeCompare(right.objectId));
+  if (!events && !affected.length) return null;
+  const affectedObjects = affected.slice(0, PAUSE_REVIEW_MAX_OBJECTS)
+    .map(({ objectId, count }) => ({ objectId, count }));
+  return {
+    destructiveEvents: events,
+    affectedObjectCount: affected.length,
+    affectedObjects,
+    truncated: affected.length > affectedObjects.length,
+  };
+}
+
+function validatePauseEvidenceSummary(summary) {
+  if (summary === null) return null;
+  if (!summary || typeof summary !== "object" || Array.isArray(summary)
+    || !Number.isSafeInteger(summary.destructiveEvents) || summary.destructiveEvents < 0
+    || !Number.isSafeInteger(summary.affectedObjectCount) || summary.affectedObjectCount < 0
+    || !Array.isArray(summary.affectedObjects) || summary.affectedObjects.length > PAUSE_REVIEW_MAX_OBJECTS
+    || summary.affectedObjects.length !== Math.min(summary.affectedObjectCount, PAUSE_REVIEW_MAX_OBJECTS)
+    || summary.truncated !== (summary.affectedObjectCount > summary.affectedObjects.length)
+    || (!summary.destructiveEvents && !summary.affectedObjectCount)) {
+    throw new Error("Invalid persisted sync pause review summary");
+  }
+  const affectedObjects = summary.affectedObjects.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)
+      || typeof entry.objectId !== "string" || !/^[A-Za-z0-9._:-]{1,160}$/.test(entry.objectId)
+      || !Number.isSafeInteger(entry.count) || entry.count < 1) {
+      throw new Error("Invalid persisted sync pause review summary");
+    }
+    return { objectId: entry.objectId, count: entry.count };
+  });
+  return {
+    destructiveEvents: summary.destructiveEvents,
+    affectedObjectCount: summary.affectedObjectCount,
+    affectedObjects,
+    truncated: summary.truncated,
+  };
+}
+
+function pauseEvidenceSummaryFitsEventCount(summary) {
+  if (summary === null) return true;
+  let reviewedEventCount = 0;
+  for (const entry of summary.affectedObjects) {
+    if (entry.count > summary.destructiveEvents - reviewedEventCount) return false;
+    reviewedEventCount += entry.count;
+  }
+  return true;
+}
 
 function parseHistoryCursor(value) {
   if (typeof value !== "string" || !value || value.length > HISTORY_MAX_CURSOR_CHARS
@@ -375,14 +447,18 @@ function pausedKey(deviceId) {
   return `d:${String(deviceId)}`;
 }
 
-function versionRetentionFor(history, times, pausedDevices, retentionMs, start = 0) {
+function versionRetentionFor(history, times, pausedDevices, retentionMs, start = 0, now = Date.now()) {
   return history.map((record, index) => {
     const storedAt = times[start + index];
     const nominalExpiresAt = Number.isSafeInteger(storedAt) && storedAt > 0
       && Number.isSafeInteger(retentionMs) && retentionMs > 0
       && Number.isSafeInteger(storedAt + retentionMs)
       ? storedAt + retentionMs : null;
-    return { nominalExpiresAt, retainedByPausedDevice: Object.hasOwn(pausedDevices, pausedKey(record.deviceId)) };
+    return {
+      nominalExpiresAt,
+      retentionExpired: nominalExpiresAt !== null && nominalExpiresAt <= now,
+      retainedByPausedDevice: Object.hasOwn(pausedDevices, pausedKey(record.deviceId)),
+    };
   });
 }
 
@@ -421,6 +497,70 @@ function pruneObjectHistory(history, times, cutoff, pausedDevices) {
   };
 }
 
+function validRecoveryAuditEvent(id, event) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id || "")
+    || !event || typeof event !== "object" || Array.isArray(event) || event.id !== id
+    || Object.keys(event).sort().join(",") !== "action,details,deviceId,eventType,id,result,role,timestamp,username"
+    || typeof event.timestamp !== "string" || event.timestamp.length > 40
+    || !Number.isFinite(Date.parse(event.timestamp))
+    || !validIdentifier(event.username, 512) || !validIdentifier(event.deviceId, MAX_DEVICE_ID_LENGTH)
+    || !(event.role === null || typeof event.role === "string" && event.role.length <= 128)
+    || event.result !== "success" || !event.details || typeof event.details !== "object"
+    || Array.isArray(event.details)) return false;
+  if (event.eventType === "sync.recovery.expired") {
+    return event.action === "expire"
+      && Object.keys(event.details).sort().join(",") === "objectId,versionCount"
+      && validIdentifier(event.details.objectId, 512)
+      && Number.isSafeInteger(event.details.versionCount)
+      && event.details.versionCount > 0 && event.details.versionCount <= MAX_HISTORY_PER_OBJECT;
+  }
+  if (event.eventType === "sync.recovery.restore_operation") {
+    return event.action === "restore_operation"
+      && Object.keys(event.details).sort().join(",") === "objectId,operationId,versionId"
+      && validIdentifier(event.details.objectId, 512)
+      && validIdentifier(event.details.versionId, 512)
+      && validIdentifier(event.details.operationId, 512);
+  }
+  return false;
+}
+
+function enqueueRecoveryAudit(next, { username, role, deviceId, eventType, action, details, at }) {
+  const outbox = ensureOwnMap(next, "recoveryAuditOutbox");
+  if (Object.keys(outbox).length >= MAX_RECOVERY_AUDIT_OUTBOX) {
+    throw Object.assign(new Error("Sync recovery audit outbox is full"), {
+      code: "SYNC_RECOVERY_AUDIT_OUTBOX_FULL",
+    });
+  }
+  const id = crypto.randomUUID();
+  const event = {
+    id,
+    timestamp: new Date(at).toISOString(),
+    eventType,
+    username,
+    role: typeof role === "string" ? role.slice(0, 128) : null,
+    deviceId,
+    action,
+    result: "success",
+    details,
+  };
+  if (!validRecoveryAuditEvent(id, event)) throw new Error("Invalid sync recovery audit intent");
+  setOwnRecord(outbox, id, event);
+  return id;
+}
+
+function readRecoveryAuditOutbox(state) {
+  const outbox = ownRecord(state, "recoveryAuditOutbox");
+  if (outbox === undefined) return [];
+  if (!outbox || typeof outbox !== "object" || Array.isArray(outbox)
+    || Object.keys(outbox).length > MAX_RECOVERY_AUDIT_OUTBOX) {
+    throw new Error("Invalid sync recovery audit outbox");
+  }
+  return Object.entries(outbox).map(([id, event]) => {
+    if (!validRecoveryAuditEvent(id, event)) throw new Error("Invalid sync recovery audit intent");
+    return event;
+  });
+}
+
 class SyncObjectStore {
   constructor(filePath, { burstGuard = createSyncBurstGuard(), retentionMs = DEFAULT_RECOVERY_RETENTION_MS,
     now = () => Date.now(), atomicDeviceRegistry = false } = {}) {
@@ -446,6 +586,7 @@ class SyncObjectStore {
     this.historySnapshotStamp = null;
     this.historySnapshotCache = new Map();
     this.historySnapshotCacheMaxEntries = 64;
+    this.recoveryAuditPending = false;
   }
 
   // Exclusive-create on the SAME local filesystem fences independent Node
@@ -503,6 +644,7 @@ class SyncObjectStore {
     }
     attestCiphertextOnlySyncState(current);
     if (this.atomicDeviceRegistry && !Object.hasOwn(current, "deviceRegistry")) throw invalidRegistry();
+    readRecoveryAuditOutbox(current);
     return current;
   }
 
@@ -520,6 +662,7 @@ class SyncObjectStore {
       throw new Error("Invalid sync object store");
     }
     attestCiphertextOnlySyncState(current);
+    readRecoveryAuditOutbox(current);
     if (fsSync.existsSync(lockPath)) throw busy();
     return current;
   }
@@ -546,6 +689,7 @@ class SyncObjectStore {
         if (error.code !== "ENOENT") throw error;
         await durableWrite(this.filePath, this.state, this.atomicDeviceRegistry);
       }
+      this.recoveryAuditPending = readRecoveryAuditOutbox(this.state).length > 0;
     });
     return this;
   }
@@ -563,6 +707,7 @@ class SyncObjectStore {
         // advanced pause fences, committed resume intents or object revisions.
         const next = JSON.parse(JSON.stringify(await this.readCurrentState()));
         result = await mutator(next);
+        const recoveryAuditPending = readRecoveryAuditOutbox(next).length > 0;
         try {
           await durableWrite(this.filePath, next, this.atomicDeviceRegistry, beforeRename);
         } catch (error) {
@@ -570,12 +715,47 @@ class SyncObjectStore {
           throw error;
         }
         this.state = next;
+        this.recoveryAuditPending = recoveryAuditPending;
         this.historySnapshotStamp = null;
         this.historySnapshotCache.clear();
       });
     });
     await this.queue;
     return result;
+  }
+
+  pendingRecoveryAudits() {
+    const current = this.readSnapshot();
+    return readRecoveryAuditOutbox(current);
+  }
+
+  async acknowledgeRecoveryAudit(id) {
+    return this.transact((next) => {
+      const outbox = ownRecord(next, "recoveryAuditOutbox");
+      if (!outbox || !ownRecord(outbox, id)) return false;
+      delete outbox[id];
+      return true;
+    });
+  }
+
+  async deliverRecoveryAudits(auditLog, { force = false } = {}) {
+    if (typeof auditLog !== "function" || (!force && !this.recoveryAuditPending)) return 0;
+    let delivered = 0;
+    for (const event of this.pendingRecoveryAudits()) {
+      const accepted = await auditLog(event.eventType,
+        { username: event.username, role: event.role },
+        { type: "sync_device", id: event.deviceId },
+        event.action, event.result, event.details,
+        { id: event.id, timestamp: event.timestamp });
+      if (accepted === false) {
+        throw Object.assign(new Error("Sync recovery audit delivery was not accepted"), {
+          code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE",
+        });
+      }
+      await this.acknowledgeRecoveryAudit(event.id);
+      delivered += 1;
+    }
+    return delivered;
   }
 
   async assertWritable() {
@@ -622,7 +802,8 @@ class SyncObjectStore {
     if (!bucket) {
       if (Object.keys(buckets).length >= maxKeys) pruneExpired();
       if (Object.keys(buckets).length >= maxKeys) {
-        return { exceeded: true, objectExceeded: false, limit: maxDestructive, windowMs, objectLimit: maxPerObject };
+        return { exceeded: true, reason: "capacity_limit", objectExceeded: false,
+          limit: maxKeys, windowMs, objectLimit: maxPerObject };
       }
       bucket = { events: [], objects: {} };
       setOwnRecord(buckets, deviceKey, bucket);
@@ -631,7 +812,10 @@ class SyncObjectStore {
       || Array.isArray(bucket.objects)) throw new Error("Invalid persisted sync burst state");
     const events = live(bucket.events);
     events.push(at);
-    bucket.events = events.slice(-(maxDestructive + 1));
+    // Keep the full persisted live window if the process reopened with a lower
+    // device threshold. Clipping to the new limit here would make the pause's
+    // device total smaller than the per-object evidence still in the window.
+    bucket.events = events;
     const objectKey = `o:${String(objectId)}`;
     let objectEvents = ownRecord(bucket.objects, objectKey);
     if (!objectEvents) {
@@ -639,19 +823,25 @@ class SyncObjectStore {
         .reduce((total, entry) => total + Object.keys(entry.objects).length, 0);
       if (objectCount() >= maxKeys) pruneExpired();
       if (objectCount() >= maxKeys) {
-        return { exceeded: true, objectExceeded: true, limit: maxDestructive, windowMs, objectLimit: maxPerObject };
+        return { exceeded: true, reason: "capacity_limit", objectExceeded: false,
+          limit: maxKeys, windowMs, objectLimit: maxPerObject };
       }
       objectEvents = [];
     }
     objectEvents = live(objectEvents);
     objectEvents.push(at);
-    setOwnRecord(bucket.objects, objectKey, objectEvents.slice(-(maxPerObject + 1)));
-    return { exceeded: bucket.events.length > maxDestructive || objectEvents.length > maxPerObject,
-      objectExceeded: objectEvents.length > maxPerObject,
-      limit: maxDestructive, windowMs, objectLimit: maxPerObject };
+    // Preserve the live window for the pause summary when a reopened store has a lower limit.
+    setOwnRecord(bucket.objects, objectKey, objectEvents);
+    const deviceExceeded = bucket.events.length > maxDestructive;
+    const objectExceeded = objectEvents.length > maxPerObject;
+    return { exceeded: deviceExceeded || objectExceeded,
+      reason: objectExceeded ? "object_burst" : deviceExceeded ? "destructive_burst" : null,
+      objectExceeded,
+      limit: objectExceeded ? maxPerObject : maxDestructive,
+      windowMs, objectLimit: maxPerObject };
   }
 
-  async put(username, input) {
+  async put(username, input, { actorRole = null } = {}) {
     let protectedWritePrepared = false;
     const assertProtectedFreshBeforeRename = () => {
       // File fsync happens after the last awaited verifier. A device grant
@@ -745,9 +935,16 @@ class SyncObjectStore {
       if (destructive) {
         const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at);
         if (burst.exceeded) {
+          const limit = burst.limit;
           ensureOwnMap(user, "pausedDevices");
-          user.pausedDevices[pausedKey(input.deviceId)] = { pausedAt: new Date(at).toISOString(), pauseNonce: crypto.randomUUID(), reason: burst.objectExceeded ? "object_burst" : "destructive_burst", limit: burst.limit, windowMs: burst.windowMs };
-          return { kind: "paused", newlyPaused: true, deviceId: input.deviceId, limit: burst.limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
+          user.pausedDevices[pausedKey(input.deviceId)] = {
+            pausedAt: new Date(at).toISOString(), pauseNonce: crypto.randomUUID(),
+            reason: burst.reason,
+            limit, limitKnown: true, windowMs: burst.windowMs,
+            reviewSummary: summarizePauseEvidence(
+              ownRecord(user.burstCounters, pausedKey(input.deviceId)), at, burst.windowMs),
+          };
+          return { kind: "paused", newlyPaused: true, deviceId: input.deviceId, limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
         }
       }
       const record = publicRecord(input);
@@ -756,6 +953,7 @@ class SyncObjectStore {
       const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(0);
       const pruned = pruneObjectHistory([...previousVersions, record], [...padding, ...previousTimes, at], at - this.retentionMs, ownRecord(user, "pausedDevices") || {});
       if (pruned.capacityReached) return { kind: "retention_capacity" };
+      const historyPrunedCount = previousVersions.length + 1 - pruned.versions.length;
       setOwnRecord(user.objects, input.objectId, record);
       setOwnRecord(user.versions, input.objectId, pruned.versions);
       user.versionTimes ||= {};
@@ -770,7 +968,21 @@ class SyncObjectStore {
         throw atomicDeviceAuthError();
       }
       protectedWritePrepared = this.atomicDeviceRegistry;
-      return { kind: "stored", record };
+      if (historyPrunedCount > 0) {
+        enqueueRecoveryAudit(next, {
+          username, role: actorRole, deviceId: input.deviceId,
+          eventType: "sync.recovery.expired", action: "expire", at,
+          details: { objectId: input.objectId, versionCount: historyPrunedCount },
+        });
+      }
+      if (input.operation === "update" && input.operationId.startsWith("histrestore-")) {
+        enqueueRecoveryAudit(next, {
+          username, role: actorRole, deviceId: input.deviceId,
+          eventType: "sync.recovery.restore_operation", action: "restore_operation", at,
+          details: { objectId: input.objectId, versionId: input.versionId, operationId: input.operationId },
+        });
+      }
+      return { kind: "stored", record, historyPrunedCount };
     }, { beforeRename: assertProtectedFreshBeforeRename });
   }
 
@@ -778,7 +990,7 @@ class SyncObjectStore {
   // fence is held by the HTTP caller, and transact() owns ONE cross-process
   // file writer lock, ONE fresh registry snapshot and ONE durableWrite.
   // Do not call put() twice: the first DELETE must never outlive a failed MOVE.
-  async putSignedBatch(username, inputs) {
+  async putSignedBatch(username, inputs, { actorRole = null } = {}) {
     if (!this.atomicDeviceRegistry) throw invalidRegistry();
     if (!Array.isArray(inputs) || inputs.length !== 2) throw signedBatchFailure("invalid");
     // The trusted atomic-registry feature flag is authoritative; unsigned
@@ -826,6 +1038,7 @@ class SyncObjectStore {
       }
       const at = this.now();
       const records = [];
+      const historyPruned = [];
       for (const input of [deleted, moved]) {
         // Repeat verification for BOTH operations against the same registry
         // loaded INSIDE the exclusive writer lock, after any prior revoke.
@@ -867,6 +1080,7 @@ class SyncObjectStore {
         }
         const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at);
         if (burst.exceeded) {
+          const limit = burst.limit;
           // Persist the sticky protective pause and attempt counters ONLY,
           // never the staged object/seen/version changes of either member.
           setOwnRecord(committedUser, "burstCounters", user.burstCounters);
@@ -874,11 +1088,13 @@ class SyncObjectStore {
             pausedKey(input.deviceId), {
               pausedAt: new Date(at).toISOString(),
               pauseNonce: crypto.randomUUID(),
-              reason: burst.objectExceeded ? "object_burst" : "destructive_burst",
-              limit: burst.limit, windowMs: burst.windowMs,
+              reason: burst.reason,
+              limit, limitKnown: true, windowMs: burst.windowMs,
+              reviewSummary: summarizePauseEvidence(
+                ownRecord(user.burstCounters, pausedKey(input.deviceId)), at, burst.windowMs),
             });
           return { kind: "paused", newlyPaused: true, deviceId: input.deviceId,
-            limit: burst.limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
+            limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
         }
         const record = publicRecord(input);
         const previousTimes = ownRecord(user.versionTimes, input.objectId) || [];
@@ -892,6 +1108,8 @@ class SyncObjectStore {
           setOwnRecord(committedUser, "burstCounters", user.burstCounters);
           return { kind: "retention_capacity" };
         }
+        const prunedCount = previousVersions.length + 1 - pruned.versions.length;
+        if (prunedCount > 0) historyPruned.push({ objectId: input.objectId, versionCount: prunedCount });
         setOwnRecord(user.objects, input.objectId, record);
         setOwnRecord(user.versions, input.objectId, pruned.versions);
         setOwnRecord(user.versionTimes, input.objectId, pruned.times);
@@ -907,6 +1125,14 @@ class SyncObjectStore {
       // No await remains before transact()'s single durableWrite.
       assertSignedBatchFresh();
       setOwnRecord(next.users, username, user);
+      for (const expired of historyPruned) {
+        enqueueRecoveryAudit(next, {
+          username, role: actorRole, deviceId: deleted.deviceId,
+          eventType: "sync.recovery.expired", action: "expire", at,
+          details: expired,
+        });
+      }
+      Object.defineProperty(records, "historyPruned", { value: historyPruned });
       return records;
     }, { beforeRename: assertSignedBatchFresh });
   }
@@ -1024,6 +1250,44 @@ class SyncObjectStore {
 
   isDevicePaused(username, deviceId) {
     return isPausedDevice(ownRecord(this.readSnapshot().users, username) || {}, deviceId);
+  }
+
+  pauseReview(username, deviceId) {
+    const user = ownRecord(this.readSnapshot().users, username) || {};
+    const pause = ownRecord(ownRecord(user, "pausedDevices"), pausedKey(deviceId));
+    if (!pause) return { protocolVersion: PROTOCOL_VERSION, deviceId, paused: false };
+    const pausedAt = Date.parse(pause.pausedAt);
+    if (!Number.isSafeInteger(pausedAt) || pausedAt <= 0
+      || !Number.isSafeInteger(pause.windowMs) || pause.windowMs < 1
+      || !Number.isSafeInteger(pause.limit) || pause.limit < 1) {
+      throw new Error("Invalid persisted sync pause review state");
+    }
+    const bucket = ownRecord(ownRecord(user, "burstCounters"), pausedKey(deviceId));
+    const hasReviewSummary = Object.hasOwn(pause, "reviewSummary");
+    const candidateSummary = validatePauseEvidenceSummary(hasReviewSummary
+      ? pause.reviewSummary
+      : summarizePauseEvidence(bucket, pausedAt, pause.windowMs));
+    // Older stores could clip the device-wide event list independently of the
+    // per-object arrays after a threshold was lowered. Pruning can also keep
+    // both lists consistent while leaving too few events to explain a legacy
+    // destructive-burst pause; mark either case unavailable.
+    const legacyBurstCountIsInconclusive = !hasReviewSummary
+      && pause.reason === "destructive_burst"
+      && candidateSummary !== null
+      && candidateSummary.destructiveEvents <= pause.limit;
+    const summary = pauseEvidenceSummaryFitsEventCount(candidateSummary)
+      && !legacyBurstCountIsInconclusive ? candidateSummary : null;
+    const limit = pause.reason === "object_burst" && pause.limitKnown !== true ? null : pause.limit;
+    return {
+      protocolVersion: PROTOCOL_VERSION, deviceId, paused: true,
+      reason: typeof pause.reason === "string" ? pause.reason.slice(0, 64) : "unknown",
+      limit, windowMs: pause.windowMs,
+      evidenceAvailable: summary !== null,
+      destructiveEvents: summary?.destructiveEvents || 0,
+      affectedObjectCount: summary?.affectedObjectCount || 0,
+      affectedObjects: summary?.affectedObjects || [],
+      truncated: summary?.truncated || false,
+    };
   }
 
   list(username, objectId = null) {
@@ -1213,7 +1477,7 @@ class SyncObjectStore {
     const pausedDevices = ownRecord(user, "pausedDevices") || {};
     return { kind: "ok", snapshot, total: cached.total,
       versions: page.map(publicRecord),
-      versionRetention: versionRetentionFor(page, times, pausedDevices, this.retentionMs, start) };
+      versionRetention: versionRetentionFor(page, times, pausedDevices, this.retentionMs, start, this.now()) };
   }
 
   historyWithRetention(username, objectId) {
@@ -1225,7 +1489,7 @@ class SyncObjectStore {
     // Keep advisory retention outside the strictly attested version records.
     return {
       versions: history.map(publicRecord),
-      versionRetention: versionRetentionFor(history, times, pausedDevices, this.retentionMs),
+      versionRetention: versionRetentionFor(history, times, pausedDevices, this.retentionMs, 0, this.now()),
     };
   }
 }
@@ -1342,6 +1606,9 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     if (typeof auditLog !== "function") return;
     auditLog(eventType, { username: req.user?.username, role: req.user?.role }, { type: "sync_device", id: String(deviceId).slice(0, 200) }, action, result, details);
   };
+  const recoveryAuditReady = Promise.resolve().then(() => ready)
+    .then(() => store.deliverRecoveryAudits(auditLog, { force: true }))
+    .catch(() => false);
   // In-memory, per-user resume re-authentication limiter. `count` is confirmed wrong passwords;
   // `pending` is password checks in flight. Both count toward the limit, and a reservation is taken
   // synchronously before any await, so parallel requests cannot all pass the check.
@@ -1432,8 +1699,8 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       // across store.put and not authorize a concurrent account cutover.
       lease?.assertActive();
       result = persistUnderAccountFence
-        ? await persistUnderAccountFence(req.user, operation, () => store.put(req.user.username, operation))
-        : await store.put(req.user.username, operation);
+        ? await persistUnderAccountFence(req.user, operation, () => store.put(req.user.username, operation, { actorRole: req.user?.role }))
+        : await store.put(req.user.username, operation, { actorRole: req.user?.role });
     } catch (error) {
       if (error?.code === "SYNC_ATOMIC_DEVICE_AUTH_REJECTED"
         || error?.code === "SYNC_ATOMIC_ACCOUNT_AUTH_REJECTED") {
@@ -1453,11 +1720,21 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
         return errorResponse(res, 503, "Sync writer lock unavailable",
           { code: "SYNC_STORE_LOCK_BUSY" });
       }
+      if (error?.code === "SYNC_RECOVERY_AUDIT_OUTBOX_FULL") {
+        return errorResponse(res, 503, "Sync recovery audit unavailable",
+          { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
+      }
       throw error;
     }
     // In particular, stale/conflict responses can contain server-readable
     // legacy metadata. Do not emit them after a bounded lease has expired.
     lease?.assertActive();
+    if (store.recoveryAuditPending) {
+      try { await store.deliverRecoveryAudits(auditLog); } catch {
+        return errorResponse(res, 503, "Sync recovery audit unavailable",
+          { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
+      }
+    }
     if (result.kind === "paused") {
       if (result.newlyPaused) audit("sync.burst.paused", req, result.deviceId, "paused", "partial", { limit: result.limit, windowMs: result.windowMs });
       return errorResponse(res, 423, "sync_burst_paused", { code: "sync_burst_paused", deviceId: result.deviceId });
@@ -1592,6 +1869,28 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     return res.json({ protocolVersion: PROTOCOL_VERSION, versions: boundedPage,
       versionRetention: boundedRetention, nextCursor });
   }));
+  const pauseReviewRoute = (readDeviceId) => fenceLegacySync("read", async (req, res, lease) => {
+    await ready;
+    if (store.commitIndeterminate) return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
+    const deviceId = readDeviceId(req);
+    if (typeof deviceId !== "string" || !/^[A-Za-z0-9._:-]{1,160}$/.test(deviceId)) {
+      return errorResponse(res, 400, "Invalid sync device id");
+    }
+    let review;
+    try { review = store.pauseReview(req.user.username, deviceId); }
+    catch { return errorResponse(res, 503, "Sync pause review unavailable"); }
+    lease?.assertActive();
+    audit("sync.burst.reviewed", req, deviceId, "review", "success", {
+      evidenceAvailable: review.evidenceAvailable === true,
+      affectedObjectCount: review.affectedObjectCount || 0,
+      destructiveEvents: review.destructiveEvents || 0,
+    });
+    return res.json(review);
+  });
+  app.get("/sync/v1/devices/:deviceId/pause-review", authenticate,
+    requirePermission("listFiles"), pauseReviewRoute((req) => req.params.deviceId));
+  app.get("/sync/v1/devices/pause-review", authenticate,
+    requirePermission("listFiles"), pauseReviewRoute((req) => req.query.deviceId));
   app.post("/sync/v1/objects", sizeGuard, authenticate, requirePermission("upload"),
     fenceLegacySync("write", (req, res, lease) => write(req, res, undefined, lease)));
   app.post("/sync/v1/objects/batch", sizeGuard, authenticate, requirePermission("upload"), async (req, res) => {
@@ -1652,12 +1951,24 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     if (req.user?.permissions?.delete !== true) {
       return errorResponse(res, 403, "Sync delete permission required");
     }
+    if (store.recoveryAuditPending) {
+      try { await store.deliverRecoveryAudits(auditLog); } catch {
+        return errorResponse(res, 503, "Sync recovery audit unavailable",
+          { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
+      }
+    }
     let outcome;
     try {
       outcome = await persistUnderAccountFence(req.user, deleted,
-        () => store.putSignedBatch(req.user.username, operations));
+        () => store.putSignedBatch(req.user.username, operations, { actorRole: req.user?.role }));
     } catch (error) {
       if (error?.code === "SYNC_SIGNED_BATCH_REJECTED") {
+        if (error.kind === "replay") {
+          try { await store.deliverRecoveryAudits(auditLog, { force: true }); } catch {
+            return errorResponse(res, 503, "Sync recovery audit unavailable",
+              { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
+          }
+        }
         if (error.kind === "paused") return errorResponse(res, 423, "sync_burst_paused",
           { code: "sync_burst_paused" });
         if (error.kind === "invalid") return errorResponse(res, 400, "Invalid atomic sync batch");
@@ -1680,7 +1991,17 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
         return errorResponse(res, 503, "Sync writer lock unavailable",
           { code: "SYNC_STORE_LOCK_BUSY" });
       }
+      if (error?.code === "SYNC_RECOVERY_AUDIT_OUTBOX_FULL") {
+        return errorResponse(res, 503, "Sync recovery audit unavailable",
+          { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
+      }
       throw error;
+    }
+    if (store.recoveryAuditPending) {
+      try { await store.deliverRecoveryAudits(auditLog); } catch {
+        return errorResponse(res, 503, "Sync recovery audit unavailable",
+          { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
+      }
     }
     if (outcome?.kind === "paused") {
       if (outcome.newlyPaused) {
@@ -1872,7 +2193,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       state.pending -= 1;
     }
   }));
-  return { store, ready };
+  return { store, ready, recoveryAuditReady };
 }
 
 module.exports = { MAX_CIPHERTEXT_BYTES, MAX_REQUEST_BYTES, SyncObjectStore, registerSyncRoutes };

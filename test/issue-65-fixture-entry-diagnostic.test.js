@@ -41,3 +41,21 @@ test("canonical reporter keeps only an allowlisted fixture-entry identifier for 
     assert.doesNotMatch(rejected, /C:\\\\private|SECRET_PATH/);
   }
 });
+
+test("canonical reporter keeps bounded relative snapshot paths for the exact ZK10 test", () => {
+  const diagnostic = "# ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_DIFF kind=added paths=data/chunk-quota.sqlite,uploads/root/simple.txt more=2";
+  const safe = record(diagnostic);
+  assert.match(safe, /fixtureDiffKind=added fixtureDiffPaths=data\/chunk-quota\.sqlite,uploads\/root\/simple\.txt fixtureDiffMore=2/);
+  assert.doesNotMatch(safe, /strict ZK10|issue-65-zk10|D:\\\\a|ROOTARK_FIXTURE_V1|secret|actual=/);
+
+  for (const rejected of [
+    record(diagnostic.replace("kind=added", "kind=secret")),
+    record(diagnostic.replace("data/chunk-quota.sqlite,uploads/root/simple.txt", "../private")),
+    record(diagnostic + " C:\\\\private"),
+    record(diagnostic, "test/other.test.js"),
+    record(diagnostic, file, `${title} altered`),
+  ]) {
+    assert.doesNotMatch(rejected, /fixtureDiffKind=|fixtureDiffPaths=|fixtureDiffMore=/);
+    assert.doesNotMatch(rejected, /C:\\\\private|\.\.\/private|kind=secret/);
+  }
+});
