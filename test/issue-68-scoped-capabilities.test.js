@@ -9,7 +9,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 const { capabilityStorageKey } = require("../db/capabilityTokenStorage");
-const { publicShareEntryKey, publicShareJsonKey, readPublicShareLink } = require("./support/publicShareJson");
+const { publicShareEntryKey, publicShareJsonKey, publicShareTokenDigest, readPublicShareLink } = require("./support/publicShareJson");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -20,7 +20,7 @@ const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4
 const DENIED = "Operacao nao permitida por este link.";
 const ALL_OPERATIONS = ["view", "preview", "download"];
 
-const publicShareId = publicShareJsonKey;
+const publicShareId = publicShareTokenDigest;
 
 function getReportedPort(output) {
   const match = output.match(/Servidor rodando em http:\/\/(?:\[[^\]]+\]|[^/\s:]+):(\d+)/);
@@ -222,9 +222,11 @@ test("legacy share viewer cookie remains usable after its view quota is consumed
   const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
   const linksPath = path.join(dataDir, "public-links.json");
   const links = JSON.parse(fs.readFileSync(linksPath, "utf8"));
-  links[legacyToken].views = 1;
-  links[legacyToken].maxViews = 1;
-  links[legacyToken].activeViewers = { [viewerId]: { createdAt, expiresAt } };
+  const legacyEntryKey = publicShareEntryKey(links, legacyToken);
+  assert.ok(legacyEntryKey, "the legacy fixture must be located through its current storage key");
+  links[legacyEntryKey].views = 1;
+  links[legacyEntryKey].maxViews = 1;
+  links[legacyEntryKey].activeViewers = { [viewerId]: { createdAt, expiresAt } };
   fs.writeFileSync(linksPath, JSON.stringify(links));
 
   const response = await publicPost(legacyToken, "view", `rootark_share_${legacyToken}=${viewerId}`);
@@ -250,11 +252,11 @@ test("legacy JSON share writes persist token digests, not bearer keys", {
   const persisted = fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8");
   const entries = JSON.parse(persisted);
   assert.equal(Object.hasOwn(entries, token), false);
-  assert.ok(Object.hasOwn(entries, publicShareId(token)));
+  assert.ok(Object.hasOwn(entries, publicShareJsonKey(token)));
   assert.equal(persisted.includes(token), false,
     "new public-share bearer values must not be stored in the JSON compatibility file");
-  assert.equal(Object.hasOwn(entries, publicShareId(legacyToken)), true,
-    "a write must migrate existing legacy bearer keys to opaque digests");
+  assert.equal(Object.hasOwn(entries, publicShareJsonKey(legacyToken)), true,
+    "a write must migrate existing legacy bearer keys to domain-separated opaque storage keys");
 });
 
 test("public-share rate limits use separate operation buckets", {

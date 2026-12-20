@@ -537,9 +537,9 @@ function revokePublicLink(token, username, fallbackLink = null, fallbackTokenOrD
     }
     const fileName = basename(fallbackLink.fileName);
     if (!fileName || !fallbackLink.expiresAt) return { status: "missing" };
-    const managementId = publicLinkManagementId(legacyToken, fallbackLink);
-    const tombstone = managementId && !fallbackLink.managementId
-      ? { ...fallbackLink, managementId } : fallbackLink;
+    const fallbackManagementId = publicLinkManagementId(legacyToken, fallbackLink);
+    const tombstone = fallbackManagementId && !fallbackLink.managementId
+      ? { ...fallbackLink, managementId: fallbackManagementId } : fallbackLink;
     ensureFolderId(db, fallbackLink.folderId || "root");
     const result = db.prepare(`INSERT OR IGNORE INTO public_links
       (token, folder_id, file_name, created_by, created_at, expires_at, max_views, views,

@@ -236,6 +236,22 @@ function currentPublicLinkSerializer(secret) {
   });
 }
 
+test("legacy JSON serialization writes one domain-separated key for bearer and marker aliases", () => {
+  const token = "a".repeat(48);
+  const storageKey = publicShareJsonKey(token);
+  const managementId = crypto.createHash("sha256").update(token, "utf8").digest("hex");
+  const link = { fileName: "share.txt", createdBy: "owner" };
+  const serialized = currentPublicLinkSerializer("disposable-serializer-secret")({
+    [storageKey]: link,
+    [`$${token}`]: link,
+  });
+
+  assert.deepEqual(Object.keys(serialized), [storageKey]);
+  assert.equal(Object.hasOwn(serialized, token), false);
+  assert.equal(Object.hasOwn(serialized, managementId), false,
+    "the public management ID must not be written as a second active storage alias");
+});
+
 function currentPublicShareAuditId() {
   const start = serverSource.indexOf("function publicShareAuditId(");
   if (start === -1) return (token) => crypto.createHash("sha256").update(token, "utf8").digest("hex");

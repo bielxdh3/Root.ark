@@ -1282,7 +1282,7 @@ function publicLinkJsonKey(tokenOrDigest) {
   // Uppercase C is reserved for capabilities; check it before the
   // case-insensitive legacy hexadecimal token pattern.
   if (/^C[a-f0-9]{47}$/.test(unmarked)) return publicLinkStorageKey(unmarked);
-  if (/^[a-f0-9]{48}$/i.test(unmarked)) return publicShareTokenDigest(unmarked);
+  if (/^[a-f0-9]{48}$/i.test(unmarked)) return publicLinkStorageKey(unmarked) || publicShareTokenDigest(unmarked);
   if (/^(?:L|C)?[a-f0-9]{64}$/.test(unmarked)) return unmarked;
   return null;
 }
