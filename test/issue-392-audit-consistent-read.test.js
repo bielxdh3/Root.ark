@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
+const vm = require("node:vm");
 
 const ROOT = path.resolve(__dirname, "..");
 // The Windows sidecar setup combines ACL creation and full verification in one 60s child call.
@@ -240,7 +241,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
                   ? "AUDIT_JOURNAL_MISSING"
                   : /Pending audit journal must be durable|not WAL/i.test(message)
                     ? "AUDIT_JOURNAL_DURABILITY"
-                    : /Unsafe pending audit database \/ WAL \/ SHM inode/i.test(message)
+                    : message.toLowerCase().includes("unsafe pending audit database / wal / shm inode")
                       ? "AUDIT_JOURNAL_FILE_INVALID"
                       : /assertNoStrictAuditRestore/.test(stack)
                         ? "AUDIT_RESTORE_GUARD"
@@ -342,6 +343,11 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
     });
 
     try {
+      try {
+        new vm.Script(writerScript);
+      } catch {
+        assert.fail("the independent audit writer source must parse before spawn");
+      }
       writer = spawn(process.execPath, ["-e", writerScript], {
         cwd: ROOT,
         env,

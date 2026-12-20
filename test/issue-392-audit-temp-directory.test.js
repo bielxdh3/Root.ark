@@ -100,7 +100,7 @@ test("failed audit-read child output is reduced to allowlisted readiness fields"
     "  ---",
     "  failureType: 'testCodeFailure'",
     "  error: |-",
-    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE stateReads=1 paused=0",
+    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE fileState=NONE fileLinks=none stateReads=1 paused=0",
     "    UNTRUSTED_DIAGNOSTIC_TEXT",
     "  code: 'ERR_TEST_FAILURE'",
     "  ...",
@@ -113,7 +113,7 @@ test("failed audit-read child output is reduced to allowlisted readiness fields"
     "# todo 0",
   ].join("\n");
   const summary = summarizeFailedChildTests({ status: 1, stdout });
-  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE stateReads=1 paused=0$/m);
+  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE fileState=NONE fileLinks=none stateReads=1 paused=0$/m);
   assert.doesNotMatch(summary, /UNTRUSTED_DIAGNOSTIC_TEXT|issue-392-audit-consistent-read\.test\.js|ROOTARK_ISSUE392_AUDIT_READ_V1/);
 });
 
@@ -124,7 +124,7 @@ test("failed audit-read writer outcome exposes only bounded process state", () =
     "  ---",
     "  failureType: 'testCodeFailure'",
     "  error: |-",
-    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=writer_outcome child=writer exit=1 signal=none errorType=Error errorCode=OTHER errorHint=AUDIT_JOURNAL_OPEN stateReads=none paused=none",
+    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=writer_outcome child=writer exit=1 signal=none errorType=Error errorCode=OTHER errorHint=AUDIT_JOURNAL_OPEN fileState=NONE fileLinks=none stateReads=none paused=none",
     "    UNTRUSTED_DIAGNOSTIC_TEXT",
     "  code: 'ERR_ASSERTION'",
     "  ...",
@@ -137,7 +137,7 @@ test("failed audit-read writer outcome exposes only bounded process state", () =
     "# todo 0",
   ].join("\n");
   const summary = summarizeFailedChildTests({ status: 1, stdout });
-  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=writer_outcome child=writer exit=1 signal=none errorType=Error errorCode=OTHER errorHint=AUDIT_JOURNAL_OPEN stateReads=none paused=none$/m);
+  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=writer_outcome child=writer exit=1 signal=none errorType=Error errorCode=OTHER errorHint=AUDIT_JOURNAL_OPEN fileState=NONE fileLinks=none stateReads=none paused=none$/m);
   assert.doesNotMatch(summary, /UNTRUSTED_DIAGNOSTIC_TEXT|issue-392-audit-consistent-read\.test\.js|ROOTARK_ISSUE392_AUDIT_READ_V1/);
 });
 
