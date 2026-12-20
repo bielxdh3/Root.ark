@@ -5,7 +5,6 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const Database = require("better-sqlite3");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
 const vm = require("node:vm");
@@ -121,6 +120,21 @@ function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "", 
     ? error.frame : "none";
   process.stdout.write(`ROOTARK_ISSUE392_AUDIT_READ_V1 stage=${stage} child=${childName} exit=${exit} signal=${signal} errorType=${error.errorType} errorCode=${reportedErrorCode} errorHint=${error.errorHint} fileState=${fileState} fileLinks=${fileLinks} stateReads=${stateReads} paused=${paused} frame=${frame}\n`);
 }
+
+test("issue 392 audit writer child source parses before spawning", () => {
+  const source = fs.readFileSync(__filename, "utf8");
+  const marker = "const writerScript = `";
+  const integrationTestStart = source.indexOf("test(\"issue 392 audit reads");
+  const bodyStart = source.indexOf(marker, integrationTestStart);
+  assert.notEqual(bodyStart, -1);
+  const bodyEnd = source.indexOf("\n    `;", bodyStart + marker.length);
+  assert.ok(bodyEnd > bodyStart);
+  const template = source.slice(bodyStart + marker.length, bodyEnd)
+    .replace(/\$\{JSON\.stringify\([^}]*\)\}/g, JSON.stringify("fixture"));
+  assert.doesNotMatch(template, /\$\{/);
+  const script = new vm.Script("`" + template + "`", { filename: "issue392-writer-template.js" }).runInNewContext();
+  assert.doesNotThrow(() => new vm.Script(script, { filename: "issue392-writer-child.js" }));
+});
 
 test("issue 392 audit reads reserve the chain and sidecar while a concurrent event is deferred",
   { timeout: AUDIT_READ_TEST_TIMEOUT_MS }, async () => {
@@ -246,8 +260,9 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
         const errorCode = codes.has(error?.code) || /^SQLITE_[A-Z0-9_]{1,40}$/.test(error?.code || "")
           ? error.code : "OTHER";
         let errorFrame = "none";
-        for (const line of stack.split(/\r?\n/)) {
-          const frame = /([A-Za-z0-9_.-]{1,80}\.js):([1-9][0-9]{0,6}):[0-9]{1,6}\)?$/.exec(line);
+        for (const line of stack.split(String.fromCharCode(10))) {
+          const frameLine = line.endsWith(")") ? line.slice(0, -1) : line;
+          const frame = /([A-Za-z0-9_.-]{1,80}[.]js):([1-9][0-9]{0,6}):[0-9]{1,6}$/.exec(frameLine);
           if (frame) { errorFrame = frame[1] + ":" + frame[2]; break; }
         }
         const errorHint = /SQLITE_BUSY|database is (?:locked|busy)/i.test(message)
@@ -442,6 +457,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
   });
 
 test("issue 392 deferral treats SQLite advisory lock failures as unavailable", { timeout: AUDIT_READ_TEST_TIMEOUT_MS }, () => {
+  const Database = require("better-sqlite3");
   const tempRoot = process.env.ROOTARK_TEST_TMP_DIR || os.tmpdir();
   const directory = fs.mkdtempSync(path.join(tempRoot, "rootark-issue392-audit-lock-"));
   const envKeys = ["DB_ENABLED", "DB_WRITE_LEGACY_JSON", "AUDIT_HMAC_KEY", "DATABASE_URL", "ROOTARK_TEST_TMP_DIR"];
