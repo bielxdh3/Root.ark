@@ -75,14 +75,15 @@ function safeChildError(stderr) {
     errorHint: CHILD_ERROR_HINTS.find(([, pattern]) => pattern?.test(stderr))?.[0] || "OTHER",
     fileState: "NONE",
     fileLinks: null,
+    phase: "UNKNOWN",
     frame: safeErrorFrame(stderr),
   };
 }
 
 function safeWriterFailureRecord(stdout) {
-  const marker = /(?:^|\r?\n)ROOTARK_ISSUE392_WRITER_FAILURE_V1 errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(SAFE|UNKNOWN|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) frame=(none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6}|eval:[1-9][0-9]{0,6})(?=\r?\n|$)/.exec(stdout);
+  const marker = /(?:^|\r?\n)ROOTARK_ISSUE392_WRITER_FAILURE_V1 errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(SAFE|UNKNOWN|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) phase=(STARTUP|LOAD_DATABASE|ENSURE_PENDING_JOURNAL|WRITE_STARTED_MARKER|WAIT_FOR_GO|DEFER_AUDIT|WRITE_DEFER_RETURNED|WRITE_BLOCKED_MARKER|WAIT_FOR_READER|RETRY_DEFER|APPEND_AUDIT|WRITE_DONE_MARKER|CLOSE_DATABASE) frame=(none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6}|eval:[1-9][0-9]{0,6})(?=\r?\n|$)/.exec(stdout);
   if (!marker) return null;
-  const [, rawType, rawCode, rawHint, fileState, rawLinks, frame] = marker;
+  const [, rawType, rawCode, rawHint, fileState, rawLinks, phase, frame] = marker;
   const fileLinks = rawLinks === "none" ? null : Number(rawLinks);
   if (fileLinks !== null && (!Number.isSafeInteger(fileLinks) || fileLinks > 999999)) return null;
   return {
@@ -91,6 +92,7 @@ function safeWriterFailureRecord(stdout) {
     errorHint: CHILD_ERROR_HINTS.some(([hint]) => hint === rawHint) ? rawHint : "OTHER",
     fileState,
     fileLinks,
+    phase,
     frame,
   };
 }
@@ -122,7 +124,10 @@ function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "", 
   const frame = typeof error.frame === "string"
     && /^(?:none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6}|eval:[1-9][0-9]{0,6})$/.test(error.frame)
     ? error.frame : "none";
-  process.stdout.write(`ROOTARK_ISSUE392_AUDIT_READ_V1 stage=${stage} child=${childName} exit=${exit} signal=${signal} errorType=${error.errorType} errorCode=${reportedErrorCode} errorHint=${error.errorHint} fileState=${fileState} fileLinks=${fileLinks} stateReads=${stateReads} paused=${paused} frame=${frame}\n`);
+  const phase = typeof error.phase === "string"
+    && /^(?:STARTUP|LOAD_DATABASE|ENSURE_PENDING_JOURNAL|WRITE_STARTED_MARKER|WAIT_FOR_GO|DEFER_AUDIT|WRITE_DEFER_RETURNED|WRITE_BLOCKED_MARKER|WAIT_FOR_READER|RETRY_DEFER|APPEND_AUDIT|WRITE_DONE_MARKER|CLOSE_DATABASE)$/.test(error.phase)
+    ? error.phase : "UNKNOWN";
+  process.stdout.write(`ROOTARK_ISSUE392_AUDIT_READ_V1 stage=${stage} child=${childName} exit=${exit} signal=${signal} errorType=${error.errorType} errorCode=${reportedErrorCode} errorHint=${error.errorHint} fileState=${fileState} fileLinks=${fileLinks} stateReads=${stateReads} paused=${paused} phase=${phase} frame=${frame}\n`);
 }
 
 test("issue 392 audit writer child source parses before spawning", () => {
@@ -251,6 +256,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       const fs = require("node:fs");
       const path = require("node:path");
       let database;
+      let phase = "STARTUP";
       process.on("uncaughtException", (error) => {
         const types = new Set(["AggregateError", "AssertionError", "Error", "EvalError", "RangeError",
           "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
@@ -326,16 +332,20 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
             ? String(fileLinks) : "none";
           const diagnostic = "ROOTARK_ISSUE392_WRITER_FAILURE_V1 errorType=" + errorType + " errorCode=" + errorCode
             + " errorHint=" + errorHint + " fileState=" + fileStateText + " fileLinks=" + fileLinksText
-            + " frame=" + errorFrame + "\\n";
+            + " phase=" + phase + " frame=" + errorFrame + "\\n";
           fs.writeSync(1, diagnostic);
         } catch { /* The parent still reports process exit without private text. */ }
         process.exitCode = 1;
       });
+      phase = "LOAD_DATABASE";
       const Database = require("better-sqlite3");
       database = require(${JSON.stringify(path.join(ROOT, "db"))});
       const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
+      phase = "ENSURE_PENDING_JOURNAL";
       audit.ensurePendingAuditDatabase();
+      phase = "WRITE_STARTED_MARKER";
       fs.writeFileSync(${JSON.stringify(writerStartedPath)}, "started");
+      phase = "WAIT_FOR_GO";
       const startDeadline = Date.now() + 15000;
       while (!fs.existsSync(${JSON.stringify(writerGoPath)})) {
         if (Date.now() >= startDeadline) throw new Error("Timed out waiting to start the audit writer");
@@ -343,21 +353,28 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       }
       try {
         try {
+          phase = "DEFER_AUDIT";
           audit.deferAuditLog(${JSON.stringify(concurrent)});
+          phase = "WRITE_DEFER_RETURNED";
           fs.writeFileSync(${JSON.stringify(writerDeferReturnedPath)}, "returned");
         } catch (error) {
           if (error?.code !== "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE") throw error;
+          phase = "WRITE_BLOCKED_MARKER";
           fs.writeFileSync(${JSON.stringify(writerBlockedPath)}, error.code);
+          phase = "WAIT_FOR_READER";
           const deadline = Date.now() + 10000;
           while (!fs.existsSync(${JSON.stringify(readerFinishedPath)})) {
             if (Date.now() >= deadline) throw new Error("Timed out waiting for the verified audit reader to finish");
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
           }
+          phase = "RETRY_DEFER";
           audit.deferAuditLog(${JSON.stringify(concurrent)});
         }
+        phase = "APPEND_AUDIT";
         audit.appendAuditLogs([${JSON.stringify(concurrent)}]);
+        phase = "WRITE_DONE_MARKER";
         fs.writeFileSync(${JSON.stringify(writerDonePath)}, JSON.stringify(audit.loadAuditLogs().logs.map(({ id }) => id)));
-      } finally { database.closeDb(); }
+      } finally { phase = "CLOSE_DATABASE"; database.closeDb(); }
     `;
 
     let reader;
