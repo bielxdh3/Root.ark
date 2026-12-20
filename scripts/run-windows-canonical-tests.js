@@ -540,15 +540,16 @@ function createTapProgressRecorder(write) {
                     errorHash: childDetail[9] || null, operator: childDetail[10] || null,
                   });
                 }
-                const auditRead = /^    AUDIT_READ_CHILD_V1 stage=(writer_startup|reader_ready) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=(NONE|OTHER|Error|AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError) errorCode=(NONE|OTHER|[A-Z0-9_]{1,40}) errorHint=(NONE|OTHER|[A-Z0-9_]{1,40}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)$/.exec(line);
+                const auditRead = /^    AUDIT_READ_CHILD_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=(NONE|OTHER|Error|AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError) errorCode=(NONE|OTHER|[A-Z0-9_]{1,40}) errorHint=(NONE|OTHER|[A-Z0-9_]{1,40}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)$/.exec(line);
                 if (auditRead && ((auditRead[1] === "writer_startup" && auditRead[2] === "writer")
-                  || (auditRead[1] === "reader_ready" && auditRead[2] === "reader"))
+                  || (auditRead[1] === "reader_ready" && auditRead[2] === "reader")
+                  || (auditRead[1] === "writer_outcome" && auditRead[2] === "writer"))
                   && Number(auditRead[3] === "none" ? 0 : auditRead[3]) <= 0xffffffff
                   && Number(auditRead[8] === "none" ? 0 : auditRead[8]) <= 999999
                   && SAFE_AUDIT_READ_ERROR_TYPES.has(auditRead[5])
                   && SAFE_AUDIT_READ_ERROR_CODES.has(auditRead[6])
                   && SAFE_AUDIT_READ_ERROR_HINTS.has(auditRead[7])
-                  && (pending.auditReadDiagnostics?.length || 0) < 1) {
+                  && (pending.auditReadDiagnostics?.length || 0) < 2) {
                   pending.auditReadDiagnostics ||= [];
                   pending.auditReadDiagnostics.push({
                     stage: auditRead[1], child: auditRead[2], exit: auditRead[3], signal: auditRead[4],
