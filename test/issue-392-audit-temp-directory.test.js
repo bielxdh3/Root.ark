@@ -25,8 +25,8 @@ test("Windows canonical output keeps hash-only audit child failure details", () 
     "    CHILD_FAIL_HASH_V1 observed=1 hints=1 incomplete=0",
     "    FAIL test result index=1 nameSha256=7de42ea56988b1d501c076c7",
     "    FAIL detail index=1 nameSha256=7de42ea56988b1d501c076c7 testPathSha256=1c53cc36da681d103bdb3884 failureType=testCodeFailure code=ERR_ASSERTION category=assertion locationLine=212 assertionLine=217 operator=strictEqual",
-    "    AUDIT_READ_CHILD_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE fileState=NONE fileLinks=none stateReads=1 paused=0",
-    "    AUDIT_READ_CHILD_V1 stage=writer_startup child=writer exit=1 signal=none errorType=Error errorCode=OTHER errorHint=AUDIT_JOURNAL_FILE_INVALID fileState=SHM_LINK_COUNT fileLinks=2 stateReads=none paused=none",
+    "    AUDIT_READ_CHILD_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE fileState=NONE fileLinks=none stateReads=1 paused=0 frame=none",
+    "    AUDIT_READ_CHILD_V1 stage=writer_startup child=writer exit=1 signal=none errorType=Error errorCode=OTHER errorHint=AUDIT_JOURNAL_FILE_INVALID fileState=SHM_LINK_COUNT fileLinks=2 stateReads=none paused=none frame=none",
     "    RAW_AUDIT_EVIDENCE_MARKER",
     "  code: 'ERR_ASSERTION'",
     "  operator: 'strictEqual'",
@@ -38,8 +38,8 @@ test("Windows canonical output keeps hash-only audit child failure details", () 
 
   const output = emitted.join("\n");
   assert.match(output, /^FAIL audit child detail index=1 nameSha256=7de42ea56988b1d501c076c7 testPathSha256=1c53cc36da681d103bdb3884 failureType=testCodeFailure code=ERR_ASSERTION category=assertion locationLine=212 assertionLine=217 operator=strictEqual$/m);
-  assert.match(output, /^FAIL audit read child stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE fileState=NONE fileLinks=none stateReads=1 paused=0$/m);
-  assert.match(output, /^FAIL audit read child stage=writer_startup child=writer exit=1 signal=none errorType=Error errorCode=OTHER errorHint=AUDIT_JOURNAL_FILE_INVALID fileState=SHM_LINK_COUNT fileLinks=2 stateReads=none paused=none$/m);
+  assert.match(output, /^FAIL audit read child stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE fileState=NONE fileLinks=none stateReads=1 paused=0 frame=none$/m);
+  assert.match(output, /^FAIL audit read child stage=writer_startup child=writer exit=1 signal=none errorType=Error errorCode=OTHER errorHint=AUDIT_JOURNAL_FILE_INVALID fileState=SHM_LINK_COUNT fileLinks=2 stateReads=none paused=none frame=none$/m);
   assert.doesNotMatch(output, /issue-392-audit-consistent-read\.test\.js|RAW_AUDIT_EVIDENCE_MARKER/);
 });
 
@@ -100,7 +100,7 @@ test("failed audit-read child output is reduced to allowlisted readiness fields"
     "  ---",
     "  failureType: 'testCodeFailure'",
     "  error: |-",
-    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE fileState=NONE fileLinks=none stateReads=1 paused=0",
+    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE fileState=NONE fileLinks=none stateReads=1 paused=0 frame=none",
     "    UNTRUSTED_DIAGNOSTIC_TEXT",
     "  code: 'ERR_TEST_FAILURE'",
     "  ...",
@@ -113,7 +113,7 @@ test("failed audit-read child output is reduced to allowlisted readiness fields"
     "# todo 0",
   ].join("\n");
   const summary = summarizeFailedChildTests({ status: 1, stdout });
-  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE fileState=NONE fileLinks=none stateReads=1 paused=0$/m);
+  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=reader_ready child=reader exit=0 signal=none errorType=NONE errorCode=NONE errorHint=NONE fileState=NONE fileLinks=none stateReads=1 paused=0 frame=none$/m);
   assert.doesNotMatch(summary, /UNTRUSTED_DIAGNOSTIC_TEXT|issue-392-audit-consistent-read\.test\.js|ROOTARK_ISSUE392_AUDIT_READ_V1/);
 });
 
@@ -124,7 +124,7 @@ test("failed audit-read writer outcome exposes only bounded process state", () =
     "  ---",
     "  failureType: 'testCodeFailure'",
     "  error: |-",
-    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=writer_outcome child=writer exit=1 signal=none errorType=Error errorCode=OTHER errorHint=AUDIT_JOURNAL_OPEN fileState=NONE fileLinks=none stateReads=none paused=none",
+    "    # ROOTARK_ISSUE392_AUDIT_READ_V1 stage=writer_outcome child=writer exit=1 signal=none errorType=Error errorCode=SQLITE_IOERR_SHMLOCK errorHint=OTHER fileState=SAFE fileLinks=none stateReads=none paused=none frame=auditRepository.js:476",
     "    UNTRUSTED_DIAGNOSTIC_TEXT",
     "  code: 'ERR_ASSERTION'",
     "  ...",
@@ -137,7 +137,7 @@ test("failed audit-read writer outcome exposes only bounded process state", () =
     "# todo 0",
   ].join("\n");
   const summary = summarizeFailedChildTests({ status: 1, stdout });
-  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=writer_outcome child=writer exit=1 signal=none errorType=Error errorCode=OTHER errorHint=AUDIT_JOURNAL_OPEN fileState=NONE fileLinks=none stateReads=none paused=none$/m);
+  assert.match(summary, /^AUDIT_READ_CHILD_V1 stage=writer_outcome child=writer exit=1 signal=none errorType=Error errorCode=SQLITE_IOERR_SHMLOCK errorHint=OTHER fileState=SAFE fileLinks=none stateReads=none paused=none frame=auditRepository.js:476$/m);
   assert.doesNotMatch(summary, /UNTRUSTED_DIAGNOSTIC_TEXT|issue-392-audit-consistent-read\.test\.js|ROOTARK_ISSUE392_AUDIT_READ_V1/);
 });
 

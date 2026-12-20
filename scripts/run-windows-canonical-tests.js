@@ -30,6 +30,9 @@ const SAFE_AUDIT_READ_ERROR_CODES = new Set(["NONE", "OTHER", "ERR_ASSERTION", "
   "SQLITE_LOCKED", "SQLITE_IOERR_LOCK", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED",
   "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED",
   "AUDIT_HMAC_KEY_INVALID"]);
+function isSafeAuditReadErrorCode(code) {
+  return SAFE_AUDIT_READ_ERROR_CODES.has(code) || /^SQLITE_[A-Z0-9_]{1,40}$/.test(code);
+}
 const SAFE_AUDIT_READ_ERROR_HINTS = new Set(["NONE", "OTHER", "SQLITE_BUSY", "WINDOWS_ACL_TIMEOUT", "WINDOWS_ACL_REJECTED",
   "WINDOWS_ACL_UNTRUSTED_PATH", "AUDIT_JOURNAL_MISSING", "AUDIT_JOURNAL_DURABILITY", "AUDIT_JOURNAL_FILE_INVALID",
   "AUDIT_RESTORE_GUARD", "AUDIT_LEGACY_READ", "AUDIT_FILE_VERIFY", "WINDOWS_ACL_CHECK", "AUDIT_SCHEMA_VERIFY",
@@ -347,7 +350,7 @@ function createTapProgressRecorder(write) {
       write(`FAIL audit read child stage=${detail.stage} child=${detail.child} exit=${detail.exit}`
         + ` signal=${detail.signal} errorType=${detail.errorType} errorCode=${detail.errorCode}`
         + ` errorHint=${detail.errorHint} fileState=${detail.fileState} fileLinks=${detail.fileLinks}`
-        + ` stateReads=${detail.stateReads} paused=${detail.paused}`);
+        + ` stateReads=${detail.stateReads} paused=${detail.paused} frame=${detail.frame}`);
     }
     if (pending.backupFixtureChildDiagnostic) {
       const detail = pending.backupFixtureChildDiagnostic;
@@ -570,7 +573,7 @@ function createTapProgressRecorder(write) {
                     errorHash: childDetail[9] || null, operator: childDetail[10] || null,
                   });
                 }
-                const auditRead = /^    AUDIT_READ_CHILD_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=(NONE|OTHER|Error|AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError) errorCode=(NONE|OTHER|[A-Z0-9_]{1,40}) errorHint=(NONE|OTHER|[A-Z0-9_]{1,40}) fileState=(NONE|SAFE|UNKNOWN|RECORD_UNAVAILABLE|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)$/.exec(line);
+                const auditRead = /^    AUDIT_READ_CHILD_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=(NONE|OTHER|Error|AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError) errorCode=(NONE|OTHER|[A-Z0-9_]{1,40}) errorHint=(NONE|OTHER|[A-Z0-9_]{1,40}) fileState=(NONE|SAFE|UNKNOWN|RECORD_UNAVAILABLE|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1) frame=(none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6})$/.exec(line);
                 if (auditRead && ((auditRead[1] === "writer_startup" && auditRead[2] === "writer")
                   || (auditRead[1] === "reader_ready" && auditRead[2] === "reader")
                   || (auditRead[1] === "writer_outcome" && auditRead[2] === "writer"))
@@ -578,7 +581,7 @@ function createTapProgressRecorder(write) {
                   && Number(auditRead[9] === "none" ? 0 : auditRead[9]) <= 999999
                   && Number(auditRead[10] === "none" ? 0 : auditRead[10]) <= 999999
                   && SAFE_AUDIT_READ_ERROR_TYPES.has(auditRead[5])
-                  && SAFE_AUDIT_READ_ERROR_CODES.has(auditRead[6])
+                  && isSafeAuditReadErrorCode(auditRead[6])
                   && SAFE_AUDIT_READ_ERROR_HINTS.has(auditRead[7])
                   && SAFE_AUDIT_READ_FILE_STATES.has(auditRead[8])
                   && (pending.auditReadDiagnostics?.length || 0) < 2) {
@@ -587,6 +590,7 @@ function createTapProgressRecorder(write) {
                     stage: auditRead[1], child: auditRead[2], exit: auditRead[3], signal: auditRead[4],
                     errorType: auditRead[5], errorCode: auditRead[6], errorHint: auditRead[7],
                     fileState: auditRead[8], fileLinks: auditRead[9], stateReads: auditRead[10], paused: auditRead[11],
+                    frame: auditRead[12],
                   });
                 }
               }

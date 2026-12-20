@@ -17,6 +17,9 @@ const AUDIT_READ_ERROR_CODES = new Set(["NONE", "OTHER", "ERR_ASSERTION", "ERR_T
   "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED",
   "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED",
   "AUDIT_HMAC_KEY_INVALID"]);
+function isSafeAuditReadErrorCode(code) {
+  return AUDIT_READ_ERROR_CODES.has(code) || /^SQLITE_[A-Z0-9_]{1,40}$/.test(code);
+}
 const AUDIT_READ_ERROR_HINTS = new Set(["NONE", "OTHER", "SQLITE_BUSY", "WINDOWS_ACL_TIMEOUT", "WINDOWS_ACL_REJECTED",
   "WINDOWS_ACL_UNTRUSTED_PATH", "AUDIT_JOURNAL_MISSING", "AUDIT_JOURNAL_DURABILITY", "AUDIT_JOURNAL_FILE_INVALID",
   "AUDIT_RESTORE_GUARD", "AUDIT_LEGACY_READ", "AUDIT_FILE_VERIFY", "WINDOWS_ACL_CHECK", "AUDIT_SCHEMA_VERIFY",
@@ -170,9 +173,9 @@ function summarizeUnrecognizedChild(child = {}) {
 function summarizeIssue392AuditReadDiagnostic(child = {}) {
   const stdout = typeof child.stdout === "string" ? child.stdout : "";
   if (child.status === 0 || stdout.length > 16 * 1024 * 1024) return "";
-  const marker = /(?:^|\r?\n)[ \t]*#?[ \t]*ROOTARK_ISSUE392_AUDIT_READ_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(NONE|SAFE|UNKNOWN|RECORD_UNAVAILABLE|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)(?=\r?\n|$)/.exec(stdout);
+  const marker = /(?:^|\r?\n)[ \t]*#?[ \t]*ROOTARK_ISSUE392_AUDIT_READ_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(NONE|SAFE|UNKNOWN|RECORD_UNAVAILABLE|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1) frame=(none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6})(?=\r?\n|$)/.exec(stdout);
   if (!marker) return "";
-  const [, stage, childName, rawExit, signal, rawErrorType, rawErrorCode, rawErrorHint, rawFileState, rawFileLinks, rawStateReads, paused] = marker;
+  const [, stage, childName, rawExit, signal, rawErrorType, rawErrorCode, rawErrorHint, rawFileState, rawFileLinks, rawStateReads, paused, frame] = marker;
   if (((stage === "writer_startup" || stage === "writer_outcome") && childName !== "writer")
     || (stage === "reader_ready" && childName !== "reader")) return "";
   const exitCode = rawExit === "none" ? "none" : Number(rawExit);
@@ -182,10 +185,10 @@ function summarizeIssue392AuditReadDiagnostic(child = {}) {
     || (fileLinks !== "none" && (!Number.isSafeInteger(fileLinks) || fileLinks > 999999))
     || (stateReads !== "none" && (!Number.isSafeInteger(stateReads) || stateReads > 999999))) return "";
   const errorType = AUDIT_READ_ERROR_TYPES.has(rawErrorType) ? rawErrorType : "OTHER";
-  const errorCode = AUDIT_READ_ERROR_CODES.has(rawErrorCode) ? rawErrorCode : "OTHER";
+  const errorCode = isSafeAuditReadErrorCode(rawErrorCode) ? rawErrorCode : "OTHER";
   const errorHint = AUDIT_READ_ERROR_HINTS.has(rawErrorHint) ? rawErrorHint : "OTHER";
   const fileState = AUDIT_READ_FILE_STATES.has(rawFileState) ? rawFileState : "UNKNOWN";
-  return `AUDIT_READ_CHILD_V1 stage=${stage} child=${childName} exit=${exitCode} signal=${signal} errorType=${errorType} errorCode=${errorCode} errorHint=${errorHint} fileState=${fileState} fileLinks=${fileLinks} stateReads=${stateReads} paused=${paused}`;
+  return `AUDIT_READ_CHILD_V1 stage=${stage} child=${childName} exit=${exitCode} signal=${signal} errorType=${errorType} errorCode=${errorCode} errorHint=${errorHint} fileState=${fileState} fileLinks=${fileLinks} stateReads=${stateReads} paused=${paused} frame=${frame}`;
 }
 
 // Optional failed-child identity hints. Reuse the canonical Windows recorder's

@@ -19,6 +19,16 @@ const CHILD_ERROR_TYPES = new Set(["AggregateError", "AssertionError", "Error", 
 const CHILD_ERROR_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_LOCKED", "SQLITE_IOERR_LOCK",
   "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND",
   "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"]);
+function isSafeChildErrorCode(code) {
+  return typeof code === "string" && (CHILD_ERROR_CODES.has(code) || /^SQLITE_[A-Z0-9_]{1,40}$/.test(code));
+}
+function safeErrorFrame(value) {
+  for (const line of String(value || "").split(/\r?\n/)) {
+    const match = /([A-Za-z0-9_.-]{1,80}\.js):([1-9][0-9]{0,6}):[0-9]{1,6}\)?$/.exec(line);
+    if (match) return `${match[1]}:${match[2]}`;
+  }
+  return "none";
+}
 const CHILD_ERROR_HINTS = [
   ["SQLITE_BUSY", /SQLITE_BUSY|database is (?:locked|busy)/i],
   ["WINDOWS_ACL_TIMEOUT", /Windows chunk staging ACL validation timed out/],
@@ -59,25 +69,27 @@ function safeChildError(stderr) {
   const codes = stderr.match(/\b[A-Z][A-Z0-9_]{1,48}\b/g) || [];
   return {
     errorType: type && CHILD_ERROR_TYPES.has(type) ? type : "OTHER",
-    errorCode: codes.find((code) => CHILD_ERROR_CODES.has(code)) || "OTHER",
+    errorCode: codes.find(isSafeChildErrorCode) || "OTHER",
     errorHint: CHILD_ERROR_HINTS.find(([, pattern]) => pattern?.test(stderr))?.[0] || "OTHER",
     fileState: "NONE",
     fileLinks: null,
+    frame: safeErrorFrame(stderr),
   };
 }
 
 function safeWriterFailureRecord(stdout) {
-  const marker = /(?:^|\r?\n)ROOTARK_ISSUE392_WRITER_FAILURE_V1 errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(SAFE|UNKNOWN|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5})(?=\r?\n|$)/.exec(stdout);
+  const marker = /(?:^|\r?\n)ROOTARK_ISSUE392_WRITER_FAILURE_V1 errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(SAFE|UNKNOWN|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) frame=(none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6})(?=\r?\n|$)/.exec(stdout);
   if (!marker) return null;
-  const [, rawType, rawCode, rawHint, fileState, rawLinks] = marker;
+  const [, rawType, rawCode, rawHint, fileState, rawLinks, frame] = marker;
   const fileLinks = rawLinks === "none" ? null : Number(rawLinks);
   if (fileLinks !== null && (!Number.isSafeInteger(fileLinks) || fileLinks > 999999)) return null;
   return {
     errorType: CHILD_ERROR_TYPES.has(rawType) ? rawType : "OTHER",
-    errorCode: CHILD_ERROR_CODES.has(rawCode) ? rawCode : "OTHER",
+    errorCode: isSafeChildErrorCode(rawCode) ? rawCode : "OTHER",
     errorHint: CHILD_ERROR_HINTS.some(([hint]) => hint === rawHint) ? rawHint : "OTHER",
     fileState,
     fileLinks,
+    frame,
   };
 }
 
@@ -93,7 +105,7 @@ function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "", 
         && result.stateReadCount <= 999999) stateReads = String(result.stateReadCount);
       if (typeof result.paused === "boolean") paused = result.paused ? "1" : "0";
       if (typeof result.errorCode === "string") {
-        reportedErrorCode = CHILD_ERROR_CODES.has(result.errorCode) ? result.errorCode : "OTHER";
+        reportedErrorCode = isSafeChildErrorCode(result.errorCode) ? result.errorCode : "OTHER";
       }
     } catch { /* No structured reader result was emitted. */ }
   }
@@ -105,7 +117,9 @@ function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "", 
     .includes(error.fileState) ? error.fileState : "UNKNOWN";
   const fileLinks = Number.isSafeInteger(error.fileLinks) && error.fileLinks >= 0 && error.fileLinks <= 999999
     ? String(error.fileLinks) : "none";
-  process.stdout.write(`ROOTARK_ISSUE392_AUDIT_READ_V1 stage=${stage} child=${childName} exit=${exit} signal=${signal} errorType=${error.errorType} errorCode=${reportedErrorCode} errorHint=${error.errorHint} fileState=${fileState} fileLinks=${fileLinks} stateReads=${stateReads} paused=${paused}\n`);
+  const frame = typeof error.frame === "string" && /^(?:none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6})$/.test(error.frame)
+    ? error.frame : "none";
+  process.stdout.write(`ROOTARK_ISSUE392_AUDIT_READ_V1 stage=${stage} child=${childName} exit=${exit} signal=${signal} errorType=${error.errorType} errorCode=${reportedErrorCode} errorHint=${error.errorHint} fileState=${fileState} fileLinks=${fileLinks} stateReads=${stateReads} paused=${paused} frame=${frame}\n`);
 }
 
 test("issue 392 audit reads reserve the chain and sidecar while a concurrent event is deferred",
@@ -229,7 +243,13 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
         const message = String(error?.message || "");
         const stack = String(error?.stack || "");
         const errorType = types.has(error?.name) ? error.name : "OTHER";
-        const errorCode = codes.has(error?.code) ? error.code : "OTHER";
+        const errorCode = codes.has(error?.code) || /^SQLITE_[A-Z0-9_]{1,40}$/.test(error?.code || "")
+          ? error.code : "OTHER";
+        let errorFrame = "none";
+        for (const line of stack.split(/\r?\n/)) {
+          const frame = /([A-Za-z0-9_.-]{1,80}\.js):([1-9][0-9]{0,6}):[0-9]{1,6}\)?$/.exec(line);
+          if (frame) { errorFrame = frame[1] + ":" + frame[2]; break; }
+        }
         const errorHint = /SQLITE_BUSY|database is (?:locked|busy)/i.test(message)
           ? "SQLITE_BUSY"
           : /Windows chunk staging ACL validation timed out/.test(message)
@@ -280,7 +300,8 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
           const fileLinksText = Number.isSafeInteger(fileLinks) && fileLinks >= 0 && fileLinks <= 999999
             ? String(fileLinks) : "none";
           const diagnostic = "ROOTARK_ISSUE392_WRITER_FAILURE_V1 errorType=" + errorType + " errorCode=" + errorCode
-            + " errorHint=" + errorHint + " fileState=" + fileStateText + " fileLinks=" + fileLinksText + "\\n";
+            + " errorHint=" + errorHint + " fileState=" + fileStateText + " fileLinks=" + fileLinksText
+            + " frame=" + errorFrame + "\\n";
           fs.writeSync(1, diagnostic);
         } catch { /* The parent still reports process exit without private text. */ }
         process.exitCode = 1;
