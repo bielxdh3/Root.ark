@@ -21,6 +21,8 @@ const AUDIT_READ_ERROR_HINTS = new Set(["NONE", "OTHER", "SQLITE_BUSY", "WINDOWS
   "WINDOWS_ACL_UNTRUSTED_PATH", "AUDIT_JOURNAL_MISSING", "AUDIT_JOURNAL_DURABILITY", "AUDIT_JOURNAL_FILE_INVALID",
   "AUDIT_RESTORE_GUARD", "AUDIT_LEGACY_READ", "AUDIT_FILE_VERIFY", "WINDOWS_ACL_CHECK", "AUDIT_SCHEMA_VERIFY",
   "AUDIT_JOURNAL_OPEN", "AUDIT_DEFER", "MAIN_DATABASE_OPEN"]);
+const AUDIT_READ_FILE_STATES = new Set(["NONE", "SAFE", "UNKNOWN", "DB_NOT_FILE", "DB_SYMLINK", "DB_LINK_COUNT",
+  "WAL_NOT_FILE", "WAL_SYMLINK", "WAL_LINK_COUNT", "SHM_NOT_FILE", "SHM_SYMLINK", "SHM_LINK_COUNT"]);
 const FOOTER_COUNT = /^# (tests|pass|fail|cancelled|skipped|todo) (0|[1-9][0-9]{0,6})$/;
 const PLAN = /^1\.\.(0|[1-9][0-9]{0,6})$/;
 const PROGRESS = /^(?:ok|not ok) ([1-9][0-9]{0,6}) - /;
@@ -120,19 +122,22 @@ function summarizeUnrecognizedChild(child = {}) {
 function summarizeIssue392AuditReadDiagnostic(child = {}) {
   const stdout = typeof child.stdout === "string" ? child.stdout : "";
   if (child.status === 0 || stdout.length > 16 * 1024 * 1024) return "";
-  const marker = /(?:^|\r?\n)[ \t]*#?[ \t]*ROOTARK_ISSUE392_AUDIT_READ_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)(?=\r?\n|$)/.exec(stdout);
+  const marker = /(?:^|\r?\n)[ \t]*#?[ \t]*ROOTARK_ISSUE392_AUDIT_READ_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(NONE|SAFE|UNKNOWN|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)(?=\r?\n|$)/.exec(stdout);
   if (!marker) return "";
-  const [, stage, childName, rawExit, signal, rawErrorType, rawErrorCode, rawErrorHint, rawStateReads, paused] = marker;
+  const [, stage, childName, rawExit, signal, rawErrorType, rawErrorCode, rawErrorHint, rawFileState, rawFileLinks, rawStateReads, paused] = marker;
   if (((stage === "writer_startup" || stage === "writer_outcome") && childName !== "writer")
     || (stage === "reader_ready" && childName !== "reader")) return "";
   const exitCode = rawExit === "none" ? "none" : Number(rawExit);
+  const fileLinks = rawFileLinks === "none" ? "none" : Number(rawFileLinks);
   const stateReads = rawStateReads === "none" ? "none" : Number(rawStateReads);
   if ((exitCode !== "none" && (!Number.isSafeInteger(exitCode) || exitCode > 0xffffffff))
+    || (fileLinks !== "none" && (!Number.isSafeInteger(fileLinks) || fileLinks > 999999))
     || (stateReads !== "none" && (!Number.isSafeInteger(stateReads) || stateReads > 999999))) return "";
   const errorType = AUDIT_READ_ERROR_TYPES.has(rawErrorType) ? rawErrorType : "OTHER";
   const errorCode = AUDIT_READ_ERROR_CODES.has(rawErrorCode) ? rawErrorCode : "OTHER";
   const errorHint = AUDIT_READ_ERROR_HINTS.has(rawErrorHint) ? rawErrorHint : "OTHER";
-  return `AUDIT_READ_CHILD_V1 stage=${stage} child=${childName} exit=${exitCode} signal=${signal} errorType=${errorType} errorCode=${errorCode} errorHint=${errorHint} stateReads=${stateReads} paused=${paused}`;
+  const fileState = AUDIT_READ_FILE_STATES.has(rawFileState) ? rawFileState : "UNKNOWN";
+  return `AUDIT_READ_CHILD_V1 stage=${stage} child=${childName} exit=${exitCode} signal=${signal} errorType=${errorType} errorCode=${errorCode} errorHint=${errorHint} fileState=${fileState} fileLinks=${fileLinks} stateReads=${stateReads} paused=${paused}`;
 }
 
 // Optional failed-child identity hints. Reuse the canonical Windows recorder's

@@ -50,13 +50,15 @@ function createAuditReadDirectory(tempRoot) {
 }
 
 function safeChildError(stderr) {
-  if (!stderr) return { errorType: "NONE", errorCode: "NONE", errorHint: "NONE" };
+  if (!stderr) return { errorType: "NONE", errorCode: "NONE", errorHint: "NONE", fileState: "NONE", fileLinks: null };
   const type = /(?:^|\r?\n)(AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError|Error):/.exec(stderr)?.[1];
   const codes = stderr.match(/\b[A-Z][A-Z0-9_]{1,48}\b/g) || [];
   return {
     errorType: type && CHILD_ERROR_TYPES.has(type) ? type : "OTHER",
     errorCode: codes.find((code) => CHILD_ERROR_CODES.has(code)) || "OTHER",
     errorHint: CHILD_ERROR_HINTS.find(([, pattern]) => pattern?.test(stderr))?.[0] || "OTHER",
+    fileState: "NONE",
+    fileLinks: null,
   };
 }
 
@@ -79,7 +81,12 @@ function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "", 
   const exit = Number.isInteger(child.exitCode) && child.exitCode >= 0 && child.exitCode <= 0xffffffff
     ? String(child.exitCode) : "none";
   const signal = child.signalCode ? "present" : "none";
-  process.stdout.write(`ROOTARK_ISSUE392_AUDIT_READ_V1 stage=${stage} child=${childName} exit=${exit} signal=${signal} errorType=${error.errorType} errorCode=${reportedErrorCode} errorHint=${error.errorHint} stateReads=${stateReads} paused=${paused}\n`);
+  const fileState = ["NONE", "SAFE", "UNKNOWN", "DB_NOT_FILE", "DB_SYMLINK", "DB_LINK_COUNT",
+    "WAL_NOT_FILE", "WAL_SYMLINK", "WAL_LINK_COUNT", "SHM_NOT_FILE", "SHM_SYMLINK", "SHM_LINK_COUNT"]
+    .includes(error.fileState) ? error.fileState : "UNKNOWN";
+  const fileLinks = Number.isSafeInteger(error.fileLinks) && error.fileLinks >= 0 && error.fileLinks <= 999999
+    ? String(error.fileLinks) : "none";
+  process.stdout.write(`ROOTARK_ISSUE392_AUDIT_READ_V1 stage=${stage} child=${childName} exit=${exit} signal=${signal} errorType=${error.errorType} errorCode=${reportedErrorCode} errorHint=${error.errorHint} fileState=${fileState} fileLinks=${fileLinks} stateReads=${stateReads} paused=${paused}\n`);
 }
 
 test("issue 392 audit reads reserve the chain and sidecar while a concurrent event is deferred",
@@ -192,6 +199,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
     `;
     const writerScript = `
       const fs = require("node:fs");
+      const path = require("node:path");
       const Database = require("better-sqlite3");
       const database = require(${JSON.stringify(path.join(ROOT, "db"))});
       const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
@@ -237,8 +245,20 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
                                     : /getDb/.test(stack)
                                       ? "MAIN_DATABASE_OPEN"
                                       : "OTHER";
+        let fileState = "SAFE";
+        let fileLinks = null;
         try {
-          fs.writeFileSync(${JSON.stringify(writerFailurePath)}, JSON.stringify({ errorType, errorCode, errorHint }));
+          const base = path.join(String(database.getDatabasePath()) + ".audit-private", "pending.sqlite");
+          for (const [role, filename] of [["DB", base], ["WAL", base + "-wal"], ["SHM", base + "-shm"]]) {
+            const info = fs.lstatSync(filename, { throwIfNoEntry: false });
+            if (!info) continue;
+            if (info.isSymbolicLink()) { fileState = role + "_SYMLINK"; break; }
+            if (!info.isFile()) { fileState = role + "_NOT_FILE"; break; }
+            if (info.nlink !== 1) { fileState = role + "_LINK_COUNT"; fileLinks = info.nlink; break; }
+          }
+        } catch { fileState = "UNKNOWN"; }
+        try {
+          fs.writeFileSync(${JSON.stringify(writerFailurePath)}, JSON.stringify({ errorType, errorCode, errorHint, fileState, fileLinks }));
         } catch { /* The parent still reports process exit without private text. */ }
         process.exitCode = 1;
       });
@@ -329,7 +349,10 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
           const parsed = JSON.parse(fs.readFileSync(writerFailurePath, "utf8"));
           if (["NONE", "OTHER", ...CHILD_ERROR_TYPES].includes(parsed.errorType)
             && ["NONE", "OTHER", ...CHILD_ERROR_CODES].includes(parsed.errorCode)
-            && ["NONE", "OTHER", ...CHILD_ERROR_HINTS.map(([hint]) => hint)].includes(parsed.errorHint)) {
+            && ["NONE", "OTHER", ...CHILD_ERROR_HINTS.map(([hint]) => hint)].includes(parsed.errorHint)
+            && ["SAFE", "UNKNOWN", "DB_NOT_FILE", "DB_SYMLINK", "DB_LINK_COUNT", "WAL_NOT_FILE", "WAL_SYMLINK",
+              "WAL_LINK_COUNT", "SHM_NOT_FILE", "SHM_SYMLINK", "SHM_LINK_COUNT"].includes(parsed.fileState)
+            && (parsed.fileLinks === null || (Number.isSafeInteger(parsed.fileLinks) && parsed.fileLinks >= 0 && parsed.fileLinks <= 999999))) {
             writerFailure = parsed;
           }
         } catch { /* The writer may have exited before emitting its safe failure marker. */ }

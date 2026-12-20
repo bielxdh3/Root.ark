@@ -33,6 +33,8 @@ const SAFE_AUDIT_READ_ERROR_HINTS = new Set(["NONE", "OTHER", "SQLITE_BUSY", "WI
   "WINDOWS_ACL_UNTRUSTED_PATH", "AUDIT_JOURNAL_MISSING", "AUDIT_JOURNAL_DURABILITY", "AUDIT_JOURNAL_FILE_INVALID",
   "AUDIT_RESTORE_GUARD", "AUDIT_LEGACY_READ", "AUDIT_FILE_VERIFY", "WINDOWS_ACL_CHECK", "AUDIT_SCHEMA_VERIFY",
   "AUDIT_JOURNAL_OPEN", "AUDIT_DEFER", "MAIN_DATABASE_OPEN"]);
+const SAFE_AUDIT_READ_FILE_STATES = new Set(["NONE", "SAFE", "UNKNOWN", "DB_NOT_FILE", "DB_SYMLINK", "DB_LINK_COUNT",
+  "WAL_NOT_FILE", "WAL_SYMLINK", "WAL_LINK_COUNT", "SHM_NOT_FILE", "SHM_SYMLINK", "SHM_LINK_COUNT"]);
 const hash = (value) => createHash("sha256").update(value).digest("hex").slice(0, 24);
 const ISSUE65_FIXTURE_TITLE = "strict ZK10 rejects authenticated legacy POST, PUT and chunk multipart before any disk or cloud intent";
 const ISSUE65_FIXTURE_PATH = "test/issue-65-zk10-strict-legacy-upload-ingress.test.js";
@@ -330,7 +332,8 @@ function createTapProgressRecorder(write) {
     for (const detail of pending.auditReadDiagnostics || []) {
       write(`FAIL audit read child stage=${detail.stage} child=${detail.child} exit=${detail.exit}`
         + ` signal=${detail.signal} errorType=${detail.errorType} errorCode=${detail.errorCode}`
-        + ` errorHint=${detail.errorHint} stateReads=${detail.stateReads} paused=${detail.paused}`);
+        + ` errorHint=${detail.errorHint} fileState=${detail.fileState} fileLinks=${detail.fileLinks}`
+        + ` stateReads=${detail.stateReads} paused=${detail.paused}`);
     }
     if (pending.backupFixtureChildDiagnostic) {
       const detail = pending.backupFixtureChildDiagnostic;
@@ -542,21 +545,23 @@ function createTapProgressRecorder(write) {
                     errorHash: childDetail[9] || null, operator: childDetail[10] || null,
                   });
                 }
-                const auditRead = /^    AUDIT_READ_CHILD_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=(NONE|OTHER|Error|AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError) errorCode=(NONE|OTHER|[A-Z0-9_]{1,40}) errorHint=(NONE|OTHER|[A-Z0-9_]{1,40}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)$/.exec(line);
+                const auditRead = /^    AUDIT_READ_CHILD_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=(NONE|OTHER|Error|AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError) errorCode=(NONE|OTHER|[A-Z0-9_]{1,40}) errorHint=(NONE|OTHER|[A-Z0-9_]{1,40}) fileState=(NONE|SAFE|UNKNOWN|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1)$/.exec(line);
                 if (auditRead && ((auditRead[1] === "writer_startup" && auditRead[2] === "writer")
                   || (auditRead[1] === "reader_ready" && auditRead[2] === "reader")
                   || (auditRead[1] === "writer_outcome" && auditRead[2] === "writer"))
                   && Number(auditRead[3] === "none" ? 0 : auditRead[3]) <= 0xffffffff
-                  && Number(auditRead[8] === "none" ? 0 : auditRead[8]) <= 999999
+                  && Number(auditRead[9] === "none" ? 0 : auditRead[9]) <= 999999
+                  && Number(auditRead[10] === "none" ? 0 : auditRead[10]) <= 999999
                   && SAFE_AUDIT_READ_ERROR_TYPES.has(auditRead[5])
                   && SAFE_AUDIT_READ_ERROR_CODES.has(auditRead[6])
                   && SAFE_AUDIT_READ_ERROR_HINTS.has(auditRead[7])
+                  && SAFE_AUDIT_READ_FILE_STATES.has(auditRead[8])
                   && (pending.auditReadDiagnostics?.length || 0) < 2) {
                   pending.auditReadDiagnostics ||= [];
                   pending.auditReadDiagnostics.push({
                     stage: auditRead[1], child: auditRead[2], exit: auditRead[3], signal: auditRead[4],
                     errorType: auditRead[5], errorCode: auditRead[6], errorHint: auditRead[7],
-                    stateReads: auditRead[8], paused: auditRead[9],
+                    fileState: auditRead[8], fileLinks: auditRead[9], stateReads: auditRead[10], paused: auditRead[11],
                   });
                 }
               }
