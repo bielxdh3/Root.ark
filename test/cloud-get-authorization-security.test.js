@@ -113,6 +113,16 @@ async function waitForActiveRequestCount(directory, expectedCount, timeoutMs = 5
   throw new Error(`expected at least ${expectedCount} active request leases, observed ${count}`);
 }
 
+async function waitForMarkerLine(filePath, expectedLine, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const lines = fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8").split(/\r?\n/) : [];
+    if (lines.includes(expectedLine)) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`expected marker line: ${expectedLine}`);
+}
+
 test("active request lease wait allows delayed teardown and reports remaining leases", { timeout: 20_000 }, async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-active-request-lease-wait-"));
   const leasePath = path.join(directory, "fixture-lease.json");
@@ -490,8 +500,16 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     "const originalServerEmit = http.Server.prototype.emit;",
     "http.Server.prototype.emit = function (event, ...args) {",
     '  const requestUrl = args[0]?.url;',
-    '  if (event === "request" && typeof requestUrl === "string" && requestUrl.startsWith("/open-file/") && new URL(requestUrl, "http://fixture.invalid").searchParams.has("rootark_test_close_probe")) {',
-    '    args[1].once("close", () => fs.appendFileSync(process.env.ROOTARK_TEST_OPEN_FILE_CLOSE_MARKER, "destroyed=" + args[1].destroyed + ";headersSent=" + args[1].headersSent + "\\n"));',
+    '  if (event === "request" && typeof requestUrl === "string" && requestUrl.startsWith("/open-file/")) {',
+    '    const probe = new URL(requestUrl, "http://fixture.invalid").searchParams.get("rootark_test_probe");',
+    '    if (probe) {',
+    '      const result = originalServerEmit.call(this, event, ...args);',
+    '      fs.appendFileSync(process.env.ROOTARK_TEST_OPEN_FILE_CLOSE_MARKER, "handled=" + args[0].method + ":" + probe + "\\n");',
+    "      return result;",
+    "    }",
+    '    if (new URL(requestUrl, "http://fixture.invalid").searchParams.has("rootark_test_close_probe")) {',
+    '      args[1].once("close", () => fs.appendFileSync(process.env.ROOTARK_TEST_OPEN_FILE_CLOSE_MARKER, "destroyed=" + args[1].destroyed + ";headersSent=" + args[1].headersSent + "\\n"));',
+    "    }",
     "  }",
     "  return originalServerEmit.call(this, event, ...args);",
     "};",
@@ -1022,6 +1040,42 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
       .find((value) => value.startsWith("rootark_open_file="));
     assert.ok(openCookie, "the first content-bearing GET binds the browser session");
     const ranged = await request(port, openUrl, { headers: { cookie: openCookie, range: "bytes=0-3" } });
+    assert.equal(ranged.status, 206, ranged.body);
+    assert.equal(ranged.body, "ordi");
+  });
+  const overlappingHeadProbeOpenToken = await mutate("/file-open-token", "POST", { name: "budget.v2" });
+  assert.equal(overlappingHeadProbeOpenToken.status, 200, overlappingHeadProbeOpenToken.body);
+  await t.test("the first GET shares remote hydration with an overlapping HEAD while later unbound GETs stay denied", { timeout: 20_000 }, async (subtest) => {
+    const baseUrl = JSON.parse(overlappingHeadProbeOpenToken.body).url;
+    const cachePath = path.join(directory, "uploads", "budget.v2");
+    fs.rmSync(cachePath, { force: true });
+    const probePrefix = `overlap-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+    const gate = cloud.blockGet("rootark/uploads/root/budget.v2");
+    const providerGetsBefore = cloud.getObjects.filter((key) => key === "rootark/uploads/root/budget.v2").length;
+    subtest.after(() => gate.release());
+
+    const head = request(port, `${baseUrl}?rootark_test_probe=${probePrefix}-head`, { method: "HEAD" });
+    await gate.started;
+    await waitForMarkerLine(openFileCloseMarker, `handled=HEAD:${probePrefix}-head`);
+    const firstGet = request(port, `${baseUrl}?rootark_test_probe=${probePrefix}-first-get`);
+    await waitForMarkerLine(openFileCloseMarker, `handled=GET:${probePrefix}-first-get`);
+    const competingGet = request(port, `${baseUrl}?rootark_test_probe=${probePrefix}-competing-get`);
+    await waitForMarkerLine(openFileCloseMarker, `handled=GET:${probePrefix}-competing-get`);
+    gate.release();
+
+    const [headResponse, firstGetResponse, competingGetResponse] = await Promise.all([head, firstGet, competingGet]);
+    assert.equal(headResponse.status, 200, headResponse.body);
+    assert.equal((headResponse.headers["set-cookie"] ?? []).some((value) => value.startsWith("rootark_open_file=")), false,
+      "HEAD shares hydration without binding the token to its metadata-only request");
+    assert.equal(firstGetResponse.status, 200, firstGetResponse.body);
+    assert.equal(firstGetResponse.body, "ordinary cloud suffix fixture");
+    assert.equal(competingGetResponse.status, 404, "only one overlapping GET without the eventual browser cookie may bind the token");
+    assert.equal(cloud.getObjects.filter((key) => key === "rootark/uploads/root/budget.v2").length, providerGetsBefore + 1,
+      "overlapping HEAD and GET share one remote hydration");
+    const openCookie = firstGetResponse.headers["set-cookie"]?.map((value) => value.split(";", 1)[0])
+      .find((value) => value.startsWith("rootark_open_file="));
+    assert.ok(openCookie, "the first content-bearing GET binds the browser session");
+    const ranged = await request(port, baseUrl, { headers: { cookie: openCookie, range: "bytes=0-3" } });
     assert.equal(ranged.status, 206, ranged.body);
     assert.equal(ranged.body, "ordi");
   });
