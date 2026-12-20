@@ -1004,6 +1004,25 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   const deniedSuffixFile = await request(port, "/files/denied.v2", { headers: sameOriginFileHeaders(cookie) });
   assert.equal(deniedSuffixFile.status, 404, "ordinary .vN names hide inaccessible files");
   assert.equal(cloud.getObjects.includes("rootark/uploads/root/denied.v2"), false, JSON.stringify(cloud.getObjects));
+  const headProbeOpenToken = await mutate("/file-open-token", "POST", { name: "budget.v2" });
+  assert.equal(headProbeOpenToken.status, 200, headProbeOpenToken.body);
+  await t.test("HEAD metadata inspection preserves the first open-file GET", async () => {
+    const openUrl = JSON.parse(headProbeOpenToken.body).url;
+    const head = await request(port, openUrl, { method: "HEAD" });
+    assert.equal(head.status, 200, head.body);
+    assert.equal(head.headers["set-cookie"]?.some((value) => value.startsWith("rootark_open_file=")), false,
+      "HEAD must not bind the token to a cookie the metadata probe does not reuse");
+
+    const firstGet = await request(port, openUrl);
+    assert.equal(firstGet.status, 200, firstGet.body);
+    assert.equal(firstGet.body, "ordinary cloud suffix fixture");
+    const openCookie = firstGet.headers["set-cookie"]?.map((value) => value.split(";", 1)[0])
+      .find((value) => value.startsWith("rootark_open_file="));
+    assert.ok(openCookie, "the first content-bearing GET binds the browser session");
+    const ranged = await request(port, openUrl, { headers: { cookie: openCookie, range: "bytes=0-3" } });
+    assert.equal(ranged.status, 206, ranged.body);
+    assert.equal(ranged.body, "ordi");
+  });
   const ordinaryOpenToken = await mutate("/file-open-token", "POST", { name: "budget.v2" });
   assert.equal(ordinaryOpenToken.status, 200, ordinaryOpenToken.body);
   await t.test("open-file redemption remains available after client disconnects during remote hydration", { timeout: 20_000 }, async (subtest) => {

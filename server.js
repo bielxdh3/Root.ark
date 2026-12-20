@@ -8525,6 +8525,7 @@ app.get("/open-file/:token/:name", openFileRedemptionRateLimit, (req, res, next)
   }
   const browserSessionCookie = parseCookies(req.headers.cookie).get("rootark_open_file") || "";
   let newBrowserSessionCookie = null;
+  let initialRedemptionReserved = false;
   if (entry.browserSessionHash) {
     const receivedHash = browserSessionCookie
       ? crypto.createHash("sha256").update(browserSessionCookie).digest()
@@ -8536,18 +8537,23 @@ app.get("/open-file/:token/:name", openFileRedemptionRateLimit, (req, res, next)
   } else {
     if (entry.redemptionInProgress) return res.status(404).send("Arquivo nao encontrado");
     entry.redemptionInProgress = true;
-    newBrowserSessionCookie = crypto.randomBytes(32).toString("base64url");
+    initialRedemptionReserved = true;
+    if (req.method !== "HEAD") {
+      // A metadata probe must leave the initial browser binding for the first GET.
+      newBrowserSessionCookie = crypto.randomBytes(32).toString("base64url");
+    }
   }
   try {
     await ensureCloudFileCached(entry.folderId, cloudFileName, filePath, "uploads", () => !isFileInTrash(entry.folderId, entry.fileName), entry.fileName);
   } catch (error) {
-    if (newBrowserSessionCookie) entry.redemptionInProgress = false;
+    if (initialRedemptionReserved) entry.redemptionInProgress = false;
     throw error;
   }
   if (req.aborted || res.destroyed || res.writableEnded) {
-    if (newBrowserSessionCookie) entry.redemptionInProgress = false;
+    if (initialRedemptionReserved) entry.redemptionInProgress = false;
     return;
   }
+  if (req.method === "HEAD" && initialRedemptionReserved) entry.redemptionInProgress = false;
   if (!canRedeemManagerReviewToken()) {
     if (res.headersSent) {
       openFileTokens.delete(openToken);
