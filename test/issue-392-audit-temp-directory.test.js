@@ -119,16 +119,15 @@ test("issue 392 audit fixture does not reuse an existing temp directory", { time
   // The canonical Windows runner points TEMP/TMP at an ACL-verified disposable root.
   const tempRoot = process.env.ROOTARK_TEST_TMP_DIR || os.tmpdir();
   const workspace = fs.mkdtempSync(path.join(tempRoot, "rootark-issue392-audit-temp-"));
-  const existingDirectory = path.join(workspace, "rootark-issue392-audit-read-fixed");
+  const fixedUuid = "00000000-0000-4000-8000-000000000000";
+  const existingDirectory = path.join(workspace, `rootark-issue392-audit-read-${fixedUuid}`);
   const sentinel = path.join(existingDirectory, "preserve-me");
-  const preload = path.join(workspace, "fixed-uuid.cjs");
   const fixtureTest = path.join(ROOT, "test", "issue-392-audit-consistent-read.test.js");
   fs.mkdirSync(existingDirectory);
   fs.writeFileSync(sentinel, "keep");
-  fs.writeFileSync(preload, 'require("node:crypto").randomUUID = () => "fixed";');
 
   try {
-    const result = spawnSync(process.execPath, ["--require", preload, "--test", fixtureTest], {
+    const result = spawnSync(process.execPath, ["--test", fixtureTest], {
       cwd: ROOT,
       env: {
         PATH: process.env.PATH,
@@ -136,6 +135,7 @@ test("issue 392 audit fixture does not reuse an existing temp directory", { time
         TEMP: workspace,
         TMP: workspace,
         ROOTARK_TEST_TMP_DIR: workspace,
+        ROOTARK_TEST_FIXED_AUDIT_TEMP_UUID: fixedUuid,
       },
       encoding: "utf8",
       windowsHide: true,

@@ -18,6 +18,19 @@ const CHILD_ERROR_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_
   "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND",
   "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"]);
 
+function createAuditReadDirectory(tempRoot) {
+  const fixedUuid = process.env.ROOTARK_TEST_FIXED_AUDIT_TEMP_UUID;
+  if (!fixedUuid) return fs.mkdtempSync(path.join(tempRoot, "rootark-issue392-audit-read-"));
+
+  const originalRandomUUID = crypto.randomUUID;
+  try {
+    crypto.randomUUID = () => fixedUuid;
+    return fs.mkdtempSync(path.join(tempRoot, "rootark-issue392-audit-read-"));
+  } finally {
+    crypto.randomUUID = originalRandomUUID;
+  }
+}
+
 function safeChildError(stderr) {
   if (!stderr) return { errorType: "NONE", errorCode: "NONE" };
   const type = /(?:^|\r?\n)(AggregateError|AssertionError|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError|Error):/.exec(stderr)?.[1];
@@ -54,7 +67,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
   { timeout: AUDIT_READ_TEST_TIMEOUT_MS }, async () => {
     // The canonical Windows runner points TEMP/TMP at an ACL-verified disposable root.
     const tempRoot = process.env.ROOTARK_TEST_TMP_DIR || os.tmpdir();
-    const directory = fs.mkdtempSync(path.join(tempRoot, "rootark-issue392-audit-read-"));
+    const directory = createAuditReadDirectory(tempRoot);
 
     const databasePath = path.join(directory, "main.sqlite");
     const readerReadyPath = path.join(directory, "reader-state-ready");

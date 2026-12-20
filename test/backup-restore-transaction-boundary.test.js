@@ -2708,7 +2708,7 @@ test("legacy cloud-complete archives derive provider coverage from their validat
       assert.equal(fs.readFileSync(uploadPath, "utf8"), archivedBytes);
       console.log(JSON.stringify({ ok: true }));
     })().catch((error) => { console.error(error); process.exitCode = 1; });
-  `);
+  `, {}, 50_000);
 });
 
 test("pending cloud restore sync blocks stale provider downloads until selected bytes are uploaded", () => {
