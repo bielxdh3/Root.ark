@@ -35,6 +35,8 @@ const CHILD_ERROR_HINTS = [
   ["MAIN_DATABASE_OPEN", /getDb/],
   ["OTHER", null],
 ];
+const CHILD_ERROR_FILE_STATES = new Set(["NONE", "SAFE", "UNKNOWN", "RECORD_UNAVAILABLE", "DB_NOT_FILE", "DB_SYMLINK", "DB_LINK_COUNT",
+  "WAL_NOT_FILE", "WAL_SYMLINK", "WAL_LINK_COUNT", "SHM_NOT_FILE", "SHM_SYMLINK", "SHM_LINK_COUNT"]);
 
 function createAuditReadDirectory(tempRoot) {
   const fixedUuid = process.env.ROOTARK_TEST_FIXED_AUDIT_TEMP_UUID;
@@ -62,6 +64,20 @@ function safeChildError(stderr) {
   };
 }
 
+function safeWriterFailureRecord(filename) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filename, "utf8"));
+    return {
+      errorType: CHILD_ERROR_TYPES.has(parsed.errorType) ? parsed.errorType : "OTHER",
+      errorCode: CHILD_ERROR_CODES.has(parsed.errorCode) ? parsed.errorCode : "OTHER",
+      errorHint: CHILD_ERROR_HINTS.some(([hint]) => hint === parsed.errorHint) ? parsed.errorHint : "OTHER",
+      fileState: CHILD_ERROR_FILE_STATES.has(parsed.fileState) ? parsed.fileState : "UNKNOWN",
+      fileLinks: Number.isSafeInteger(parsed.fileLinks) && parsed.fileLinks >= 0 && parsed.fileLinks <= 999999
+        ? parsed.fileLinks : null,
+    };
+  } catch { return null; }
+}
+
 function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "", reportedError = null) {
   const error = reportedError || safeChildError(stderr);
   let stateReads = "none";
@@ -82,7 +98,7 @@ function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "", 
     ? String(child.exitCode) : "none";
   const signal = child.signalCode ? "present" : "none";
   const fileState = ["NONE", "SAFE", "UNKNOWN", "DB_NOT_FILE", "DB_SYMLINK", "DB_LINK_COUNT",
-    "WAL_NOT_FILE", "WAL_SYMLINK", "WAL_LINK_COUNT", "SHM_NOT_FILE", "SHM_SYMLINK", "SHM_LINK_COUNT"]
+    "RECORD_UNAVAILABLE", "WAL_NOT_FILE", "WAL_SYMLINK", "WAL_LINK_COUNT", "SHM_NOT_FILE", "SHM_SYMLINK", "SHM_LINK_COUNT"]
     .includes(error.fileState) ? error.fileState : "UNKNOWN";
   const fileLinks = Number.isSafeInteger(error.fileLinks) && error.fileLinks >= 0 && error.fileLinks <= 999999
     ? String(error.fileLinks) : "none";
@@ -297,20 +313,9 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       const deadline = Date.now() + timeoutMs;
       while (!fs.existsSync(filename)) {
         if (child.exitCode !== null || child.signalCode !== null) {
-          let childFailure = null;
-          if (childName === "writer") {
-            try {
-              const parsed = JSON.parse(fs.readFileSync(writerFailurePath, "utf8"));
-              if (["NONE", "OTHER", ...CHILD_ERROR_TYPES].includes(parsed.errorType)
-                && ["NONE", "OTHER", ...CHILD_ERROR_CODES].includes(parsed.errorCode)
-                && ["NONE", "OTHER", ...CHILD_ERROR_HINTS.map(([hint]) => hint)].includes(parsed.errorHint)
-                && ["SAFE", "UNKNOWN", "DB_NOT_FILE", "DB_SYMLINK", "DB_LINK_COUNT", "WAL_NOT_FILE", "WAL_SYMLINK",
-                  "WAL_LINK_COUNT", "SHM_NOT_FILE", "SHM_SYMLINK", "SHM_LINK_COUNT"].includes(parsed.fileState)
-                && (parsed.fileLinks === null || (Number.isSafeInteger(parsed.fileLinks) && parsed.fileLinks >= 0 && parsed.fileLinks <= 999999))) {
-                childFailure = parsed;
-              }
-            } catch { /* The child may have failed before writing its safe marker. */ }
-          }
+          const childFailure = childName === "writer"
+            ? safeWriterFailureRecord(writerFailurePath) || { ...safeChildError(writerError), fileState: "RECORD_UNAVAILABLE" }
+            : null;
           reportAuditReadChildExit(stage, childName, child,
             childName === "reader" ? readerError : writerError,
             childName === "reader" ? readerOutput : "", childFailure);
@@ -358,18 +363,8 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       }
       if (!fs.existsSync(writerBlockedPath) && !fs.existsSync(writerDeferReturnedPath)
         && !fs.existsSync(writerDonePath)) {
-        let writerFailure = null;
-        try {
-          const parsed = JSON.parse(fs.readFileSync(writerFailurePath, "utf8"));
-          if (["NONE", "OTHER", ...CHILD_ERROR_TYPES].includes(parsed.errorType)
-            && ["NONE", "OTHER", ...CHILD_ERROR_CODES].includes(parsed.errorCode)
-            && ["NONE", "OTHER", ...CHILD_ERROR_HINTS.map(([hint]) => hint)].includes(parsed.errorHint)
-            && ["SAFE", "UNKNOWN", "DB_NOT_FILE", "DB_SYMLINK", "DB_LINK_COUNT", "WAL_NOT_FILE", "WAL_SYMLINK",
-              "WAL_LINK_COUNT", "SHM_NOT_FILE", "SHM_SYMLINK", "SHM_LINK_COUNT"].includes(parsed.fileState)
-            && (parsed.fileLinks === null || (Number.isSafeInteger(parsed.fileLinks) && parsed.fileLinks >= 0 && parsed.fileLinks <= 999999))) {
-            writerFailure = parsed;
-          }
-        } catch { /* The writer may have exited before emitting its safe failure marker. */ }
+        const writerFailure = safeWriterFailureRecord(writerFailurePath)
+          || { ...safeChildError(writerError), fileState: "RECORD_UNAVAILABLE" };
         reportAuditReadChildExit("writer_outcome", "writer", writer, writerError, "", writerFailure);
       }
       assert.ok(fs.existsSync(writerBlockedPath) || fs.existsSync(writerDeferReturnedPath)
