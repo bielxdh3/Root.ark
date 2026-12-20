@@ -153,6 +153,7 @@
     const buttons = [];
     if (hasPermission("createFolders") || canManageAccess()) buttons.push(actionButton("create-folder", "Nova pasta", {}, "button-quiet"));
     if (hasPermission("upload")) buttons.push('<button type="button" class="button button-primary" data-action="focus-upload"' + (uploadInProgress || state.loading || !canUploadToCurrentFolder() ? " disabled" : "") + '>Enviar arquivos</button>');
+    if (hasPermission("listFiles")) buttons.push(actionButton("manage-public-shares", "Links públicos", {}, "button-quiet"));
     return buttons.join("");
   }
 
@@ -738,6 +739,8 @@
     } catch (error) { reportError(error); }
   }
 
+  let shareManagementActive = false;
+
   async function shareFile(name, folderId) {
     const form = await dialogConfirm({ title: "Criar link público", eyebrow: "COMPARTILHAR ARQUIVO", confirmLabel: "Gerar link", content: '<p>Qualquer pessoa com o link poderá acessar o arquivo dentro dos limites definidos.</p><label class="field-row"><span>Expira em</span><select class="field" name="expiresInMinutes"><option value="15">15 minutos</option><option value="60" selected>1 hora</option><option value="1440">24 horas</option><option value="10080">7 dias</option></select></label><label class="field-row"><span>Visualizações máximas (0 = ilimitadas)</span><input class="field" name="maxViews" type="number" min="0" max="1000" value="0"></label><label class="field-row"><span>Downloads máximos (0 = ilimitados)</span><input class="field" name="maxDownloads" type="number" min="0" max="1000" value="0"></label><label class="field-row"><span>Senha opcional</span><input class="field" name="password" type="password" autocomplete="new-password"></label>' });
     if (!form) return;
@@ -752,8 +755,61 @@
       });
       const shareUrl = result.url || "";
       const token = shareUrl.split("/").filter(Boolean).pop() || "";
-      await dialogConfirm({ title: "Link criado", eyebrow: "COMPARTILHAMENTO ATIVO", confirmLabel: "Concluir", content: '<p>Copie e envie este link somente às pessoas autorizadas.</p><label class="field-row"><span>Link público</span><input class="field" id="share-link-value" readonly value="' + esc(shareUrl) + '"></label>' + actionButton("copy-share-link", "Copiar link", { url: shareUrl }, "button-quiet") + (token ? '<img class="share-qr" alt="QR Code do link público" src="/share/' + esc(token) + '/qr">' : "") + (result.expiresAt ? '<p class="muted">Expira em ' + esc(date(result.expiresAt)) + '</p>' : "") });
+      const referenceCode = String(result.managementId || "").slice(0, 16);
+      await dialogConfirm({ title: "Link criado", eyebrow: "COMPARTILHAMENTO ATIVO", confirmLabel: "Concluir", content: '<p>Copie e envie este link somente às pessoas autorizadas.</p><label class="field-row"><span>Link público</span><input class="field" id="share-link-value" readonly value="' + esc(shareUrl) + '"></label>' + actionButton("copy-share-link", "Copiar link", { url: shareUrl }, "button-quiet") + (referenceCode ? '<p>Código de identificação: <code>' + esc(referenceCode) + '</code></p>' : "") + (token ? '<img class="share-qr" alt="QR Code do link público" src="/share/' + esc(token) + '/qr">' : "") + (result.expiresAt ? '<p class="muted">Expira em ' + esc(date(result.expiresAt)) + '</p>' : "") });
     } catch (error) { reportError(error); }
+  }
+
+  async function managePublicShares() {
+    if (shareManagementActive) return;
+    shareManagementActive = true;
+    try {
+      while (true) {
+        const response = await api.get("/share/manage");
+        const shares = Array.isArray(response && response.shares) ? response.shares : [];
+        if (!shares.length) {
+          await dialogConfirm({ title: "Links públicos", eyebrow: "COMPARTILHAMENTOS", confirmLabel: "Concluir", content: '<p class="muted">Você não tem links públicos para gerenciar.</p>' });
+          return;
+        }
+
+        const rows = shares.map((share, index) => {
+          const expiryTime = new Date(share.expiresAt).getTime();
+          const expiry = Number.isFinite(expiryTime)
+            ? (expiryTime <= Date.now() ? "Expirou em " : "Expira em ") + date(share.expiresAt)
+            : "Sem expiração";
+          const counts = [
+            share.maxViews ? `${share.views || 0}/${share.maxViews} visualizações` : "Visualizações ilimitadas",
+            share.maxDownloads ? `${share.downloads || 0}/${share.maxDownloads} downloads` : "Downloads ilimitados",
+          ].join(" · ");
+          const referenceCode = String(share.id || "").slice(0, 16);
+          return '<label class="field-row" for="managed-share-' + index + '"><input id="managed-share-' + index + '" type="radio" name="shareId" value="' + esc(share.id) + '"' + (index === 0 ? " required" : "") + '><span><strong>' + esc(share.fileName || "Arquivo") + '</strong><small>' + esc(expiry + " · " + counts + (share.passwordProtected ? " · Protegido por senha" : "")) + (referenceCode ? ' · Código de identificação: <code>' + esc(referenceCode) + '</code>' : "") + '</small></label>';
+        }).join("");
+        const selection = await dialogConfirm({
+          title: "Links públicos",
+          eyebrow: "COMPARTILHAMENTOS",
+          confirmLabel: "Selecionar",
+          content: '<p>Escolha um link para revogar. O acesso será interrompido imediatamente.</p>' + rows,
+        });
+        if (!selection) return;
+        const shareId = String(selection.get("shareId") || "");
+        if (!shareId) return;
+        const selected = shares.find((share) => share.id === shareId);
+        if (!selected) return;
+        const referenceCode = String(selected.id || "").slice(0, 16);
+
+        const confirmed = await dialogConfirm({
+          title: "Revogar link público?",
+          eyebrow: "CONFIRMAR REVOGAÇÃO",
+          confirmLabel: "Revogar link",
+          danger: true,
+          content: '<p>Quem recebeu este link perderá o acesso a <strong>' + esc(selected.fileName || "este arquivo") + '</strong>.</p>' + (referenceCode ? '<p>Código de identificação: <code>' + esc(referenceCode) + '</code></p>' : ""),
+        });
+        if (!confirmed) return;
+        await api.delete("/share/manage/" + encodeURIComponent(shareId));
+        ui.toast("Link público revogado.", "success");
+      }
+    } catch (error) { reportError(error); }
+    finally { shareManagementActive = false; }
   }
 
   async function previewFile(name, scope, folderId) {
@@ -1232,6 +1288,7 @@
       return ui.toast("Aguarde o envio terminar antes de continuar com outras ações.", "error");
     }
     if (action === "create-folder") return createFolder();
+    if (action === "manage-public-shares") return managePublicShares();
     if (action === "focus-upload") { document.getElementById("upload-panel")?.scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("upload-files")?.click(); return; }
     if (action === "select-folder") { state.folderId = id; state.search = {}; return loadFiles(); }
     if (action === "rename-folder") return renameFolder(id);

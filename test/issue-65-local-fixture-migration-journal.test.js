@@ -521,21 +521,36 @@ test("journal update refuses a replaced destination instead of overwriting it", 
   assert.deepEqual(fs.readFileSync(f.source), bytes);
 });
 
-test("journal temp replacement after publication is preserved as foreign evidence", (t) => {
+test("journal temp replacement with an aliased file identity preserves foreign evidence", (t) => {
   const f = fixture(t);
   const originalLink = fs.linkSync;
+  const originalLstat = fs.lstatSync;
+  let publishedIdentity;
   let replacedTemp;
   fs.linkSync = (from, to) => {
     originalLink(from, to);
     if (to === f.journal) {
+      publishedIdentity = originalLstat(to);
       fs.rmSync(from, { force: true });
       fs.writeFileSync(from, "synthetic foreign temp");
       replacedTemp = from;
+      fs.lstatSync = (filename, ...args) => {
+        const current = originalLstat(filename, ...args);
+        if (filename === replacedTemp) {
+          current.dev = publishedIdentity.dev;
+          current.ino = publishedIdentity.ino;
+          current.birthtimeMs = publishedIdentity.birthtimeMs + 1;
+        }
+        return current;
+      };
     }
   };
   try {
     assert.throws(() => runLocalFixtureCiphertextMigration(f.plan), /LOCAL_FIXTURE_MIGRATION_REFUSED/);
-  } finally { fs.linkSync = originalLink; }
+  } finally {
+    fs.linkSync = originalLink;
+    fs.lstatSync = originalLstat;
+  }
   assert.ok(replacedTemp);
   assert.equal(fs.readFileSync(replacedTemp, "utf8"), "synthetic foreign temp");
   assert.deepEqual(fs.readFileSync(f.source), bytes);

@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -205,4 +206,105 @@ test("SQLite enforces public share view and download limits across concurrent pr
   assert.equal(invalidViewer.status, "ok");
   assert.equal(Object.getPrototypeOf(invalidViewer.link.activeViewers), Object.prototype, "invalid viewer identifiers cannot replace the viewer map prototype");
   assert.equal(Object.prototype.hasOwnProperty.call(invalidViewer.link.activeViewers, "__proto__"), false);
+
+  const ownedToken = "9".repeat(48);
+  const ownedLink = {
+    fileName: "owner-revoke.txt",
+    folderId: "root",
+    createdBy: "exact-owner",
+    createdAt: prototypeNow,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    maxViews: 0,
+    views: 0,
+    maxDownloads: 0,
+    downloads: 0,
+  };
+  repository.savePublicLinks({ [ownedToken]: ownedLink });
+  assert.equal(repository.revokePublicLink(ownedToken, "other-owner").status, "forbidden",
+    "a distinct owner cannot revoke another account's legacy link");
+  assert.equal(repository.getPublicLinkByToken(ownedToken) !== null, true,
+    "a denied revoke leaves the link active");
+  assert.equal(repository.revokePublicLink(ownedToken, "exact-owner").status, "ok");
+  assert.equal(repository.getPublicLinkByToken(ownedToken), null);
+  assert.equal(repository.getRecordedPublicLinkTokens([ownedToken]).has(ownedToken), true,
+    "a revocation tombstone prevents stale JSON fallback from restoring the link");
+
+  const fallbackToken = "8".repeat(48);
+  const fallbackLink = { ...ownedLink, fileName: "fallback-revoke.txt" };
+  assert.equal(repository.revokePublicLink(fallbackToken, "exact-owner", fallbackLink).status, "ok",
+    "an unrecorded JSON fallback link receives a database tombstone on owner revocation");
+  assert.equal(repository.getPublicLinkByToken(fallbackToken), null);
+
+  const staleFallbackToken = "7".repeat(48);
+  const staleFallbackManagementId = crypto.createHash("sha256").update(staleFallbackToken).digest("hex");
+  const staleFallbackLink = { ...ownedLink, fileName: "stale-fallback-import.txt" };
+  assert.equal(repository.revokePublicLink(staleFallbackManagementId, "exact-owner", staleFallbackLink).status, "ok",
+    "digest-only fallback revocation must persist a SQLite tombstone");
+  assert.equal(repository.consumePublicLinkQuota(staleFallbackToken, {
+    kind: "view",
+    fallbackLinks: { [staleFallbackToken]: staleFallbackLink },
+  }).status, "missing", "a stale fallback snapshot cannot import after digest-only revocation");
+  assert.equal(repository.getPublicLinkByToken(staleFallbackToken), null);
+
+  const importedFallbackToken = "6".repeat(48);
+  const importedFallbackManagementId = crypto.createHash("sha256").update(importedFallbackToken).digest("hex");
+  const importedFallbackLink = { ...ownedLink, fileName: "already-imported-fallback.txt" };
+  assert.equal(repository.consumePublicLinkQuota(importedFallbackToken, {
+    kind: "session",
+    fallbackLinks: { [importedFallbackToken]: importedFallbackLink },
+  }).status, "ok", "the concurrent reservation may import before the revoke commits");
+  assert.equal(repository.revokePublicLink(importedFallbackManagementId, "exact-owner", importedFallbackLink).status, "ok",
+    "digest-only revocation must suppress a raw-token row imported after the management snapshot");
+  assert.equal(repository.getPublicLinkByToken(importedFallbackToken), null);
+  assert.equal(repository.loadPublicLinks()[importedFallbackToken], undefined);
+  assert.equal(repository.consumePublicLinkQuota(importedFallbackToken, { kind: "view" }).status, "missing");
+  repository.savePublicLinks({ [importedFallbackToken]: importedFallbackLink });
+  assert.equal(repository.getPublicLinkByToken(importedFallbackToken), null,
+    "a stale whole-map write cannot reactivate a digest-tombstoned link");
+
+  await t.test("a stale digest-keyed save cannot reactivate a legacy-key revoked link", () => {
+    const legacyKeyToken = "5".repeat(48);
+    const managementId = crypto.createHash("sha256").update(legacyKeyToken).digest("hex");
+    const legacyKeyLink = { ...ownedLink, fileName: "legacy-key-revoked.txt" };
+    const staleDigestSnapshot = { [managementId]: legacyKeyLink };
+
+    repository.savePublicLinks({ [legacyKeyToken]: legacyKeyLink });
+    assert.equal(repository.revokePublicLink(legacyKeyToken, "exact-owner").status, "ok");
+    repository.savePublicLinks(staleDigestSnapshot);
+
+    assert.equal(repository.getPublicLinkByToken(legacyKeyToken), null,
+      "the public bearer lookup must honor revocation recorded under the legacy key");
+    assert.equal(getDb().prepare("SELECT 1 FROM public_links WHERE token = ? AND revoked_at IS NULL")
+      .get(managementId), undefined,
+    "a stale digest snapshot must not create a second active storage row");
+    assert.equal(repository.consumePublicLinkQuota(legacyKeyToken, { kind: "view" }).status, "missing");
+  });
+
+  await t.test("legacy-key revocation suppresses an already-active digest alias on reads", () => {
+    const legacyKeyToken = "4".repeat(48);
+    const managementId = crypto.createHash("sha256").update(legacyKeyToken).digest("hex");
+    const now = new Date().toISOString();
+    const link = {
+      ...ownedLink,
+      fileName: "legacy-revocation-read.txt",
+      createdAt: now,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    repository.savePublicLinks({ [legacyKeyToken]: link });
+    assert.equal(repository.revokePublicLink(legacyKeyToken, "exact-owner").status, "ok");
+    getDb().prepare(`INSERT INTO public_links
+      (token, folder_id, file_name, created_by, created_at, expires_at, max_views, views,
+       password_hash, metadata_json, permissions_json, revoked_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(
+      managementId, link.folderId, link.fileName, link.createdBy, link.createdAt,
+      link.expiresAt, link.maxViews, link.views, link.passwordHash, JSON.stringify(link), null
+    );
+
+    assert.deepEqual({
+      lookup: repository.getPublicLinkByToken(legacyKeyToken),
+      quota: repository.consumePublicLinkQuota(legacyKeyToken, { kind: "view" }).status,
+      increment: repository.incrementPublicLinkViews(legacyKeyToken, link),
+    }, { lookup: null, quota: "missing", increment: null });
+  });
 });

@@ -10,6 +10,7 @@ const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindows
 const { getNpmInvocation } = require("./release-gate-environment");
 const { parseAclFailureDiagnostic } = require("./acl-test-failure-diagnostic");
 const { parseEdgeFailureDiagnostic } = require("./edge-test-failure-diagnostic");
+const { backupRestoreChildOutput } = require("./release-gate-child-diagnostics");
 
 // Hosted Windows can terminate a process before Node exit/close callbacks run.
 // Small, synchronous and secret-safe progress breadcrumbs preserve the last
@@ -40,6 +41,7 @@ const ISSUE65_FIXTURE_TITLE = "strict ZK10 rejects authenticated legacy POST, PU
 const ISSUE65_FIXTURE_PATH = "test/issue-65-zk10-strict-legacy-upload-ingress.test.js";
 const ISSUE65_FIXTURE_TITLE_HASH = hash(ISSUE65_FIXTURE_TITLE);
 const ISSUE65_FIXTURE_PATH_HASH = hash(ISSUE65_FIXTURE_PATH);
+const BACKUP_RESTORE_TEST_PATH_HASH = hash("test/backup-restore-transaction-boundary.test.js");
 const ISSUE65_FIXTURE_DIAGNOSTIC = /^# ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_FILE_OPEN code=ENOENT fixtureId=([a-f0-9]{16})$/;
 const ISSUE392_AUDIT_TEMP_TITLE_HASH = hash("issue 392 audit fixture does not reuse an existing temp directory");
 const ISSUE392_AUDIT_TEMP_PATH_HASH = hash("test/issue-392-audit-temp-directory.test.js");
@@ -212,6 +214,9 @@ function createTapProgressRecorder(write) {
   const nestedFailureDepths = { 2: 0, 4: 0, 6: 0, 8: 0, other: 0 };
   let pending = null;
   let nestedPending = null;
+  let backupRestoreChildDiagnostic = "";
+  let backupRestoreModuleFailure = false;
+  let backupRestoreDiagnosticEmitted = false;
   let detailed = 0;
   // Preserve one bounded diagnostic per failed top-level test. A single
   // cascading fixture failure can exceed the old twelve-detail limit.
@@ -255,10 +260,19 @@ function createTapProgressRecorder(write) {
       && pending.code === "ERR_TEST_FAILURE" && pending.moduleExitCode !== null;
     const hasVerifiedModuleExit = hasModuleExit && pending.moduleYamlComplete && !pending.moduleYamlAmbiguous
       && pending.modulePathHash !== "none" && pending.modulePathHash === pending.pathHash;
+    const failedBackupRestoreModule = hasVerifiedModuleExit
+      && pending.pathHash === BACKUP_RESTORE_TEST_PATH_HASH && pending.moduleExitCode !== 0;
     if (hasModuleExit) {
       const exit = pending.moduleExitCode;
       moduleExits.set(exit, (moduleExits.get(exit) || 0) + 1);
       moduleExitTotal++;
+    }
+    if (failedBackupRestoreModule) {
+      backupRestoreModuleFailure = true;
+      if (backupRestoreChildDiagnostic && !backupRestoreDiagnosticEmitted) {
+        write(backupRestoreChildDiagnostic);
+        backupRestoreDiagnosticEmitted = true;
+      }
     }
     if (detailed < MAX_FAILURE_DETAILS) {
       const acl = pending.acl
@@ -345,6 +359,16 @@ function createTapProgressRecorder(write) {
   return {
     state,
     finish,
+    observeBackupRestoreChildOutput(line) {
+      if (backupRestoreDiagnosticEmitted) return;
+      const diagnostic = backupRestoreChildOutput({ stdout: line, stderr: "" });
+      if (!diagnostic) return;
+      backupRestoreChildDiagnostic = diagnostic;
+      if (backupRestoreModuleFailure) {
+        write(diagnostic);
+        backupRestoreDiagnosticEmitted = true;
+      }
+    },
     safeSummary() {
       const topFailurePaths = [...failurePaths].sort((a, b) => b[1] - a[1]
         || a[0].localeCompare(b[0])).slice(0, 4)
@@ -358,6 +382,7 @@ function createTapProgressRecorder(write) {
       return `failureCategories=${Object.entries(categories).map(([name, count]) => `${name}=${count}`).join(",")} pending=${pending ? 1 : 0} details=${detailed} failurePathGroups=${failurePaths.size} topFailurePaths=${topFailurePaths} subtests=${state.subtests} lastSubtestSha256=${state.lastSubtestHash} lastResultSha256=${state.lastResultHash} observedFailures=${state.observedFailures} topLevelTodos=${state.topLevelTodos} topLevelSkips=${state.topLevelSkips} nestedResults=${state.nestedResults} nestedObservedFailures=${state.nestedObservedFailures} nestedFailures=${state.nestedFailures} nestedTodos=${state.nestedTodos} nestedSkips=${state.nestedSkips} nestedPending=${nestedPending ? 1 : 0} nestedFailureDepths=${Object.entries(nestedFailureDepths).map(([depth, count]) => `${depth}:${count}`).join(",")} nestedDetails=${nestedDetailed} nestedFailurePathGroups=${nestedFailurePaths.size} topNestedFailurePaths=${topNestedFailurePaths} lastNestedFailureSha256=${state.lastNestedFailureHash} fileBoundaries=${state.fileBoundaries} lastFileSha256=${state.lastFileHash} moduleExitGroups=${moduleExits.size} moduleExitTotal=${moduleExitTotal} moduleExitTop=${topModuleExits}`;
     },
     accept(line) {
+      this.observeBackupRestoreChildOutput(line);
       const subtest = /^\s{0,8}# Subtest: (.{1,4096})$/.exec(line);
       if (subtest) {
         state.lastSubtestHash = hash(subtest[1]);
@@ -668,6 +693,7 @@ function createChildProcessProgress() {
 function createCanonicalTapLineAcceptor(tracker, fromStderr) {
   return (line) => {
     if (!fromStderr) tracker.accept(line);
+    else tracker.observeBackupRestoreChildOutput(line);
   };
 }
 
