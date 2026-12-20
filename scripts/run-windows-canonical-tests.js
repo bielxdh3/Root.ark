@@ -19,7 +19,7 @@ const HEARTBEAT_MS = 15_000;
 const IDLE_LIMIT_MS = 15 * 60_000;
 // Stay below the 90-minute Actions job limit so setup and final reporting fit.
 const TOTAL_LIMIT_MS = 80 * 60_000;
-const SAFE_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY",
+const SAFE_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY", "SQLITE_IOERR_LOCK",
   "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "EADDRINUSE", "ETIMEDOUT",
   "ECONNRESET", "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND"]);
 const SAFE_FAILURE_TYPES = new Set(["testCodeFailure", "hookFailed", "cancelledByParent",
@@ -27,7 +27,7 @@ const SAFE_FAILURE_TYPES = new Set(["testCodeFailure", "hookFailed", "cancelledB
 const SAFE_AUDIT_READ_ERROR_TYPES = new Set(["NONE", "OTHER", "Error", "AggregateError", "AssertionError",
   "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
 const SAFE_AUDIT_READ_ERROR_CODES = new Set(["NONE", "OTHER", "ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY",
-  "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED",
+  "SQLITE_LOCKED", "SQLITE_IOERR_LOCK", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED",
   "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED",
   "AUDIT_HMAC_KEY_INVALID"]);
 const SAFE_AUDIT_READ_ERROR_HINTS = new Set(["NONE", "OTHER", "SQLITE_BUSY", "WINDOWS_ACL_TIMEOUT", "WINDOWS_ACL_REJECTED",

@@ -475,8 +475,11 @@ function deferAuditLog(log) {
       })();
     });
   } catch (error) {
-    if (["SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_BUSY_SNAPSHOT"].includes(error?.code)) {
-      throw Object.assign(new Error("Durable pending audit journal busy", { cause: error }), {
+    if (["SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_BUSY_SNAPSHOT", "SQLITE_IOERR_LOCK"].includes(error?.code)) {
+      const message = error?.code === "SQLITE_IOERR_LOCK"
+        ? "Durable pending audit journal lock unavailable"
+        : "Durable pending audit journal busy";
+      throw Object.assign(new Error(message, { cause: error }), {
         code: "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
       });
     }

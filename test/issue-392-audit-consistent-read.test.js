@@ -5,6 +5,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const Database = require("better-sqlite3");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
 const vm = require("node:vm");
@@ -15,7 +16,7 @@ const AUDIT_CHILD_STARTUP_TIMEOUT_MS = process.platform === "win32" ? 65_000 : 1
 const AUDIT_READ_TEST_TIMEOUT_MS = process.platform === "win32" ? 170_000 : 20_000;
 const CHILD_ERROR_TYPES = new Set(["AggregateError", "AssertionError", "Error", "EvalError",
   "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
-const CHILD_ERROR_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_LOCKED",
+const CHILD_ERROR_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_LOCKED", "SQLITE_IOERR_LOCK",
   "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND",
   "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"]);
 const CHILD_ERROR_HINTS = [
@@ -222,7 +223,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
         const types = new Set(["AggregateError", "AssertionError", "Error", "EvalError", "RangeError",
           "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
         const codes = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT",
-          "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET",
+          "SQLITE_LOCKED", "SQLITE_IOERR_LOCK", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET",
           "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
           "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"]);
         const message = String(error?.message || "");
@@ -418,3 +419,59 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       fs.rmSync(directory, { recursive: true, force: true, maxRetries: 4 });
     }
   });
+
+test("issue 392 deferral treats SQLite advisory lock failures as unavailable", { timeout: AUDIT_READ_TEST_TIMEOUT_MS }, () => {
+  const tempRoot = process.env.ROOTARK_TEST_TMP_DIR || os.tmpdir();
+  const directory = fs.mkdtempSync(path.join(tempRoot, "rootark-issue392-audit-lock-"));
+  const envKeys = ["DB_ENABLED", "DB_WRITE_LEGACY_JSON", "AUDIT_HMAC_KEY", "DATABASE_URL", "ROOTARK_TEST_TMP_DIR"];
+  const previousEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  const originalPrepare = Database.prototype.prepare;
+  let database;
+  try {
+    process.env.DB_ENABLED = "true";
+    process.env.DB_WRITE_LEGACY_JSON = "false";
+    process.env.AUDIT_HMAC_KEY = crypto.randomBytes(32).toString("base64");
+    process.env.DATABASE_URL = path.join(directory, "main.sqlite");
+    process.env.ROOTARK_TEST_TMP_DIR = tempRoot;
+    database = require("../db");
+    require("../db/migrations").runMigrations({ backup: false });
+    const audit = require("../repositories/auditRepository");
+    audit.ensurePendingAuditDatabase();
+
+    Database.prototype.prepare = function (sql, ...args) {
+      const statement = originalPrepare.call(this, sql, ...args);
+      if (!String(sql).startsWith("INSERT INTO pending_audit ")) return statement;
+      return new Proxy(statement, {
+        get(target, property) {
+          if (property === "run") return () => {
+            throw Object.assign(new Error("synthetic advisory lock failure"), { code: "SQLITE_IOERR_LOCK" });
+          };
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    };
+
+    let caught;
+    assert.throws(() => audit.deferAuditLog({
+      id: "lock-contention-fixture",
+      timestamp: "2026-12-20T00:00:00.000Z",
+      eventType: "audit.lock.fixture",
+      action: "fixture",
+      result: "success",
+      details: { fixture: true },
+    }), (error) => {
+      caught = error;
+      return error?.code === "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE";
+    });
+    assert.equal(caught?.cause?.code, "SQLITE_IOERR_LOCK");
+  } finally {
+    Database.prototype.prepare = originalPrepare;
+    database?.closeDb();
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 4 });
+  }
+});
