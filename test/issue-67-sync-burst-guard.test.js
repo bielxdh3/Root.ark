@@ -134,7 +134,7 @@ const TEST_TOTP_KEY = crypto.randomBytes(32);
 
 // Account state persists through load/save like the users file does, so replay state and consumed
 // recovery codes are real. Each load returns a fresh copy.
-async function startServer(t, { storagePath, burstGuard, auditEvents = [], bcryptImpl = bcrypt, accountUsers = null, totpKey = TEST_TOTP_KEY, atomicResumeAvailable = true, username = "alice", allowListFiles = true }) {
+async function startServer(t, { storagePath, burstGuard, auditEvents = [], auditLogImpl = null, bcryptImpl = bcrypt, accountUsers = null, totpKey = TEST_TOTP_KEY, atomicResumeAvailable = true, username = "alice", allowListFiles = true }) {
   const accountState = { users: accountUsers || [{ username: "alice", password: ALICE_HASH }] };
   const app = express();
   app.use("/sync/v1", express.json({ limit: "9mb" }));
@@ -142,7 +142,7 @@ async function startServer(t, { storagePath, burstGuard, auditEvents = [], bcryp
   const authenticate = (req, _res, next) => { req.user = { username, role: "user", permissions: { delete: true } }; next(); };
   const requirePermission = (permission) => (_req, res, next) => permission === "listFiles" && !allowListFiles
     ? res.status(403).json({ error: "Not authorized" }) : next();
-  const auditLog = (eventType, actor, target, action, result, details) => auditEvents.push({ eventType, actor, target, action, result, details });
+  const auditLog = auditLogImpl || ((eventType, actor, target, action, result, details) => auditEvents.push({ eventType, actor, target, action, result, details }));
   const loadUsers = () => JSON.parse(JSON.stringify(accountState.users));
   const saveUsers = (users) => { accountState.users = JSON.parse(JSON.stringify(users)); };
   const commitSyncResumeProof = (claim) => {
@@ -465,6 +465,68 @@ test("issue 67 route: historical restore-shaped updates emit a content-free audi
   assert.equal(event.details.versionId, "restore-version-2");
   assert.equal(event.details.operationId, restored.operationId);
   assert.doesNotMatch(JSON.stringify(event), /recovered private bytes|f1\.txt|ciphertext|nonce|tag|fileKey/);
+});
+
+test("issue 67 route: expiry and restore audit intents survive a committed write and restart", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-recovery-audit-restart-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const storagePath = path.join(dir, "objects.json");
+  const auditEvents = [];
+  let failNextAudit = true;
+  const auditLogImpl = (eventType, actor, target, action, result, details, options) => {
+    if (failNextAudit) {
+      failNextAudit = false;
+      return false;
+    }
+    auditEvents.push({ eventType, actor, target, action, result, details, ...options });
+    return options?.id;
+  };
+  let now = 10000;
+  const firstRun = await startServer(t, { storagePath, auditEvents, auditLogImpl });
+  firstRun.route.store.now = () => now;
+  firstRun.route.store.retentionMs = 1000;
+  const key = crypto.randomBytes(32);
+  let previous = createFor(9, key);
+  assert.equal((await jsonRequest(firstRun.port, "/sync/v1/objects", "POST", previous)).status, 201);
+  for (let counter = 2; counter <= 32; counter += 1) {
+    const update = protocol.createOperation({
+      operation: "update", objectId: "object-9", fileId: "file-9",
+      versionId: `version-9-${counter}`, operationId: `crash-recovery-${counter}`,
+      deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision: previous.revision,
+      metadata: { path: "f9.txt", name: "f9.txt", size: 4 },
+      plaintext: Buffer.from("private expired bytes"), fileKey: key,
+    });
+    assert.equal((await jsonRequest(firstRun.port, "/sync/v1/objects", "POST", update)).status, 201);
+    previous = update;
+  }
+
+  now = 12000;
+  const restored = protocol.createOperation({
+    operation: "update", objectId: "object-9", fileId: "file-9",
+    versionId: "version-9-33", operationId: "histrestore-crash-recovery",
+    deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 33, deviceId: "device-a" }, baseRevision: previous.revision,
+    metadata: { path: "f9.txt", name: "f9.txt", size: 4 },
+    plaintext: Buffer.from("current private bytes"), fileKey: key,
+  });
+  const committedButUnaudited = await jsonRequest(firstRun.port, "/sync/v1/objects", "POST", restored);
+  assert.equal(committedButUnaudited.status, 503, "the committed write reports that its durable audit intent is still pending");
+  assert.equal(firstRun.route.store.history("alice", "object-9").length, 32,
+    "the object mutation and replay marker commit with the audit intents");
+  assert.equal(auditEvents.length, 0);
+  await firstRun.close();
+
+  const restarted = await startServer(t, { storagePath, auditEvents, auditLogImpl });
+  await restarted.route.recoveryAuditReady;
+  assert.deepEqual(auditEvents.map((entry) => entry.eventType).sort(), [
+    "sync.recovery.expired", "sync.recovery.restore_operation",
+  ]);
+  const retry = await jsonRequest(restarted.port, "/sync/v1/objects", "POST", restored);
+  assert.equal(retry.status, 409, "replay stays rejected after restart");
+  assert.equal(auditEvents.length, 2, "replay does not duplicate either recovered audit event");
+  assert.equal(new Set(auditEvents.map((entry) => entry.id)).size, 2,
+    "each durably queued audit intent retains a stable sink identity");
 });
 
 test("issue 67 route: oversized history rejects unpaginated reads with 413 and paginates safely with cursor", async (t) => {
@@ -1594,6 +1656,81 @@ test("issue 67 signed batch: capacity pauses retain the capacity reason and limi
   const review = store.pauseReview("alice", "device-b");
   assert.equal(review.reason, "capacity_limit");
   assert.equal(review.limit, 1);
+});
+
+test("issue 67 signed batch: pruned history audit intent survives restart and idempotent delivery", async (t) => {
+  const dir = process.platform === "win32"
+    ? path.join(process.env.LOCALAPPDATA, `rootark-issue67-batch-audit-${crypto.randomBytes(8).toString("hex")}`)
+    : await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-batch-audit-"));
+  if (process.platform === "win32") ensureWindowsChunkUploadRoot(dir);
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const storagePath = path.join(dir, "objects.json");
+  let now = 10000;
+  const store = await new SyncObjectStore(storagePath, {
+    atomicDeviceRegistry: true, retentionMs: 1000, now: () => now,
+    burstGuard: createSyncBurstGuard({ maxDestructive: 200, maxPerObject: 200, windowMs: 600000, env: {} }),
+  }).open();
+  const signer = crypto.generateKeyPairSync("ed25519");
+  const publicKey = signer.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
+  await store.enrollDevice({ username: "alice", deviceId: "device-a", publicKey, expectedEpoch: 0 });
+  const fileKeys = new Map([["object-a", crypto.randomBytes(32)], ["object-b", crypto.randomBytes(32)]]);
+  const make = async (operation, objectId, counter, baseRevision, metadata) => {
+    const input = protocol.createOperation({
+      operation, objectId, fileId: `file-${objectId}`, versionId: `${objectId}-v${counter}`,
+      operationId: `${operation}-${objectId}-${counter}`, deviceId: "device-a",
+      keyEpoch: "epoch-1", compartmentId: "private",
+      revision: { counter, deviceId: "device-a" }, baseRevision, metadata,
+      plaintext: Buffer.from("disposable encrypted input"), fileKey: fileKeys.get(objectId),
+    });
+    input.authorization = await createAuthorizationProof(input, {
+      username: "alice", publicKey, privateKey: signer.privateKey,
+      expiresAt: Date.now() + 60000,
+    });
+    return input;
+  };
+  const latest = new Map();
+  for (const [objectId, filename] of [["object-a", "a.txt"], ["object-b", "b.txt"]]) {
+    let previous = await make("create", objectId, 1, null, { path: filename });
+    assert.equal((await store.put("alice", previous)).kind, "stored");
+    for (let counter = 2; counter <= 32; counter += 1) {
+      const update = await make("update", objectId, counter, previous.revision, { path: filename });
+      assert.equal((await store.put("alice", update)).kind, "stored");
+      previous = update;
+    }
+    latest.set(objectId, previous);
+  }
+
+  now = 12000;
+  const deleted = await make("delete", "object-a", 33, latest.get("object-a").revision, { path: "a.txt" });
+  const moved = await make("move", "object-b", 33, latest.get("object-b").revision,
+    { path: "a.txt", sourcePath: "b.txt" });
+  const batch = await store.putSignedBatch("alice", [deleted, moved], { actorRole: "user" });
+  assert.equal(batch.historyPruned.length, 2);
+  const pending = await store.pendingRecoveryAudits();
+  assert.deepEqual(pending.map((event) => event.details.objectId).sort(), ["object-a", "object-b"]);
+
+  const delivered = new Map();
+  let crashAfterSinkAccept = true;
+  const auditLog = (...args) => {
+    const options = args[6];
+    if (!delivered.has(options.id)) {
+      delivered.set(options.id, { eventType: args[0], details: args[5] });
+    }
+    if (crashAfterSinkAccept) {
+      crashAfterSinkAccept = false;
+      throw new Error("simulated process loss after idempotent sink acceptance");
+    }
+    return options.id;
+  };
+  await assert.rejects(store.deliverRecoveryAudits(auditLog), /simulated process loss/);
+  const restarted = await new SyncObjectStore(storagePath, {
+    atomicDeviceRegistry: true, retentionMs: 1000, now: () => now,
+  }).open();
+  await restarted.deliverRecoveryAudits(auditLog);
+  await restarted.deliverRecoveryAudits(auditLog);
+  assert.equal(delivered.size, 2, "retry after restart does not duplicate an accepted event");
+  assert.equal((await restarted.pendingRecoveryAudits()).length, 0);
+  assert.ok([...delivered.values()].every((event) => event.eventType === "sync.recovery.expired"));
 });
 
 async function raceTwoDeviceResumes(t, codeForAccount) {
