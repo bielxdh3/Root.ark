@@ -139,7 +139,22 @@ test("issue 392 audit writer child source parses before spawning", () => {
   const bodyEnd = source.indexOf("\n    `;", bodyStart + marker.length);
   assert.ok(bodyEnd > bodyStart);
   const template = source.slice(bodyStart + marker.length, bodyEnd)
+    .replace(/\$\{AUDIT_CHILD_STARTUP_TIMEOUT_MS\}/g, String(AUDIT_CHILD_STARTUP_TIMEOUT_MS))
     .replace(/\$\{JSON\.stringify\([^}]*\)\}/g, JSON.stringify("fixture"));
+  const nextTest = source.indexOf("\ntest(", bodyEnd);
+  const parentSetup = source.slice(integrationTestStart, nextTest === -1 ? source.length : nextTest);
+  assert.match(template, /process\.stdin\.once\("data"/,
+    "the audit writer must receive its start signal over its parent pipe");
+  assert.doesNotMatch(template, /writerGoPath/,
+    "the audit writer must not poll a filesystem start marker");
+  assert.match(template, /Timed out waiting to start the audit writer"\); \}, [1-9][0-9]*\);/,
+    "the audit writer must keep its startup window aligned with the parent readiness timeout");
+  assert.match(parentSetup, /writer\.stdin\.end\("start"\)/,
+    "the parent must send the audit writer start signal through stdin");
+  assert.doesNotMatch(parentSetup, /writerGoPath/,
+    "the parent must not coordinate the writer through a filesystem start marker");
+  assert.match(parentSetup, /waitForFile\(readerReadyPath, reader, AUDIT_CHILD_STARTUP_TIMEOUT_MS/,
+    "the reader readiness budget must match the writer start wait budget");
   assert.doesNotMatch(template, /\$\{/);
   const script = new vm.Script("`" + template + "`", { filename: "issue392-writer-template.js" }).runInNewContext();
   assert.doesNotThrow(() => new vm.Script(script, { filename: "issue392-writer-child.js" }));
@@ -156,7 +171,6 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
     const releaseReaderPath = path.join(directory, "release-reader");
     const readerFinishedPath = path.join(directory, "reader-finished");
     const writerStartedPath = path.join(directory, "writer-started");
-    const writerGoPath = path.join(directory, "writer-go");
     const writerBlockedPath = path.join(directory, "writer-blocked");
     const writerDeferReturnedPath = path.join(directory, "writer-defer-returned");
     const writerDonePath = path.join(directory, "writer-done");
@@ -346,35 +360,34 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       phase = "WRITE_STARTED_MARKER";
       fs.writeFileSync(${JSON.stringify(writerStartedPath)}, "started");
       phase = "WAIT_FOR_GO";
-      const startDeadline = Date.now() + 15000;
-      while (!fs.existsSync(${JSON.stringify(writerGoPath)})) {
-        if (Date.now() >= startDeadline) throw new Error("Timed out waiting to start the audit writer");
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-      }
-      try {
+      const startTimer = setTimeout(() => { throw new Error("Timed out waiting to start the audit writer"); }, ${AUDIT_CHILD_STARTUP_TIMEOUT_MS});
+      process.stdin.once("data", () => {
+        clearTimeout(startTimer);
         try {
-          phase = "DEFER_AUDIT";
-          audit.deferAuditLog(${JSON.stringify(concurrent)});
-          phase = "WRITE_DEFER_RETURNED";
-          fs.writeFileSync(${JSON.stringify(writerDeferReturnedPath)}, "returned");
-        } catch (error) {
-          if (error?.code !== "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE") throw error;
-          phase = "WRITE_BLOCKED_MARKER";
-          fs.writeFileSync(${JSON.stringify(writerBlockedPath)}, error.code);
-          phase = "WAIT_FOR_READER";
-          const deadline = Date.now() + 10000;
-          while (!fs.existsSync(${JSON.stringify(readerFinishedPath)})) {
-            if (Date.now() >= deadline) throw new Error("Timed out waiting for the verified audit reader to finish");
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+          try {
+            phase = "DEFER_AUDIT";
+            audit.deferAuditLog(${JSON.stringify(concurrent)});
+            phase = "WRITE_DEFER_RETURNED";
+            fs.writeFileSync(${JSON.stringify(writerDeferReturnedPath)}, "returned");
+          } catch (error) {
+            if (error?.code !== "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE") throw error;
+            phase = "WRITE_BLOCKED_MARKER";
+            fs.writeFileSync(${JSON.stringify(writerBlockedPath)}, error.code);
+            phase = "WAIT_FOR_READER";
+            const deadline = Date.now() + 10000;
+            while (!fs.existsSync(${JSON.stringify(readerFinishedPath)})) {
+              if (Date.now() >= deadline) throw new Error("Timed out waiting for the verified audit reader to finish");
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+            }
+            phase = "RETRY_DEFER";
+            audit.deferAuditLog(${JSON.stringify(concurrent)});
           }
-          phase = "RETRY_DEFER";
-          audit.deferAuditLog(${JSON.stringify(concurrent)});
-        }
-        phase = "APPEND_AUDIT";
-        audit.appendAuditLogs([${JSON.stringify(concurrent)}]);
-        phase = "WRITE_DONE_MARKER";
-        fs.writeFileSync(${JSON.stringify(writerDonePath)}, JSON.stringify(audit.loadAuditLogs().logs.map(({ id }) => id)));
-      } finally { phase = "CLOSE_DATABASE"; database.closeDb(); }
+          phase = "APPEND_AUDIT";
+          audit.appendAuditLogs([${JSON.stringify(concurrent)}]);
+          phase = "WRITE_DONE_MARKER";
+          fs.writeFileSync(${JSON.stringify(writerDonePath)}, JSON.stringify(audit.loadAuditLogs().logs.map(({ id }) => id)));
+        } finally { phase = "CLOSE_DATABASE"; database.closeDb(); }
+      });
     `;
 
     let reader;
@@ -416,7 +429,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
         cwd: ROOT,
         env,
         windowsHide: true,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
       writer.stdout.setEncoding("utf8").on("data", (chunk) => { writerOutput += chunk; });
       writer.stderr.setEncoding("utf8").on("data", (chunk) => { writerError += chunk; });
@@ -434,7 +447,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       await waitForFile(readerReadyPath, reader, AUDIT_CHILD_STARTUP_TIMEOUT_MS,
         "reader_ready", "reader", "the audit reader to reach its state query");
 
-      fs.writeFileSync(writerGoPath, "start");
+      writer.stdin.end("start");
       const writerOutcomeDeadline = Date.now() + 10_000;
       while (writer.exitCode === null && !fs.existsSync(writerBlockedPath)
         && !fs.existsSync(writerDeferReturnedPath) && !fs.existsSync(writerDonePath)
@@ -473,7 +486,7 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
         await waitForExit(reader, 5_000, "the audit reader cleanup").catch(() => {});
       }
       if (writer && writer.exitCode === null) {
-        fs.writeFileSync(writerGoPath, "cleanup");
+        if (!writer.stdin.writableEnded) writer.stdin.end("cleanup");
         fs.writeFileSync(readerFinishedPath, "cleanup");
         fs.writeFileSync(releaseReaderPath, "continue");
         await waitForExit(writer, 5_000, "the SQLite writer cleanup").catch(() => {});
