@@ -139,28 +139,6 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       const Database = require("better-sqlite3");
       const database = require(${JSON.stringify(path.join(ROOT, "db"))});
       const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
-      process.on("uncaughtException", (error) => {
-        const types = new Set(["AggregateError", "AssertionError", "Error", "EvalError", "RangeError",
-          "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
-        const codes = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT",
-          "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET",
-          "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
-          "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"]);
-        const message = String(error?.message || "");
-        const errorType = types.has(error?.name) ? error.name : "OTHER";
-        const errorCode = codes.has(error?.code) ? error.code : "OTHER";
-        const errorHint = /SQLITE_BUSY|database is (?:locked|busy)/i.test(message)
-          ? "SQLITE_BUSY"
-          : /Windows chunk staging ACL validation timed out/.test(message)
-            ? "WINDOWS_ACL_TIMEOUT"
-            : /Windows chunk staging ACL validation failed/.test(message)
-              ? "WINDOWS_ACL_REJECTED"
-              : "OTHER";
-        try {
-          fs.writeFileSync(${JSON.stringify(writerFailurePath)}, JSON.stringify({ errorType, errorCode, errorHint }));
-        } catch { /* The parent still reports process exit without private text. */ }
-        process.exitCode = 1;
-      });
       const db = database.getDb();
       const originalPrepare = Database.prototype.prepare;
       let paused = false;
@@ -206,8 +184,31 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
     `;
     const writerScript = `
       const fs = require("node:fs");
+      const Database = require("better-sqlite3");
       const database = require(${JSON.stringify(path.join(ROOT, "db"))});
       const audit = require(${JSON.stringify(path.join(ROOT, "repositories", "auditRepository.js"))});
+      process.on("uncaughtException", (error) => {
+        const types = new Set(["AggregateError", "AssertionError", "Error", "EvalError", "RangeError",
+          "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
+        const codes = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT",
+          "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET",
+          "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
+          "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"]);
+        const message = String(error?.message || "");
+        const errorType = types.has(error?.name) ? error.name : "OTHER";
+        const errorCode = codes.has(error?.code) ? error.code : "OTHER";
+        const errorHint = /SQLITE_BUSY|database is (?:locked|busy)/i.test(message)
+          ? "SQLITE_BUSY"
+          : /Windows chunk staging ACL validation timed out/.test(message)
+            ? "WINDOWS_ACL_TIMEOUT"
+            : /Windows chunk staging ACL validation failed/.test(message)
+              ? "WINDOWS_ACL_REJECTED"
+              : "OTHER";
+        try {
+          fs.writeFileSync(${JSON.stringify(writerFailurePath)}, JSON.stringify({ errorType, errorCode, errorHint }));
+        } catch { /* The parent still reports process exit without private text. */ }
+        process.exitCode = 1;
+      });
       audit.ensurePendingAuditDatabase();
       fs.writeFileSync(${JSON.stringify(writerStartedPath)}, "started");
       const startDeadline = Date.now() + 15000;
