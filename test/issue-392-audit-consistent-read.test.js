@@ -19,12 +19,15 @@ const CHILD_ERROR_CODES = new Set(["ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_
   "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED", "MODULE_NOT_FOUND",
   "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"]);
 function isSafeChildErrorCode(code) {
-  return typeof code === "string" && (CHILD_ERROR_CODES.has(code) || /^SQLITE_[A-Z0-9_]{1,40}$/.test(code));
+  return typeof code === "string" && (CHILD_ERROR_CODES.has(code)
+    || /^(?:SQLITE_[A-Z0-9_]{1,40}|ERR_[A-Z0-9_]{2,40}|E[A-Z0-9_]{2,20})$/.test(code));
 }
 function safeErrorFrame(value) {
   for (const line of String(value || "").split(/\r?\n/)) {
     const match = /([A-Za-z0-9_.-]{1,80}\.js):([1-9][0-9]{0,6}):[0-9]{1,6}\)?$/.exec(line);
     if (match) return `${match[1]}:${match[2]}`;
+    const evalFrame = /\[eval\]:([1-9][0-9]{0,6}):[0-9]{1,6}\)?$/.exec(line);
+    if (evalFrame) return `eval:${evalFrame[1]}`;
   }
   return "none";
 }
@@ -77,7 +80,7 @@ function safeChildError(stderr) {
 }
 
 function safeWriterFailureRecord(stdout) {
-  const marker = /(?:^|\r?\n)ROOTARK_ISSUE392_WRITER_FAILURE_V1 errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(SAFE|UNKNOWN|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) frame=(none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6})(?=\r?\n|$)/.exec(stdout);
+  const marker = /(?:^|\r?\n)ROOTARK_ISSUE392_WRITER_FAILURE_V1 errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(SAFE|UNKNOWN|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) frame=(none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6}|eval:[1-9][0-9]{0,6})(?=\r?\n|$)/.exec(stdout);
   if (!marker) return null;
   const [, rawType, rawCode, rawHint, fileState, rawLinks, frame] = marker;
   const fileLinks = rawLinks === "none" ? null : Number(rawLinks);
@@ -116,7 +119,8 @@ function reportAuditReadChildExit(stage, childName, child, stderr, stdout = "", 
     .includes(error.fileState) ? error.fileState : "UNKNOWN";
   const fileLinks = Number.isSafeInteger(error.fileLinks) && error.fileLinks >= 0 && error.fileLinks <= 999999
     ? String(error.fileLinks) : "none";
-  const frame = typeof error.frame === "string" && /^(?:none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6})$/.test(error.frame)
+  const frame = typeof error.frame === "string"
+    && /^(?:none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6}|eval:[1-9][0-9]{0,6})$/.test(error.frame)
     ? error.frame : "none";
   process.stdout.write(`ROOTARK_ISSUE392_AUDIT_READ_V1 stage=${stage} child=${childName} exit=${exit} signal=${signal} errorType=${error.errorType} errorCode=${reportedErrorCode} errorHint=${error.errorHint} fileState=${fileState} fileLinks=${fileLinks} stateReads=${stateReads} paused=${paused} frame=${frame}\n`);
 }
@@ -257,13 +261,19 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
         const message = String(error?.message || "");
         const stack = String(error?.stack || "");
         const errorType = types.has(error?.name) ? error.name : "OTHER";
-        const errorCode = codes.has(error?.code) || /^SQLITE_[A-Z0-9_]{1,40}$/.test(error?.code || "")
+        const errorCode = codes.has(error?.code)
+          || /^(?:SQLITE_[A-Z0-9_]{1,40}|ERR_[A-Z0-9_]{2,40}|E[A-Z0-9_]{2,20})$/.test(error?.code || "")
           ? error.code : "OTHER";
         let errorFrame = "none";
         for (const line of stack.split(String.fromCharCode(10))) {
           const frameLine = line.endsWith(")") ? line.slice(0, -1) : line;
           const frame = /([A-Za-z0-9_.-]{1,80}[.]js):([1-9][0-9]{0,6}):[0-9]{1,6}$/.exec(frameLine);
           if (frame) { errorFrame = frame[1] + ":" + frame[2]; break; }
+          const evalMarker = "[eval]:";
+          const evalOffset = frameLine.lastIndexOf(evalMarker);
+          const evalFrame = evalOffset < 0 ? null
+            : /^([1-9][0-9]{0,6}):[0-9]{1,6}$/.exec(frameLine.slice(evalOffset + evalMarker.length));
+          if (evalFrame) { errorFrame = "eval:" + evalFrame[1]; break; }
         }
         const errorHint = /SQLITE_BUSY|database is (?:locked|busy)/i.test(message)
           ? "SQLITE_BUSY"

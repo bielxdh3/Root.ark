@@ -18,7 +18,8 @@ const AUDIT_READ_ERROR_CODES = new Set(["NONE", "OTHER", "ERR_ASSERTION", "ERR_T
   "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED",
   "AUDIT_HMAC_KEY_INVALID"]);
 function isSafeAuditReadErrorCode(code) {
-  return AUDIT_READ_ERROR_CODES.has(code) || /^SQLITE_[A-Z0-9_]{1,40}$/.test(code);
+  return AUDIT_READ_ERROR_CODES.has(code)
+    || /^(?:SQLITE_[A-Z0-9_]{1,40}|ERR_[A-Z0-9_]{2,40}|E[A-Z0-9_]{2,20})$/.test(code);
 }
 const AUDIT_READ_ERROR_HINTS = new Set(["NONE", "OTHER", "SQLITE_BUSY", "WINDOWS_ACL_TIMEOUT", "WINDOWS_ACL_REJECTED",
   "WINDOWS_ACL_UNTRUSTED_PATH", "AUDIT_JOURNAL_MISSING", "AUDIT_JOURNAL_DURABILITY", "AUDIT_JOURNAL_FILE_INVALID",
@@ -173,7 +174,7 @@ function summarizeUnrecognizedChild(child = {}) {
 function summarizeIssue392AuditReadDiagnostic(child = {}) {
   const stdout = typeof child.stdout === "string" ? child.stdout : "";
   if (child.status === 0 || stdout.length > 16 * 1024 * 1024) return "";
-  const marker = /(?:^|\r?\n)[ \t]*#?[ \t]*ROOTARK_ISSUE392_AUDIT_READ_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(NONE|SAFE|UNKNOWN|RECORD_UNAVAILABLE|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1) frame=(none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6})(?=\r?\n|$)/.exec(stdout);
+  const marker = /(?:^|\r?\n)[ \t]*#?[ \t]*ROOTARK_ISSUE392_AUDIT_READ_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(NONE|SAFE|UNKNOWN|RECORD_UNAVAILABLE|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1) frame=(none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6}|eval:[1-9][0-9]{0,6})(?=\r?\n|$)/.exec(stdout);
   if (!marker) return "";
   const [, stage, childName, rawExit, signal, rawErrorType, rawErrorCode, rawErrorHint, rawFileState, rawFileLinks, rawStateReads, paused, frame] = marker;
   if (((stage === "writer_startup" || stage === "writer_outcome") && childName !== "writer")
