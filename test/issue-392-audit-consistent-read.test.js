@@ -297,9 +297,23 @@ test("issue 392 audit reads reserve the chain and sidecar while a concurrent eve
       const deadline = Date.now() + timeoutMs;
       while (!fs.existsSync(filename)) {
         if (child.exitCode !== null || child.signalCode !== null) {
+          let childFailure = null;
+          if (childName === "writer") {
+            try {
+              const parsed = JSON.parse(fs.readFileSync(writerFailurePath, "utf8"));
+              if (["NONE", "OTHER", ...CHILD_ERROR_TYPES].includes(parsed.errorType)
+                && ["NONE", "OTHER", ...CHILD_ERROR_CODES].includes(parsed.errorCode)
+                && ["NONE", "OTHER", ...CHILD_ERROR_HINTS.map(([hint]) => hint)].includes(parsed.errorHint)
+                && ["SAFE", "UNKNOWN", "DB_NOT_FILE", "DB_SYMLINK", "DB_LINK_COUNT", "WAL_NOT_FILE", "WAL_SYMLINK",
+                  "WAL_LINK_COUNT", "SHM_NOT_FILE", "SHM_SYMLINK", "SHM_LINK_COUNT"].includes(parsed.fileState)
+                && (parsed.fileLinks === null || (Number.isSafeInteger(parsed.fileLinks) && parsed.fileLinks >= 0 && parsed.fileLinks <= 999999))) {
+                childFailure = parsed;
+              }
+            } catch { /* The child may have failed before writing its safe marker. */ }
+          }
           reportAuditReadChildExit(stage, childName, child,
             childName === "reader" ? readerError : writerError,
-            childName === "reader" ? readerOutput : "");
+            childName === "reader" ? readerOutput : "", childFailure);
           throw new Error(`${description}: child exited before readiness`);
         }
         if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${description}`);
