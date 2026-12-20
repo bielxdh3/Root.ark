@@ -157,7 +157,9 @@ function safeRoot(dir, mode) {
   return { root, guard };
 }
 function sameFile(first, second) {
-  return first.dev === second.dev && first.ino === second.ino;
+  // Keep a replacement with reused Windows dev/ino values distinct from the created file.
+  return first.dev === second.dev && first.ino === second.ino
+    && first.birthtimeMs === second.birthtimeMs;
 }
 function readRegular(file, maximum = MAX_BYTES, allowedLinks = 1) {
   let fd;
