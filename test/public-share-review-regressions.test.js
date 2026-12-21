@@ -974,24 +974,29 @@ test("owner can distinguish duplicate share rows in selection and confirmation",
 });
 
 test("share creation shows the same non-bearer code as owner management", async () => {
-  const token = "c".repeat(48);
-  const managementId = crypto.createHash("sha256").update(token).digest("hex");
+  const token = `C${"c".repeat(47)}`;
+  const managementId = "d".repeat(64);
   const dialogs = [];
-  const values = { expiresInMinutes: "60", maxViews: "0", maxDownloads: "0", password: "" };
+  const values = { expiresInMinutes: "60", maxViews: "1", maxDownloads: "1", password: "" };
   const shareFile = vm.runInNewContext(`(${extractFunction(
     workspaceSource,
     "async function shareFile(name, folderId) {",
     "\n  async function managePublicShares()",
   )})`, {
     actionButton: () => "",
-    api: { post: async () => ({ url: `https://example.test/share/${token}`, managementId }) },
+    api: { post: async (path) => path === "/share/capabilities"
+      ? { capability: true, token, url: `https://example.test/share/c#${token}`, managementId }
+      : { type: "image/png" } },
     date: () => "18/12/2026",
     dialogConfirm: async (options) => {
       dialogs.push(options);
-      return dialogs.length === 1 ? { get: (name) => values[name] } : null;
+      return dialogs.length === 1
+        ? { get: (name) => values[name], getAll: (name) => name === "permissions" ? ["download"] : [] }
+        : null;
     },
     esc: (value) => String(value == null ? "" : value),
     reportError: (error) => { throw error; },
+    URL: { createObjectURL: () => "blob:share-qr", revokeObjectURL() {} },
   });
 
   await shareFile("report.txt", "root");
@@ -1001,4 +1006,154 @@ test("share creation shows the same non-bearer code as owner management", async 
     "the creation dialog must show the code used to identify this link later");
   assert.match(serverSource, /managementId:\s*publicShareManagementId\(shareToken\)/,
     "the API must return the non-authorizing management identifier with the created URL");
+});
+
+test("public share creation issues a scoped capability and sends its QR bearer only in a POST body", async () => {
+  const token = `C${"a".repeat(47)}`;
+  const managementId = "b".repeat(64);
+  const qrBlob = { type: "image/png" };
+  const posts = [];
+  const dialogs = [];
+  const revokedObjectUrls = [];
+  const values = { expiresInMinutes: "60", maxViews: "1", maxDownloads: "1", password: "" };
+  const shareFile = vm.runInNewContext(`(${extractFunction(
+    workspaceSource,
+    "async function shareFile(name, folderId) {",
+    "\n  async function managePublicShares()",
+  )})`, {
+    actionButton: () => "",
+    api: {
+      post: async (path, body, options) => {
+        posts.push({ path, body, options });
+        if (path === "/share/capabilities") {
+          return { capability: true, token, managementId,
+            url: `https://example.test/share/c#${token}`,
+            expiresAt: "2026-12-22T00:00:00.000Z" };
+        }
+        if (path === "/share/c/qr") return qrBlob;
+        throw new Error(`Unexpected share request ${path}`);
+      },
+    },
+    date: () => "22/12/2026",
+    dialogConfirm: async (options) => {
+      dialogs.push(options);
+      return dialogs.length === 1
+        ? { get: (name) => values[name], getAll: (name) => name === "permissions" ? ["download"] : [] }
+        : null;
+    },
+    esc: (value) => String(value == null ? "" : value),
+    reportError: (error) => { throw error; },
+    URL: {
+      createObjectURL: (blob) => {
+        assert.equal(blob, qrBlob);
+        return "blob:share-qr";
+      },
+      revokeObjectURL: (url) => revokedObjectUrls.push(url),
+    },
+  });
+
+  await shareFile("report.txt", "root");
+
+  assert.match(dialogs[0].content, /name="permissions" value="download"/,
+    "the owner chooses the allowed public operation");
+  assert.equal(posts[0].path, "/share/capabilities");
+  assert.deepEqual(JSON.parse(JSON.stringify(posts[0].body)), {
+    name: "report.txt", folderId: "root", expiresInMinutes: 60,
+    maxViews: 1, maxDownloads: 1, password: "", permissions: ["download"],
+  });
+  assert.equal(posts[0].options, undefined);
+  assert.equal(posts[1].path, "/share/c/qr");
+  assert.deepEqual(JSON.parse(JSON.stringify(posts[1].body)), { token });
+  assert.equal(posts[1].options.responseType, "blob");
+  assert.equal(dialogs[1].content.includes(`value="https://example.test/share/c#${token}"`), true,
+    "the bearer URL is shown only as the user-facing fragment link");
+  assert.match(dialogs[1].content, /src="blob:share-qr"/);
+  assert.ok(dialogs[1].content.includes(managementId.slice(0, 16)));
+  assert.deepEqual(revokedObjectUrls, ["blob:share-qr"]);
+});
+
+test("public share creation does not silently downgrade a remote capability to a legacy URL", async () => {
+  const requests = [];
+  const dialogs = [];
+  const values = { expiresInMinutes: "60", maxViews: "1", maxDownloads: "1", password: "" };
+  const shareFile = vm.runInNewContext(`(${extractFunction(
+    workspaceSource,
+    "async function shareFile(name, folderId) {",
+    "\n  async function managePublicShares()",
+  )})`, {
+    actionButton: () => "",
+    api: { post: async (path) => {
+      requests.push(path);
+      const error = new Error("cloud-backed files do not have a local capability");
+      error.status = path === "/share/capabilities" ? 409 : 500;
+      throw error;
+    } },
+    date: () => "22/12/2026",
+    dialogConfirm: async (options) => {
+      dialogs.push(options);
+      return dialogs.length === 1
+        ? { get: (name) => values[name], getAll: (name) => name === "permissions" ? ["download"] : [] }
+        : null;
+    },
+    esc: (value) => String(value == null ? "" : value),
+    reportError: (error) => { throw error; },
+    ui: { toast() {} },
+  });
+
+  await shareFile("report.txt", "root");
+
+  assert.deepEqual(requests, ["/share/capabilities"],
+    "legacy creation is not attempted until the owner confirms the fallback");
+  assert.equal(dialogs[1].eyebrow, "PROTEÇÃO REDUZIDA");
+  assert.match(dialogs[1].content, /pode ser registrado por proxies/);
+});
+
+test("public share management can revoke a capability using only its non-authorizing identifier", async () => {
+  const token = `C${"c".repeat(47)}`;
+  const id = "d".repeat(64);
+  const deletes = [];
+  const dialogs = [];
+  let reads = 0;
+  const capability = {
+    id,
+    capability: true,
+    fileName: "report.txt",
+    expiresAt: "2026-12-22T00:00:00.000Z",
+    permissions: ["download"],
+    views: 0,
+    maxViews: 1,
+    downloads: 0,
+    maxDownloads: 1,
+    passwordProtected: false,
+  };
+  const managePublicShares = vm.runInNewContext(`(${extractFunction(
+    workspaceSource,
+    "async function managePublicShares() {",
+    "\n  async function previewFile(",
+  )})`, {
+    shareManagementActive: false,
+    api: {
+      get: async () => ({ shares: reads++ === 0 ? [capability] : [] }),
+      delete: async (path) => deletes.push(path),
+    },
+    date: () => "22/12/2026",
+    dialogConfirm: async (options) => {
+      dialogs.push(options);
+      if (dialogs.length === 1) return { get: () => id };
+      if (dialogs.length === 2) return true;
+      return null;
+    },
+    esc: (value) => String(value == null ? "" : value),
+    reportError: (error) => { throw error; },
+    ui: { toast() {} },
+  });
+
+  await managePublicShares();
+
+  assert.match(dialogs[0].content, /Capacidade/,
+    "owners can identify the scoped capability without seeing its bearer secret");
+  assert.match(dialogs[0].content, /Baixar/);
+  assert.equal(dialogs[0].content.includes(token), false);
+  assert.equal(dialogs[1].content.includes(token), false);
+  assert.deepEqual(deletes, [`/share/manage/${id}`]);
 });

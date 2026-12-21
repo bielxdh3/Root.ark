@@ -119,6 +119,61 @@ test("legacy public-share management lists opaque identifiers and revokes only f
   assert.equal((await getAuthed("/share/manage")).body, "{\"shares\":[]}");
 });
 
+test("capability management lists a non-authorizing identifier and revokes without the bearer in a URL", {
+  timeout: 60_000,
+}, async (t) => {
+  const { authed, getAuthed, exchangeCapability, password, port, origin } = await startFixture(t, "json");
+  const created = await authed("/share/capabilities", {
+    name: FILE_NAME,
+    folderId: "root",
+    expiresInMinutes: 60,
+    permissions: ["download"],
+    maxViews: 1,
+    maxDownloads: 1,
+  });
+  assert.equal(created.status, 201, created.body);
+  const capability = JSON.parse(created.body);
+  assert.match(capability.token, /^C[a-f0-9]{47}$/);
+  assert.match(capability.managementId, /^[a-f0-9]{64}$/);
+  assert.equal(capability.managementId, capabilityStorageKey(capability.token).slice(1));
+  assert.ok(capability.url.endsWith(`/share/c#${capability.token}`));
+  assert.equal((await exchangeCapability(capability.token)).status, 200);
+
+  const listed = await getAuthed("/share/manage");
+  assert.equal(listed.status, 200, listed.body);
+  const managed = JSON.parse(listed.body).shares.find((share) => share.id === capability.managementId);
+  assert.ok(managed, "the owner sees the capability in the existing link manager");
+  assert.equal(managed.capability, true);
+  assert.deepEqual(managed.permissions, ["download"]);
+  assert.equal(managed.fileName, FILE_NAME);
+  assert.equal(Object.hasOwn(managed, "token"), false);
+  assert.equal(listed.body.includes(capability.token), false,
+    "management never returns the capability bearer");
+
+  const otherCredentials = JSON.stringify({ username: "other", password });
+  const otherLogin = await request(port, "/auth/login", { method: "POST", headers: {
+    "content-type": "application/json", "content-length": Buffer.byteLength(otherCredentials),
+  }, body: otherCredentials });
+  assert.equal(otherLogin.status, 200, otherLogin.body);
+  const otherCookies = otherLogin.headers["set-cookie"].map((value) => value.split(";", 1)[0]);
+  const otherCsrf = otherCookies.find((value) => value.startsWith("rootark_csrf=")).split("=", 2)[1];
+  const denied = await request(port, `/share/manage/${capability.managementId}`, {
+    method: "DELETE",
+    headers: { origin, cookie: otherCookies.join("; "), "x-csrf-token": otherCsrf,
+      "content-type": "application/json", "content-length": 2 },
+    body: "{}",
+  });
+  assert.equal(denied.status, 404,
+    "another account cannot use an opaque management identifier to revoke the link");
+
+  const revoked = await authed(`/share/manage/${capability.managementId}`, {}, "DELETE");
+  assert.equal(revoked.status, 204, revoked.body);
+  assert.equal((await exchangeCapability(capability.token)).status, 404,
+    "revocation stops future bearer exchanges");
+  const relisted = await getAuthed("/share/manage");
+  assert.equal(JSON.parse(relisted.body).shares.some((share) => share.id === capability.managementId), false);
+});
+
 test("legacy public-share management revokes a SQLite-backed link transactionally", {
   timeout: 60_000,
 }, async (t) => {

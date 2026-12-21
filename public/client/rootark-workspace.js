@@ -742,21 +742,78 @@
   let shareManagementActive = false;
 
   async function shareFile(name, folderId) {
-    const form = await dialogConfirm({ title: "Criar link público", eyebrow: "COMPARTILHAR ARQUIVO", confirmLabel: "Gerar link", content: '<p>Qualquer pessoa com o link poderá acessar o arquivo dentro dos limites definidos.</p><label class="field-row"><span>Expira em</span><select class="field" name="expiresInMinutes"><option value="15">15 minutos</option><option value="60" selected>1 hora</option><option value="1440">24 horas</option><option value="10080">7 dias</option></select></label><label class="field-row"><span>Visualizações máximas (0 = ilimitadas)</span><input class="field" name="maxViews" type="number" min="0" max="1000" value="0"></label><label class="field-row"><span>Downloads máximos (0 = ilimitados)</span><input class="field" name="maxDownloads" type="number" min="0" max="1000" value="0"></label><label class="field-row"><span>Senha opcional</span><input class="field" name="password" type="password" autocomplete="new-password"></label>' });
+    const form = await dialogConfirm({
+      title: "Criar link público",
+      eyebrow: "COMPARTILHAR ARQUIVO",
+      confirmLabel: "Gerar link",
+      content: '<p>O link dá somente os acessos selecionados. Quem receber o link poderá encaminhá-lo.</p>' +
+        '<div class="field-row"><span class="field-label" id="share-permissions-label">Permissões do link</span><div role="group" aria-labelledby="share-permissions-label"><label class="checkbox-row"><input type="checkbox" name="permissions" value="view"> Ver informações do arquivo</label><label class="checkbox-row"><input type="checkbox" name="permissions" value="preview"> Pré-visualizar o arquivo</label><label class="checkbox-row"><input type="checkbox" name="permissions" value="download" checked> Baixar o arquivo original</label></div><p class="field-help">Escolha uma ou mais permissões. O link sempre vale para este arquivo.</p></div>' +
+        '<label class="field-row"><span>Expira em</span><select class="field" name="expiresInMinutes" required><option value="15">15 minutos</option><option value="60" selected>1 hora</option><option value="1440">24 horas</option><option value="10080">7 dias</option></select></label>' +
+        '<label class="field-row"><span>Visualizações máximas (0 = ilimitadas)</span><input class="field" name="maxViews" type="number" min="0" max="1000" step="1" value="1" required></label>' +
+        '<label class="field-row"><span>Downloads máximos (0 = ilimitados)</span><input class="field" name="maxDownloads" type="number" min="0" max="1000" step="1" value="1" required></label>' +
+        '<label class="field-row"><span>Senha opcional</span><input class="field" name="password" type="password" autocomplete="new-password"></label>',
+    });
     if (!form) return;
+    const permissions = form.getAll("permissions").map((value) => String(value));
+    if (!permissions.length) {
+      ui.toast("Escolha pelo menos uma permissão para o link.", "error");
+      return;
+    }
+    const payload = {
+      name,
+      folderId,
+      expiresInMinutes: Number(form.get("expiresInMinutes")),
+      maxViews: Number(form.get("maxViews")),
+      maxDownloads: Number(form.get("maxDownloads")),
+      password: String(form.get("password") || ""),
+      permissions,
+    };
     try {
-      const result = await api.post("/share", {
-        name,
-        folderId,
-        expiresInMinutes: Number(form.get("expiresInMinutes")) || 60,
-        maxViews: Number(form.get("maxViews")) || 0,
-        maxDownloads: Number(form.get("maxDownloads")) || 0,
-        password: String(form.get("password") || ""),
-      });
+      let result;
+      try {
+        result = await api.post("/share/capabilities", payload);
+      } catch (error) {
+        if (error?.status !== 409) throw error;
+        const legacyChoice = await dialogConfirm({
+          title: "Link compatível para armazenamento remoto",
+          eyebrow: "PROTEÇÃO REDUZIDA",
+          confirmLabel: "Criar link compatível",
+          content: '<p>Este arquivo não pode usar uma capacidade local. O formato compatível inclui o segredo no endereço enviado ao servidor e pode ser registrado por proxies.</p><p>Ele ainda respeitará as permissões, o prazo e os limites escolhidos.</p>',
+        });
+        if (!legacyChoice) return;
+        result = await api.post("/share", payload);
+      }
       const shareUrl = result.url || "";
-      const token = shareUrl.split("/").filter(Boolean).pop() || "";
+      const token = result.capability
+        ? String(result.token || "")
+        : shareUrl.split("#", 1)[0].split("/").filter(Boolean).pop() || "";
       const referenceCode = String(result.managementId || "").slice(0, 16);
-      await dialogConfirm({ title: "Link criado", eyebrow: "COMPARTILHAMENTO ATIVO", confirmLabel: "Concluir", content: '<p>Copie e envie este link somente às pessoas autorizadas.</p><label class="field-row"><span>Link público</span><input class="field" id="share-link-value" readonly value="' + esc(shareUrl) + '"></label>' + actionButton("copy-share-link", "Copiar link", { url: shareUrl }, "button-quiet") + (referenceCode ? '<p>Código de identificação: <code>' + esc(referenceCode) + '</code></p>' : "") + (token ? '<img class="share-qr" alt="QR Code do link público" src="/share/' + esc(token) + '/qr">' : "") + (result.expiresAt ? '<p class="muted">Expira em ' + esc(date(result.expiresAt)) + '</p>' : "") });
+      let qrUrl = "";
+      let qrUnavailable = false;
+      if (token) {
+        try {
+          const blob = result.capability
+            ? await api.post("/share/c/qr", { token }, { responseType: "blob" })
+            : await api.get("/share/" + encodeURIComponent(token) + "/qr", { responseType: "blob" });
+          qrUrl = URL.createObjectURL(blob);
+        } catch {
+          qrUnavailable = true;
+        }
+      }
+      try {
+        await dialogConfirm({
+          title: "Link criado",
+          eyebrow: result.capability ? "CAPACIDADE ATIVA" : "LINK COMPATÍVEL ATIVO",
+          confirmLabel: "Concluir",
+          content: '<p>Copie e envie este link somente às pessoas autorizadas. A revogação interrompe acessos futuros.</p><label class="field-row"><span>Link público</span><input class="field" id="share-link-value" readonly value="' + esc(shareUrl) + '"></label>' +
+            actionButton("copy-share-link", "Copiar link", { url: shareUrl }, "button-quiet") +
+            (referenceCode ? '<p>Código de identificação: <code>' + esc(referenceCode) + '</code></p>' : "") +
+            (qrUrl ? '<img class="share-qr" alt="QR Code do link público" src="' + esc(qrUrl) + '">' : (qrUnavailable ? '<p class="muted">Não foi possível gerar o QR. Copie o link.</p>' : "")) +
+            (result.expiresAt ? '<p class="muted">Expira em ' + esc(date(result.expiresAt)) + '</p>' : ""),
+        });
+      } finally {
+        if (qrUrl) URL.revokeObjectURL(qrUrl);
+      }
     } catch (error) { reportError(error); }
   }
 
@@ -777,12 +834,16 @@
           const expiry = Number.isFinite(expiryTime)
             ? (expiryTime <= Date.now() ? "Expirou em " : "Expira em ") + date(share.expiresAt)
             : "Sem expiração";
+          const permissionLabels = { view: "Ver informações", preview: "Prévia", download: "Baixar original" };
+          const permissions = Array.isArray(share.permissions)
+            ? share.permissions.map((permission) => permissionLabels[permission]).filter(Boolean).join(", ")
+            : "Acesso compatível";
           const counts = [
             share.maxViews ? `${share.views || 0}/${share.maxViews} visualizações` : "Visualizações ilimitadas",
             share.maxDownloads ? `${share.downloads || 0}/${share.maxDownloads} downloads` : "Downloads ilimitados",
           ].join(" · ");
           const referenceCode = String(share.id || "").slice(0, 16);
-          return '<label class="field-row" for="managed-share-' + index + '"><input id="managed-share-' + index + '" type="radio" name="shareId" value="' + esc(share.id) + '"' + (index === 0 ? " required" : "") + '><span><strong>' + esc(share.fileName || "Arquivo") + '</strong><small>' + esc(expiry + " · " + counts + (share.passwordProtected ? " · Protegido por senha" : "")) + (referenceCode ? ' · Código de identificação: <code>' + esc(referenceCode) + '</code>' : "") + '</small></label>';
+          return '<label class="field-row" for="managed-share-' + index + '"><input id="managed-share-' + index + '" type="radio" name="shareId" value="' + esc(share.id) + '"' + (index === 0 ? " required" : "") + '><span><strong>' + esc(share.fileName || "Arquivo") + '</strong><small>' + esc((share.capability ? "Capacidade" : "Link compatível") + " · " + expiry + " · " + (permissions || "Sem permissões") + " · " + counts + (share.passwordProtected ? " · Protegido por senha" : "")) + (referenceCode ? ' · Código de identificação: <code>' + esc(referenceCode) + '</code>' : "") + '</small></label>';
         }).join("");
         const selection = await dialogConfirm({
           title: "Links públicos",

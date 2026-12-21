@@ -578,6 +578,28 @@ function revokeCapability(token, username) {
   return result;
 }
 
+function revokeCapabilityByManagementId(managementId, username) {
+  if (!/^[a-f0-9]{64}$/.test(managementId || "")) return { status: "missing" };
+  const storageToken = `C${managementId}`;
+  const db = getDb();
+  const result = db.transaction(() => {
+    const row = db.prepare(`SELECT created_by, metadata_json FROM public_links
+      WHERE token = ? AND revoked_at IS NULL`).get(storageToken);
+    if (!row) return { status: "missing" };
+    const metadata = safeJsonParse(row.metadata_json, {});
+    if (metadata.shareKind !== "capability-v1") return { status: "missing" };
+    const owner = row.created_by || metadata.createdBy;
+    if (typeof owner !== "string" || !owner || owner !== username) {
+      return { status: "forbidden" };
+    }
+    const outcome = db.prepare(`UPDATE public_links SET revoked_at = ?
+      WHERE token = ? AND revoked_at IS NULL`).run(nowIso(), storageToken);
+    return { status: outcome.changes === 1 ? "ok" : "missing" };
+  }).immediate();
+  if (result.status === "ok") removeCapabilityLinkFromIndex(storageToken);
+  return result;
+}
+
 function incrementPublicLinkViews(token, link) {
   const storageToken = publicLinkRepositoryStorageKey(token);
   if (!storageToken) return null;
@@ -807,6 +829,7 @@ module.exports = {
   incrementPublicLinkViews,
   loadPublicLinks,
   revokeCapability,
+  revokeCapabilityByManagementId,
   revokePublicLink,
   savePublicLinks,
 };
