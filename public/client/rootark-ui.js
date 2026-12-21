@@ -350,6 +350,7 @@
       }));
       form.addEventListener("submit", (event) => {
         event.preventDefault();
+        if (typeof opts.validate === "function" && opts.validate(form) === false) return;
         element.close("confirm");
       });
       element.addEventListener("click", outsideClick);

@@ -36,15 +36,17 @@ function createDialog() {
   return { dialog, element };
 }
 
-function createWorkspaceActions(dialog, api, errors) {
+function createWorkspaceActions(dialog, api, errors, toasts = []) {
   const definitions = [
     extractFunction(workspaceSource, "async function dialogConfirm(options) {", "\n  async function chooseExpiration"),
     extractFunction(workspaceSource, "async function removeFolder(id, name) {", "\n  async function editFileAccess"),
     extractFunction(workspaceSource, "let shareManagementActive = false;", "\n  async function previewFile"),
   ].join("\n");
-  return vm.runInNewContext(`(() => { ${definitions}; return { removeFolder, managePublicShares }; })()`, {
+  return vm.runInNewContext(`(() => { ${definitions}; return { removeFolder, managePublicShares, shareFile }; })()`, {
     api,
-    ui: { dialog, toast() {} },
+    ui: { dialog, toast: (...args) => toasts.push(args) },
+    actionButton: () => "",
+    URL: { createObjectURL: () => "blob:share-qr", revokeObjectURL() {} },
     esc: (value) => String(value == null ? "" : value),
     date: (value) => String(value),
     loadFolders: async () => {},
@@ -55,9 +57,15 @@ function createWorkspaceActions(dialog, api, errors) {
 
 class FakeForm {
   listeners = new Map();
+  values = {};
 
   addEventListener(type, listener) {
     this.listeners.set(type, listener);
+  }
+
+  querySelectorAll(selector) {
+    if (selector !== 'input[name="permissions"]:checked') return [];
+    return (this.values.permissions || []).map((value) => ({ value }));
   }
 }
 
@@ -113,8 +121,16 @@ class FakeDialog {
 }
 
 class FakeFormData {
-  constructor(form) { this.form = form; }
-  get(name) { return name === "shareId" ? "share-1" : null; }
+  constructor(form) { this.values = { ...form.values }; }
+  get(name) {
+    const value = this.values[name];
+    if (value === undefined && name === "shareId") return "share-1";
+    return Array.isArray(value) ? (value[0] ?? null) : (value ?? null);
+  }
+  getAll(name) {
+    const value = this.values[name];
+    return value == null ? [] : (Array.isArray(value) ? [...value] : [value]);
+  }
 }
 
 test("a later dialog close request cancels instead of reusing a prior confirmation", async () => {
@@ -130,6 +146,56 @@ test("a later dialog close request cancels instead of reusing a prior confirmati
   element.requestClose();
 
   assert.equal(await confirmation, null, "Escape must cancel the revocation dialog without reusing the previous result");
+});
+
+test("empty public-share permissions keep the form open until the owner selects one", async () => {
+  const { dialog, element } = createDialog();
+  const requests = [];
+  const errors = [];
+  const toasts = [];
+  const workspace = createWorkspaceActions(dialog, {
+    async post(path, body) {
+      requests.push({ path, body });
+      return { capability: true, url: "", token: "", managementId: "" };
+    },
+  }, errors, toasts);
+
+  const creation = workspace.shareFile("report.txt", "root");
+  await Promise.resolve();
+  const form = element.form;
+  form.values = {
+    permissions: [],
+    expiresInMinutes: "1440",
+    maxViews: "0",
+    maxDownloads: "9",
+  };
+  const submit = () => element.form.listeners.get("submit")({ preventDefault() {} });
+
+  submit();
+
+  assert.equal(element.open, true, "the invalid submit must not close and discard the dialog");
+  assert.equal(element.form, form, "the same form remains available for correction");
+  assert.equal(form.values.expiresInMinutes, "1440");
+  assert.equal(form.values.maxViews, "0");
+  assert.equal(form.values.maxDownloads, "9");
+  assert.equal(requests.length, 0, "an empty permission set must not reach the API");
+  assert.deepEqual(toasts, [["Escolha pelo menos uma permissão para o link.", "error"]]);
+
+  form.values.permissions = ["preview"];
+  submit();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(requests.length, 1, "the corrected form is submitted once");
+  assert.equal(requests[0].path, "/share/capabilities");
+  assert.equal(requests[0].body.expiresInMinutes, 1440);
+  assert.equal(requests[0].body.maxViews, 0);
+  assert.equal(requests[0].body.maxDownloads, 9);
+  assert.deepEqual(requests[0].body.permissions, ["preview"]);
+  assert.match(element.innerHTML, /Link criado/);
+
+  element.close("cancel");
+  await creation;
+  assert.deepEqual(errors, []);
 });
 
 test("a delayed public-share list cannot send DELETE for an open folder confirmation", async () => {

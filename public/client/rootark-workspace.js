@@ -752,13 +752,15 @@
         '<label class="field-row"><span>Visualizações máximas (0 = ilimitadas)</span><input class="field" name="maxViews" type="number" min="0" max="1000" step="1" value="1" required></label>' +
         '<label class="field-row"><span>Downloads máximos (0 = ilimitados)</span><input class="field" name="maxDownloads" type="number" min="0" max="1000" step="1" value="1" required></label>' +
         '<label class="field-row"><span>Senha opcional</span><input class="field" name="password" type="password" autocomplete="new-password"></label>',
+      validate: (formElement) => {
+        if (formElement.querySelectorAll('input[name="permissions"]:checked').length) return true;
+        ui.toast("Escolha pelo menos uma permissão para o link.", "error");
+        return false;
+      },
     });
     if (!form) return;
     const permissions = form.getAll("permissions").map((value) => String(value));
-    if (!permissions.length) {
-      ui.toast("Escolha pelo menos uma permissão para o link.", "error");
-      return;
-    }
+    if (!permissions.length) return;
     const payload = {
       name,
       folderId,
