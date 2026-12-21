@@ -6,6 +6,7 @@ const http = require("node:http");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
+const { publicLinkEntryStorageKey, publicLinkStorageKey } = require("../db/capabilityTokenStorage");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 const { publicShareEntryKey, readPublicShareLink } = require("./support/publicShareJson");
 
@@ -153,7 +154,8 @@ function setLinkPermissions(mode, dataDir, token, permissions) {
     const Database = require("better-sqlite3");
     const db = new Database(path.join(dataDir, "rootark.sqlite"));
     try {
-      db.prepare("UPDATE public_links SET permissions_json = ? WHERE token = ?").run(JSON.stringify(permissions), token);
+      db.prepare("UPDATE public_links SET permissions_json = ? WHERE token = ?")
+        .run(JSON.stringify(permissions), publicLinkStorageKey(token));
     } finally {
       db.close();
     }
@@ -172,7 +174,7 @@ function revokeStoredLink(mode, dataDir, token) {
     const Database = require("better-sqlite3");
     const db = new Database(path.join(dataDir, "rootark.sqlite"));
     try {
-      db.prepare("DELETE FROM public_links WHERE token = ?").run(token);
+      db.prepare("DELETE FROM public_links WHERE token = ?").run(publicLinkStorageKey(token));
     } finally {
       db.close();
     }
@@ -195,6 +197,30 @@ function passwordPost(port, origin, token, password) {
     body: payload,
   });
 }
+
+test("issue 392 F023 migrates legacy JSON token keys while preserving existing URLs", { timeout: 60_000 }, async (t) => {
+  const { publicPost, legacyToken, dataDir } = await startFixture(t, "json");
+  const access = await publicPost(legacyToken, "view");
+  assert.equal(access.status, 200, "the previously issued URL remains usable");
+
+  const links = JSON.parse(fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8"));
+  const storageKey = publicLinkStorageKey(legacyToken);
+  assert.ok(/^L[a-f0-9]{64}$/.test(storageKey || ""), "legacy share tokens map to one-way storage verifiers");
+  assert.equal(Object.hasOwn(links, storageKey), true, "the migrated link remains available by its verifier");
+  assert.equal(Object.hasOwn(links, legacyToken), false, "the raw legacy token is removed from JSON storage");
+  assert.equal(links[storageKey].views, 1, "migration preserves and updates link counters");
+});
+
+test("issue 392 F023 share-creation audit records omit bearer tokens", { timeout: 60_000 }, async (t) => {
+  const { authed, dataDir } = await startFixture(t, "json");
+  const created = await authed("/share", { name: FILE_NAME, folderId: "root", expiresInMinutes: 60 });
+  assert.equal(created.status, 201, "the fixture can create a share");
+  const token = JSON.parse(created.body).token;
+  const audit = JSON.parse(fs.readFileSync(path.join(dataDir, "audit-logs.json"), "utf8"));
+  const event = audit.logs.find((entry) => entry.eventType === "share.created");
+  assert.ok(event, "share creation remains auditable");
+  assert.equal(JSON.stringify(event).includes(token), false, "the audit event omits the bearer token");
+});
 
 for (const mode of ["json", "sqlite"]) {
   test(`share link permissions are enforced per operation (${mode} storage)`, { timeout: 60_000 }, async (t) => {

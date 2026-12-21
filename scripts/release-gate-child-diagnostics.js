@@ -11,6 +11,25 @@ const EXIT = (status) => Number.isInteger(status) && status >= 0 && status <= 25
   ? String(status) : "unknown";
 const SIGNALS = new Set(["SIGABRT", "SIGINT", "SIGKILL", "SIGQUIT", "SIGSEGV", "SIGTERM", "SIGBREAK"]);
 const SPAWN_ERRORS = new Set(["EACCES", "EAGAIN", "EINTR", "EMFILE", "ENOBUFS", "ENOENT", "ENOMEM", "EPERM", "ETIMEDOUT", "EPIPE"]);
+const AUDIT_READ_ERROR_TYPES = new Set(["NONE", "OTHER", "Error", "AggregateError", "AssertionError",
+  "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"]);
+const AUDIT_READ_ERROR_CODES = new Set(["NONE", "OTHER", "ERR_ASSERTION", "ERR_TEST_FAILURE", "SQLITE_BUSY",
+  "SQLITE_LOCKED", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ECONNRESET", "ERR_DLOPEN_FAILED",
+  "MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "AUDIT_INTEGRITY_FAILED",
+  "AUDIT_HMAC_KEY_INVALID"]);
+function isSafeAuditReadErrorCode(code) {
+  return AUDIT_READ_ERROR_CODES.has(code)
+    || /^(?:SQLITE_[A-Z0-9_]{1,40}|ERR_[A-Z0-9_]{2,40}|E[A-Z0-9_]{2,20})$/.test(code);
+}
+const AUDIT_READ_ERROR_HINTS = new Set(["NONE", "OTHER", "SQLITE_BUSY", "WINDOWS_ACL_TIMEOUT", "WINDOWS_ACL_REJECTED",
+  "WINDOWS_ACL_UNTRUSTED_PATH", "AUDIT_JOURNAL_MISSING", "AUDIT_JOURNAL_DURABILITY", "AUDIT_JOURNAL_FILE_INVALID",
+  "AUDIT_RESTORE_GUARD", "AUDIT_LEGACY_READ", "AUDIT_FILE_VERIFY", "WINDOWS_ACL_CHECK", "AUDIT_SCHEMA_VERIFY",
+  "AUDIT_JOURNAL_OPEN", "AUDIT_DEFER", "MAIN_DATABASE_OPEN"]);
+const AUDIT_READ_PHASES = new Set(["UNKNOWN", "STARTUP", "LOAD_DATABASE", "ENSURE_PENDING_JOURNAL",
+  "WRITE_STARTED_MARKER", "WAIT_FOR_GO", "DEFER_AUDIT", "WRITE_DEFER_RETURNED", "WRITE_BLOCKED_MARKER",
+  "WAIT_FOR_READER", "RETRY_DEFER", "APPEND_AUDIT", "WRITE_DONE_MARKER", "CLOSE_DATABASE"]);
+const AUDIT_READ_FILE_STATES = new Set(["NONE", "SAFE", "UNKNOWN", "DB_NOT_FILE", "DB_SYMLINK", "DB_LINK_COUNT",
+  "RECORD_UNAVAILABLE", "WAL_NOT_FILE", "WAL_SYMLINK", "WAL_LINK_COUNT", "SHM_NOT_FILE", "SHM_SYMLINK", "SHM_LINK_COUNT"]);
 const FOOTER_COUNT = /^# (tests|pass|fail|cancelled|skipped|todo) (0|[1-9][0-9]{0,6})$/;
 const PLAN = /^1\.\.(0|[1-9][0-9]{0,6})$/;
 const PROGRESS = /^(?:ok|not ok) ([1-9][0-9]{0,6}) - /;
@@ -155,6 +174,28 @@ function summarizeUnrecognizedChild(child = {}) {
   return `CHILD_DIAG_V1 exit=${exit} signal=${signal} spawn=${spawn} footer=${footer} progress=${progress} reporter=${reporter} hint=${hint} failCount=${failCount} failTop=${boundedOrdinals(failedTop)} failNested=${boundedOrdinals(failedNested)} window=${sampled ? "sampled" : "complete"}`;
 }
 
+function summarizeIssue392AuditReadDiagnostic(child = {}) {
+  const stdout = typeof child.stdout === "string" ? child.stdout : "";
+  if (child.status === 0 || stdout.length > 16 * 1024 * 1024) return "";
+  const marker = /(?:^|\r?\n)[ \t]*#?[ \t]*ROOTARK_ISSUE392_AUDIT_READ_V1 stage=(writer_startup|reader_ready|writer_outcome) child=(writer|reader) exit=(none|0|[1-9][0-9]{0,9}) signal=(none|present) errorType=([A-Za-z]+) errorCode=([A-Z0-9_]+) errorHint=([A-Z0-9_]+) fileState=(NONE|SAFE|UNKNOWN|RECORD_UNAVAILABLE|DB_NOT_FILE|DB_SYMLINK|DB_LINK_COUNT|WAL_NOT_FILE|WAL_SYMLINK|WAL_LINK_COUNT|SHM_NOT_FILE|SHM_SYMLINK|SHM_LINK_COUNT) fileLinks=(none|0|[1-9][0-9]{0,5}) stateReads=(none|0|[1-9][0-9]{0,6}) paused=(none|0|1) phase=(UNKNOWN|STARTUP|LOAD_DATABASE|ENSURE_PENDING_JOURNAL|WRITE_STARTED_MARKER|WAIT_FOR_GO|DEFER_AUDIT|WRITE_DEFER_RETURNED|WRITE_BLOCKED_MARKER|WAIT_FOR_READER|RETRY_DEFER|APPEND_AUDIT|WRITE_DONE_MARKER|CLOSE_DATABASE) frame=(none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6}|eval:[1-9][0-9]{0,6})(?=\r?\n|$)/.exec(stdout);
+  if (!marker) return "";
+  const [, stage, childName, rawExit, signal, rawErrorType, rawErrorCode, rawErrorHint, rawFileState, rawFileLinks, rawStateReads, paused, phase, frame] = marker;
+  if (((stage === "writer_startup" || stage === "writer_outcome") && childName !== "writer")
+    || (stage === "reader_ready" && childName !== "reader")) return "";
+  const exitCode = rawExit === "none" ? "none" : Number(rawExit);
+  const fileLinks = rawFileLinks === "none" ? "none" : Number(rawFileLinks);
+  const stateReads = rawStateReads === "none" ? "none" : Number(rawStateReads);
+  if ((exitCode !== "none" && (!Number.isSafeInteger(exitCode) || exitCode > 0xffffffff))
+    || (fileLinks !== "none" && (!Number.isSafeInteger(fileLinks) || fileLinks > 999999))
+    || (stateReads !== "none" && (!Number.isSafeInteger(stateReads) || stateReads > 999999))) return "";
+  const errorType = AUDIT_READ_ERROR_TYPES.has(rawErrorType) ? rawErrorType : "OTHER";
+  const errorCode = isSafeAuditReadErrorCode(rawErrorCode) ? rawErrorCode : "OTHER";
+  const errorHint = AUDIT_READ_ERROR_HINTS.has(rawErrorHint) ? rawErrorHint : "OTHER";
+  const fileState = AUDIT_READ_FILE_STATES.has(rawFileState) ? rawFileState : "UNKNOWN";
+  const safePhase = AUDIT_READ_PHASES.has(phase) ? phase : "UNKNOWN";
+  return `AUDIT_READ_CHILD_V1 stage=${stage} child=${childName} exit=${exitCode} signal=${signal} errorType=${errorType} errorCode=${errorCode} errorHint=${errorHint} fileState=${fileState} fileLinks=${fileLinks} stateReads=${stateReads} paused=${paused} phase=${safePhase} frame=${frame}`;
+}
+
 // Optional failed-child identity hints. Reuse the canonical Windows recorder's
 // existing 96-bit SHA-256 name/path digests and finite error categories, but
 // NEVER forward untrusted TAP titles, paths, exception text, stdout or stderr.
@@ -176,6 +217,7 @@ function summarizeFailedChildTests(child = {}) {
   let cursor = marker.index;
   let lines = 0;
   let incomplete = false;
+  const auditReadDiagnostic = summarizeIssue392AuditReadDiagnostic(child);
   while (cursor < stdout.length && lines < 200000) {
     const newline = stdout.indexOf("\n", cursor);
     const end = newline < 0 ? stdout.length : newline;
@@ -200,9 +242,9 @@ function summarizeFailedChildTests(child = {}) {
         + ` subtests=${tracker.state.subtests}`
         + ` lastResultSha256=${tracker.state.lastResultHash}`
         + ` lastSubtestSha256=${tracker.state.lastSubtestHash}`
-        + " hintOnly=1").slice(0, 180);
+        + " hintOnly=1" + (auditReadDiagnostic ? `\n${auditReadDiagnostic}` : "")).slice(0, 3000);
     }
-    return "";
+    return auditReadDiagnostic;
   }
   const backupRestoreFailure = safe.some((line) =>
     line.includes(`nameSha256=${BACKUP_RESTORE_TEST_NAME_HASH}`)
@@ -211,6 +253,7 @@ function summarizeFailedChildTests(child = {}) {
   return (`CHILD_FAIL_HASH_V1 observed=${tracker.state.failures}`
     + ` hints=${safe.length} incomplete=${incomplete ? 1 : 0}\n`
     + safe.join("\n")
+    + (auditReadDiagnostic ? `\n${auditReadDiagnostic}` : "")
     + (backupRestoreOutput ? `\n${backupRestoreOutput}` : "")).slice(0, backupRestoreOutput ? 10_000 : 3000);
 }
 

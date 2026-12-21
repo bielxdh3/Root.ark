@@ -9,7 +9,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 const { capabilityStorageKey } = require("../db/capabilityTokenStorage");
-const { publicShareEntryKey, publicShareTokenDigest, readPublicShareLink } = require("./support/publicShareJson");
+const { publicShareEntryKey, publicShareJsonKey, publicShareTokenDigest, readPublicShareLink } = require("./support/publicShareJson");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -30,7 +30,11 @@ function getReportedPort(output) {
 
 function request(port, requestPath, { method = "GET", headers = {}, body = "", signal } = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, path: requestPath, method, headers, signal }, (res) => {
+    const req = http.request({
+      host: "127.0.0.1", port, path: requestPath, method, headers, signal,
+      // Node 22's global agent pools keep-alive sockets, which race this short-lived child server's idle close.
+      agent: false,
+    }, (res) => {
       const chunks = [];
       res.on("data", (chunk) => chunks.push(chunk));
       res.on("end", () => {
@@ -218,9 +222,11 @@ test("legacy share viewer cookie remains usable after its view quota is consumed
   const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
   const linksPath = path.join(dataDir, "public-links.json");
   const links = JSON.parse(fs.readFileSync(linksPath, "utf8"));
-  links[legacyToken].views = 1;
-  links[legacyToken].maxViews = 1;
-  links[legacyToken].activeViewers = { [viewerId]: { createdAt, expiresAt } };
+  const legacyEntryKey = publicShareEntryKey(links, legacyToken);
+  assert.ok(legacyEntryKey, "the legacy fixture must be located through its current storage key");
+  links[legacyEntryKey].views = 1;
+  links[legacyEntryKey].maxViews = 1;
+  links[legacyEntryKey].activeViewers = { [viewerId]: { createdAt, expiresAt } };
   fs.writeFileSync(linksPath, JSON.stringify(links));
 
   const response = await publicPost(legacyToken, "view", `rootark_share_${legacyToken}=${viewerId}`);
@@ -246,11 +252,11 @@ test("legacy JSON share writes persist token digests, not bearer keys", {
   const persisted = fs.readFileSync(path.join(dataDir, "public-links.json"), "utf8");
   const entries = JSON.parse(persisted);
   assert.equal(Object.hasOwn(entries, token), false);
-  assert.ok(Object.hasOwn(entries, publicShareId(token)));
+  assert.ok(Object.hasOwn(entries, publicShareJsonKey(token)));
   assert.equal(persisted.includes(token), false,
     "new public-share bearer values must not be stored in the JSON compatibility file");
-  assert.equal(Object.hasOwn(entries, publicShareId(legacyToken)), true,
-    "a write must migrate existing legacy bearer keys to opaque digests");
+  assert.equal(Object.hasOwn(entries, publicShareJsonKey(legacyToken)), true,
+    "a write must migrate existing legacy bearer keys to domain-separated opaque storage keys");
 });
 
 test("public-share rate limits use separate operation buckets", {
@@ -410,7 +416,10 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
         ROOTARK_TEST_SHARE_PAUSE_RELEASE: pauseRelease } : {}),
     NODE_ENV: options.nodeEnv || "test", UPLOAD_SCAN_ENABLED: "true",
     UPLOAD_SCAN_PROVIDER: options.nodeEnv === "production" ? "clamav" : "disabled",
-    CLOUD_STORAGE_PROVIDER: "local", ROOTARK_DEV_BOOTSTRAP_DEFAULTS: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") };
+    CLOUD_STORAGE_PROVIDER: "local", ROOTARK_DEV_BOOTSTRAP_DEFAULTS: "true",
+    ...(options.nodeEnv === "production"
+      ? { AUDIT_HMAC_KEY: crypto.randomBytes(48).toString("base64url") } : {}),
+    JWT_SECRET: crypto.randomBytes(48).toString("base64url") };
   if (options.nodeEnv === "production") env.ROOTARK_BOOTSTRAP_USERS_FROM_SEED = "true";
   for (const key of Object.keys(env)) if (/^(AWS_|GOOGLE_DRIVE_)/.test(key)) delete env[key];
   delete env.TRUSTED_PROXIES;

@@ -12,8 +12,8 @@ function publicShareJsonKey(tokenOrKey) {
   const value = String(tokenOrKey || "");
   const unmarked = value.startsWith("$") ? value.slice(1) : value;
   if (/^C[a-f0-9]{47}$/.test(unmarked)) return publicLinkStorageKey(unmarked);
-  if (/^[a-f0-9]{48}$/i.test(unmarked)) return publicShareTokenDigest(unmarked);
-  if (/^[a-f0-9]{64}$/.test(unmarked) || /^C[a-f0-9]{64}$/.test(unmarked)) return unmarked;
+  if (/^[a-f0-9]{48}$/i.test(unmarked)) return publicLinkStorageKey(unmarked) || publicShareTokenDigest(unmarked);
+  if (/^(?:L|C)?[a-f0-9]{64}$/.test(unmarked)) return unmarked;
   return null;
 }
 
@@ -24,6 +24,10 @@ function publicShareEntryKey(entries, token) {
   const markedKey = `$${token}`;
   if (Object.hasOwn(entries, markedKey)) return markedKey;
   if (Object.hasOwn(entries, token)) return token;
+  const storageKey = publicLinkStorageKey(token);
+  if (storageKey && Object.hasOwn(entries, storageKey)) return storageKey;
+  const legacyDigest = /^[a-f0-9]{48}$/i.test(token || "") ? publicShareTokenDigest(token) : null;
+  if (legacyDigest && Object.hasOwn(entries, legacyDigest)) return legacyDigest;
   return Object.hasOwn(entries, jsonKey) ? jsonKey : null;
 }
 

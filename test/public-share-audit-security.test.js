@@ -14,7 +14,8 @@ const { spawn } = require("node:child_process");
 const vm = require("node:vm");
 const test = require("node:test");
 const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
-const { publicShareTokenDigest, readPublicShareLink } = require("./support/publicShareJson");
+const { publicLinkEntryStorageKey, publicLinkStorageKey } = require("../db/capabilityTokenStorage");
+const { publicShareJsonKey, publicShareTokenDigest, readPublicShareLink } = require("./support/publicShareJson");
 
 const ROOT = path.resolve(__dirname, "..");
 const SERVER = path.join(ROOT, "server.js");
@@ -50,6 +51,12 @@ function request(port, requestPath, method = "GET", headers = {}, body = "", opt
     req.once("error", reject);
     req.end(body);
   });
+}
+
+function readStoredPublicLink(filePath, token) {
+  const entries = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  const storageKey = publicLinkStorageKey(token);
+  return storageKey && Object.hasOwn(entries, storageKey) ? entries[storageKey] : null;
 }
 
 function runSharePageScript(page, fetchImpl, setTimeoutImpl = setTimeout) {
@@ -281,10 +288,12 @@ test("SQLite mode preserves counted access for a JSON-fallback public link", { t
   const Database = require("better-sqlite3");
   const database = new Database(databasePath);
   try {
-    const previewMetadata = JSON.parse(database.prepare("SELECT metadata_json FROM public_links WHERE token = ?").get(previewToken).metadata_json);
+    const previewMetadata = JSON.parse(database.prepare("SELECT metadata_json FROM public_links WHERE token = ?")
+      .get(publicLinkStorageKey(previewToken)).metadata_json);
     assert.equal(previewMetadata.downloads, 1);
     assert.equal(previewMetadata.activeViewers[previewCookie.split("=", 2)[1]].downloadCounted, true);
-    database.prepare("UPDATE public_links SET revoked_at = ? WHERE token = ?").run(new Date().toISOString(), token);
+    database.prepare("UPDATE public_links SET revoked_at = ? WHERE token = ?")
+      .run(new Date().toISOString(), publicLinkStorageKey(token));
   } finally {
     database.close();
   }
@@ -1107,8 +1116,9 @@ test("public-share audit logs correlate by token digest without storing the bear
   assert.equal(readPublicShare(publicLinksPath, protectedPreviewToken).downloads, 1, "same-origin preview remains available and consumes the quota");
   const changedSharePasswordHash = bcrypt.hashSync("rotated-fixture-password", 4);
   const linksAfterPasswordRotation = JSON.parse(fs.readFileSync(publicLinksPath, "utf8"));
-  const protectedPreviewKey = Object.hasOwn(linksAfterPasswordRotation, protectedPreviewToken)
-    ? protectedPreviewToken : opaqueShareCookieId(protectedPreviewToken);
+  const protectedPreviewKey = publicShareJsonKey(protectedPreviewToken);
+  assert.ok(Object.hasOwn(linksAfterPasswordRotation, protectedPreviewKey),
+    "the share password rotation fixture must find the migrated storage key");
   linksAfterPasswordRotation[protectedPreviewKey].passwordHash = changedSharePasswordHash;
   fs.writeFileSync(publicLinksPath, JSON.stringify(linksAfterPasswordRotation));
   const stalePasswordSessionAccess = await request(port, "/share/" + protectedPreviewToken + "/password", "POST", {

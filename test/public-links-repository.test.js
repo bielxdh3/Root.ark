@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { publicLinkStorageKey } = require("../db/capabilityTokenStorage");
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-public-link-quota-"));
 const databasePath = path.join(directory, "rootark.sqlite");
@@ -168,15 +169,18 @@ test("SQLite enforces public share view and download limits across concurrent pr
     assert.equal(secondReadOverlapped, false, "another process cannot read the quota before the first read-update transaction commits");
     assert.deepEqual(outcomes.map((outcome) => outcome.status).sort(), ["limit", "ok"]);
     repository.savePublicLinks(staleSnapshot);
-    const row = getDb().prepare("SELECT views, metadata_json FROM public_links WHERE token = ?").get(token);
+    const row = getDb().prepare("SELECT views, metadata_json FROM public_links WHERE token = ?")
+      .get(publicLinkStorageKey(token));
     const stored = JSON.parse(row.metadata_json);
     assert.equal(row.views, kind === "view" ? 1 : 0);
     assert.equal(stored.downloads, kind === "download" ? 1 : 0);
     repository.savePublicLinks({});
-    assert.equal(repository.loadPublicLinks()[token], undefined, "omitting a token still removes the public link");
+    assert.equal(repository.loadPublicLinks()[publicLinkStorageKey(token)], undefined,
+      "omitting a token still removes the public link");
     assert.equal(repository.getRecordedPublicLinkTokens([token]).has(token), true, "removed shares retain a tombstone against stale JSON fallback");
     repository.savePublicLinks(staleSnapshot);
-    assert.equal(repository.loadPublicLinks()[token], undefined, "a stale active snapshot cannot reactivate a revoked share");
+    assert.equal(repository.loadPublicLinks()[publicLinkStorageKey(token)], undefined,
+      "a stale active snapshot cannot reactivate a revoked share");
   }
 
   const prototypeToken = "f".repeat(48);

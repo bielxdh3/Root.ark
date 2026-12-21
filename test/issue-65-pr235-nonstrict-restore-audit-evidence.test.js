@@ -118,8 +118,9 @@ const makeEvent = (id, eventType = "auth.login.failed") => ({
         .run(JSON.stringify(makeEvent("A-before-backup", "auth.login.success")), "A-before-backup");
     } finally { journal.close(); }
   } else if (scenario === "late-divergent") {
-    getDb().prepare("UPDATE audit_logs SET event_type=? WHERE id=?")
-      .run("auth.login.success", "A-before-backup");
+    assert.throws(() => audit.saveAuditLogs({ logs: [makeEvent("A-before-backup", "auth.login.success")] }),
+      /collision|divergent/i, "a late conflicting ID must be rejected without changing acknowledged evidence");
+    audit.deferAuditLog(makeEvent("B-after-backup"));
   } else if (scenario === "oversized") {
     audit.saveAuditLogs({ logs: [{ ...makeEvent("B-after-backup"),
       details: { payload: "Z".repeat(70 * 1024) } }] });
@@ -133,7 +134,7 @@ const makeEvent = (id, eventType = "auth.login.failed") => ({
       assert.ok(getDb().prepare("SELECT id FROM audit_logs WHERE id=?").get("B-after-backup"));
     }
   }
-  const negative = attack || ["divergent", "late-divergent", "oversized"].includes(scenario);
+  const negative = attack || ["divergent", "oversized"].includes(scenario);
   const expectedId = scenario.includes("divergent") ? "A-before-backup" : "B-after-backup";
   assert.ok(audit.loadAuditLogs().logs.some(({ id }) => id === expectedId));
   let destructive = 0;
@@ -207,6 +208,10 @@ const makeEvent = (id, eventType = "auth.login.failed") => ({
     const evidence = audit.loadAllAuditEvidenceForRestore().map(({ log }) => log);
     assert.equal(evidence.filter(({ id }) => id === "B-after-backup").length, 1,
       "acknowledged event B must survive whole SQLite restore in one durable record");
+    if (scenario === "late-divergent") {
+      assert.equal(evidence.find(({ id }) => id === "A-before-backup")?.eventType, "auth.login.failed",
+        "rejected late collision must preserve the acknowledged event through restore");
+    }
     if (!scenario.startsWith("late")) {
       assert.equal(evidence.filter(({ id }) => id === "A-before-backup").length, 1,
         "restored selected evidence must not be duplicated in history");

@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { capabilityStorageKey } = require("../db/capabilityTokenStorage");
+const { capabilityStorageKey, publicLinkStorageKey } = require("../db/capabilityTokenStorage");
 const { publicShareJsonKey, publicShareEntryKey, publicShareTokenDigest } = require("./support/publicShareJson");
 
 test("capability JSON lookup prefers the reserved C prefix over legacy hex tokens", () => {
@@ -25,8 +25,12 @@ test("marker-prefixed in-memory updates take precedence over a persisted snapsho
   assert.equal(entries[publicShareEntryKey(entries, token)], current);
 });
 
-test("legacy JSON lookup continues to use a SHA-256 token digest", () => {
+test("legacy JSON writes use a domain-separated verifier and read prior SHA-256 entries", () => {
   const token = "b".repeat(48);
+  const storageKey = publicLinkStorageKey(token);
+  const previousDigest = publicShareTokenDigest(token);
 
-  assert.equal(publicShareJsonKey(token), publicShareTokenDigest(token));
+  assert.equal(publicShareJsonKey(token), storageKey);
+  assert.equal(publicShareEntryKey({ [storageKey]: { version: "current" } }, token), storageKey);
+  assert.equal(publicShareEntryKey({ [previousDigest]: { version: "previous" } }, token), previousDigest);
 });

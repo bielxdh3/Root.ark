@@ -2,7 +2,6 @@ const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
-const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
@@ -14,18 +13,7 @@ const SERVER = path.join(ROOT, "server.js");
 const MIGRATIONS = path.join(ROOT, "db", "migrations");
 const SEARCH_INDEX = path.join(ROOT, "repositories", "fileSearchIndexRepository");
 
-function getUnusedPort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const port = server.address().port;
-      server.close((error) => error ? reject(error) : resolve(port));
-    });
-  });
-}
-
-function request(port, requestPath, { method = "GET", headers = {}, body = "" } = {}) {
+function request(port, requestPath, { method = "GET", headers = {}, body = "", timeoutMs = 10_000 } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: "127.0.0.1", port, path: requestPath, method, headers }, (res) => {
       let responseBody = "";
@@ -33,21 +21,20 @@ function request(port, requestPath, { method = "GET", headers = {}, body = "" } 
       res.on("data", (chunk) => { responseBody += chunk; });
       res.on("end", () => resolve({ status: res.statusCode, body: responseBody, headers: res.headers }));
     });
-    req.setTimeout(10_000, () => req.destroy(new Error("request timed out")));
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`request timed out: ${method} ${requestPath}`)));
     req.once("error", reject);
     req.end(body);
   });
 }
 
-async function waitForServer(port, child, outputTail) {
+async function waitForServer(child, outputTail) {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) {
       throw new Error(`disposable search server exited before listening: ${describeChildExit(child, outputTail)}`);
     }
-    try {
-      if ((await request(port, "/login.html")).status === 200) return;
-    } catch {}
+    const match = outputTail.text().match(/Servidor rodando em http:\/\/(?:\[[^\]]+\]|[^:\s]+):(\d+)/);
+    if (match) return Number(match[1]);
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
   throw new Error(`disposable search server did not listen: ${describeChildExit(child, outputTail)}`);
@@ -59,7 +46,8 @@ function stop(child) {
   return new Promise((resolve) => child.once("exit", resolve));
 }
 
-test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous requests", { timeout: 45_000 }, async (t) => {
+test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous requests",
+  { timeout: process.platform === "win32" ? 90_000 : 45_000 }, async (t) => {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-issue-63-search-http-"));
   const dataDir = path.join(sandbox, "data");
   const uploadsDir = path.join(sandbox, "uploads");
@@ -93,6 +81,7 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
     ROOTARK_DEV_BOOTSTRAP_USER_PASSWORD: userPassword,
     TOTP_POLICY: "optional",
     JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
+    AUDIT_HMAC_KEY: crypto.randomBytes(48).toString("base64url"),
     TRUSTED_PROXIES: "",
   };
 
@@ -110,23 +99,22 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
     `require(${JSON.stringify(SEARCH_INDEX)}).upsert('root', ${JSON.stringify(fileName)});`,
     `require(${JSON.stringify(SEARCH_INDEX)}).upsert('root', ${JSON.stringify(protectedName)});`,
   ].join("\n");
-  const secrets = [adminPassword, userPassword, baseEnv.JWT_SECRET, sandbox, ROOT];
+  const secrets = [adminPassword, userPassword, baseEnv.JWT_SECRET, baseEnv.AUDIT_HMAC_KEY, sandbox, ROOT];
   const seeded = spawnSync(process.execPath, ["-e", seed], { encoding: "utf8", env: baseEnv, windowsHide: true });
   const seedOutput = createRedactedOutputTail({ secrets });
   seedOutput.push(`${seeded.stdout || ""}${seeded.stderr || ""}`);
   assert.equal(seeded.status, 0, `disposable SQLite FTS fixture must initialize\n${seedOutput.text()}`);
 
-  const port = await getUnusedPort();
   child = spawn(process.execPath, [SERVER], {
     cwd: sandbox,
-    env: { ...baseEnv, PORT: String(port) },
+    env: { ...baseEnv, PORT: "0" },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
   const serverOutput = createRedactedOutputTail({ secrets });
   child.stdout.on("data", (chunk) => serverOutput.push(chunk));
   child.stderr.on("data", (chunk) => serverOutput.push(chunk));
-  await waitForServer(port, child, serverOutput);
+  const port = await waitForServer(child, serverOutput);
 
   const anonymous = await request(port, "/files/search?folderId=root&q=ordinary");
   assert.equal(anonymous.status, 401, anonymous.body);
@@ -136,12 +124,14 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
     method: "POST",
     headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(loginBody)) },
     body: loginBody,
+    // Hosted Windows CI hit the 30s login request cap; keep the HTTP flow bounded.
+    timeoutMs: process.platform === "win32" ? 60_000 : 10_000,
   });
   assert.equal(login.status, 200, login.body);
   const cookie = login.headers["set-cookie"].map((value) => value.split(";", 1)[0]).join("; ");
 
   const matching = await request(port, "/files/search?folderId=root&q=ordinary", { headers: { cookie } });
-  assert.equal(matching.status, 200, matching.body);
+  assert.equal(matching.status, 200, `${matching.body}\n${serverOutput.text()}`);
   assert.deepEqual(JSON.parse(matching.body).map((file) => file.name), [fileName]);
 
   const unmatched = await request(port, "/files/search?folderId=root&q=absentphrase", { headers: { cookie } });

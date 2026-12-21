@@ -7,6 +7,7 @@ const test = require("node:test");
 
 const workflow = fs.readFileSync(path.join(__dirname,
   "../.github/workflows/security-regression.yml"), "utf8");
+const pinnedNodeVersion = fs.readFileSync(path.join(__dirname, "../.nvmrc"), "utf8").trim();
 
 function windowsJobs(yaml) {
   const jobs = new Map();
@@ -28,10 +29,12 @@ function assertDualGate(yaml) {
   const canonical = jobs.get("windows-canonical-suite")?.join("\n");
   const aggregate = jobs.get("windows-validation")?.join("\n");
   assert.ok(release && shards && canonical && aggregate, "release, both canonical shards and both aggregators required");
+  assert.match(pinnedNodeVersion, /^22\.\d+\.\d+$/,
+    "the exact Node 22 patch used by hosted validation must stay pinned");
   assert.match(release, /runs-on:\s*windows-2022/);
   assert.match(shards, /runs-on:\s*windows-2022/);
   for (const job of [release, shards]) {
-    assert.match(job, /node-version:\s*22/);
+    assert.match(job, /node-version-file:\s*\.nvmrc/);
     assert.match(job, /run:\s*npm ci/);
   }
   assert.match(release, /timeout-minutes:\s*120/,
@@ -79,6 +82,8 @@ test("configuration gate fails closed when canonical job or aggregator is droppe
 test("configuration gate fails closed on single-needs and omitted Edge probe", () => {
   assert.throws(() => assertDualGate(workflow.replace(
     "needs: [windows-release-gate, windows-canonical-suite]", "needs: [windows-release-gate]")));
+  assert.throws(() => assertDualGate(workflow.replaceAll(
+    "node-version-file: .nvmrc", "node-version: 24")));
   assert.throws(() => assertDualGate(workflow.replace(
     "node scripts/validate-edge-e2e.js --probe", "echo no-edge-probe")));
 });

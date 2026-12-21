@@ -62,12 +62,16 @@ const {
   quotaAccountKeyMayBelongToUsername,
 } = require("./services/chunkUploadQuota");
 const dbConfig = require("./db");
-const { publicLinkStorageKey } = require("./db/capabilityTokenStorage");
 const { runMigrations } = require("./db/migrations");
 const usersRepository = require("./repositories/usersRepository");
 const foldersRepository = require("./repositories/foldersRepository");
 const pendingUploadsRepository = require("./repositories/pendingUploadsRepository");
 const publicLinksRepository = require("./repositories/publicLinksRepository");
+const {
+  migratePublicLinkEntries,
+  publicLinkEntryStorageKey,
+  publicLinkStorageKey,
+} = require("./db/capabilityTokenStorage");
 const filePermissionsRepository = require("./repositories/filePermissionsRepository");
 const fileExpirationsRepository = require("./repositories/fileExpirationsRepository");
 const fileVersionsRepository = require("./repositories/fileVersionsRepository");
@@ -80,6 +84,13 @@ const restoreService = require("./services/restoreService");
 const restoreProviderOrphans = require("./services/restoreProviderOrphans");
 const { getUploadQuarantineDir } = require("./src/quarantine-paths");
 const { createRestoreRequestGate } = require("./services/restoreRequestGate");
+const { mountApiRequestGuards, shouldSkipApiRequestRateLimit } = require("./services/apiRequestGuards");
+const { createJsonBodyParser } = require("./src/services/jsonBodyParser");
+const {
+  createHttpErrorHandler,
+  createHttpNotFoundHandler,
+  respondWithSafeError,
+} = require("./src/services/httpErrorResponse");
 const trashRepository = require("./repositories/trashRepository");
 const fileSearchIndexRepository = require("./repositories/fileSearchIndexRepository");
 const trashService = require("./services/trashService");
@@ -117,7 +128,7 @@ const server = http.createServer(app);
 server.requestTimeout = 5 * 60 * 1000;
 server.headersTimeout = 15 * 1000;
 server.maxConnections = 1000;
-const syncJsonParser = express.json({ limit: "9mb" });
+const syncJsonParser = createJsonBodyParser({ limit: "9mb" });
 // Preserve raw numeric text before JSON.parse rounds fractional quota tokens.
 const capabilityQuotaLexemes = Symbol("capabilityQuotaLexemes");
 function captureCapabilityQuotaLexemes(key, value, context) {
@@ -129,7 +140,7 @@ function captureCapabilityQuotaLexemes(key, value, context) {
   }
   return value;
 }
-const capabilityShareJsonParser = express.json({ reviver: captureCapabilityQuotaLexemes });
+const capabilityShareJsonParser = createJsonBodyParser({ reviver: captureCapabilityQuotaLexemes });
 function parseBoundedNumber(name, fallback, minimum, maximum) {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && Number.isInteger(value) && value >= minimum && value <= maximum ? value : fallback;
@@ -1225,13 +1236,37 @@ function logAnalyticsEvent(type, payload = {}) {
   }
 }
 
+function persistPublicLinksFile(filePath, entries) {
+  const { entries: normalizedEntries } = migratePublicLinkEntries(entries);
+  const serializedEntries = serializePublicLinks(normalizedEntries);
+  const temporaryPath = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
+  const mode = fs.existsSync(filePath) ? fs.statSync(filePath).mode & 0o777 : 0o600;
+  try {
+    fs.writeFileSync(temporaryPath, JSON.stringify(serializedEntries, null, 2), { flag: "wx", mode });
+    renameSyncWithWindowsEpermRetry(temporaryPath, filePath);
+  } catch (error) {
+    try { fs.rmSync(temporaryPath, { force: true }); } catch { /* Preserve the write failure. */ }
+    throw error;
+  }
+  return normalizedEntries;
+}
+
+function loadPublicLinksFile(filePath) {
+  const entries = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+  const migration = migratePublicLinkEntries(entries);
+  return migration.migrated ? persistPublicLinksFile(filePath, migration.entries) : entries;
+}
+
 function publicShareTokenDigest(token) {
   return crypto.createHash("sha256").update(String(token || ""), "utf8").digest("hex");
 }
 
-function publicShareManagementId(tokenOrDigest) {
+function publicShareManagementId(tokenOrDigest, link = null) {
   if (/^C[a-f0-9]{47}$/.test(tokenOrDigest || "")) return null;
   if (/^[a-f0-9]{48}$/i.test(tokenOrDigest || "")) return publicShareTokenDigest(tokenOrDigest);
+  if (/^L[a-f0-9]{64}$/.test(tokenOrDigest || "")) {
+    return /^[a-f0-9]{64}$/.test(link?.managementId || "") ? link.managementId : tokenOrDigest.slice(1);
+  }
   return /^[a-f0-9]{64}$/.test(tokenOrDigest || "") ? tokenOrDigest : null;
 }
 
@@ -1248,8 +1283,8 @@ function publicLinkJsonKey(tokenOrDigest) {
   // Uppercase C is reserved for capabilities; check it before the
   // case-insensitive legacy hexadecimal token pattern.
   if (/^C[a-f0-9]{47}$/.test(unmarked)) return publicLinkStorageKey(unmarked);
-  if (/^[a-f0-9]{48}$/i.test(unmarked)) return publicShareTokenDigest(unmarked);
-  if (/^[a-f0-9]{64}$/.test(unmarked) || /^C[a-f0-9]{64}$/.test(unmarked)) return unmarked;
+  if (/^[a-f0-9]{48}$/i.test(unmarked)) return publicLinkStorageKey(unmarked) || publicShareTokenDigest(unmarked);
+  if (/^(?:L|C)?[a-f0-9]{64}$/.test(unmarked)) return unmarked;
   return null;
 }
 
@@ -1260,6 +1295,12 @@ function publicLinkEntryKey(entries, token) {
   const markedKey = `$${token}`;
   if (Object.hasOwn(entries, markedKey)) return markedKey;
   if (Object.hasOwn(entries, token)) return token;
+  const storageKey = publicLinkStorageKey(token);
+  if (storageKey && Object.hasOwn(entries, storageKey)) return storageKey;
+  if (/^[a-f0-9]{48}$/i.test(token || "")) {
+    const legacyDigest = publicShareTokenDigest(token);
+    if (Object.hasOwn(entries, legacyDigest)) return legacyDigest;
+  }
   return jsonKey && Object.hasOwn(entries, jsonKey) ? jsonKey : null;
 }
 
@@ -1347,9 +1388,8 @@ function serializePublicLinks(entries) {
 }
 
 function writePublicLinksJson(entries) {
-  fs.writeFileSync(PUBLIC_LINKS_FILE, JSON.stringify(serializePublicLinks(entries), null, 2));
+  persistPublicLinksFile(PUBLIC_LINKS_FILE, entries);
 }
-
 function loadPublicLinks() {
   if (shouldUseDatabase()) {
     try {
@@ -1358,7 +1398,7 @@ function loadPublicLinks() {
 
       let fallbackEntries;
       try {
-        fallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
+        fallbackEntries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
       } catch (error) {
         console.error("Falha ao ler links publicos JSON de fallback:", error.message);
         return entries;
@@ -1375,14 +1415,21 @@ function loadPublicLinks() {
         return entries;
       }
       const recordedJsonKeys = new Set([
-        ...Object.keys(entries).map(publicLinkJsonKey).filter(Boolean),
+        ...Object.entries(entries).flatMap(([token, link]) => [
+          publicLinkJsonKey(token), publicShareManagementId(token, link),
+        ]).filter(Boolean),
         ...revokedJsonKeys,
       ]);
       const unrecordedFallbackEntries = Object.fromEntries(
-        Object.entries(fallbackEntries || {}).filter(([token]) => {
-          if (publicLinkStorageKey(token)) return !recordedTokens.has(token);
+        Object.entries(fallbackEntries || {}).filter(([token, link]) => {
+          const managementId = publicShareManagementId(token, link);
+          if (publicLinkStorageKey(token)) {
+            return !recordedTokens.has(token) && !(managementId
+              && (recordedTokens.has(managementId) || recordedJsonKeys.has(managementId)));
+          }
           const jsonKey = publicLinkJsonKey(token);
-          return Boolean(jsonKey && !recordedJsonKeys.has(jsonKey));
+          return Boolean(jsonKey && !recordedJsonKeys.has(jsonKey)
+            && !(managementId && recordedJsonKeys.has(managementId)));
         })
       );
       return { ...unrecordedFallbackEntries, ...entries };
@@ -1392,12 +1439,14 @@ function loadPublicLinks() {
     }
   }
   if (!fs.existsSync(PUBLIC_LINKS_FILE)) return {};
-  return JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
+  return loadPublicLinksFile(PUBLIC_LINKS_FILE);
 }
 
 function loadPublicLinkByToken(token) {
+  const storageKey = publicLinkStorageKey(token);
   const storedCapabilityToken = /^C[a-f0-9]{64}$/.test(token || "");
-  if (!/^[a-f0-9]{48}$/i.test(token || "") && !/^C[a-f0-9]{47}$/.test(token || "") && !storedCapabilityToken) return null;
+  if (!storageKey || (!/^[a-f0-9]{48}$/i.test(token || "")
+    && !/^C[a-f0-9]{47}$/.test(token || "") && !storedCapabilityToken)) return null;
   if (!shouldUseDatabase()) {
     if (storedCapabilityToken) return null;
     return publicLinkEntry(loadPublicLinks(), token);
@@ -1405,9 +1454,9 @@ function loadPublicLinkByToken(token) {
   try {
     const link = publicLinksRepository.getPublicLinkByToken(token);
     if (link || !shouldReadJsonFallback() || !fs.existsSync(PUBLIC_LINKS_FILE)) return link;
-    const fallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
+    const fallbackEntries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
     const entryKey = publicLinkEntryKey(fallbackEntries, token);
-    if (!entryKey) return null;
+    if (!fallbackEntries || typeof fallbackEntries !== "object" || !entryKey) return null;
     // A revoked SQLite row is authoritative over a stale JSON fallback entry.
     return publicLinksRepository.getRecordedPublicLinkTokens([token]).has(token)
       ? null : fallbackEntries[entryKey];
@@ -1419,10 +1468,13 @@ function loadPublicLinkByToken(token) {
 
 function savePublicLinks(entries = {}, options = {}) {
   const nextEntries = entries && typeof entries === "object" ? entries : {};
+  const { entries: normalizedEntries } = migratePublicLinkEntries(nextEntries);
   let removedFallbackEntries = {};
   if (shouldUseDatabase() && shouldReadJsonFallback() && fs.existsSync(PUBLIC_LINKS_FILE)) {
-    const priorFallbackEntries = JSON.parse(fs.readFileSync(PUBLIC_LINKS_FILE, "utf-8"));
-    const activeJsonKeys = new Set(Object.keys(nextEntries).map(publicLinkJsonKey).filter(Boolean));
+    const priorFallbackEntries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
+    const activeJsonKeys = new Set(Object.entries(normalizedEntries).flatMap(([token, link]) => [
+      publicLinkJsonKey(token), publicShareManagementId(token, link),
+    ]).filter(Boolean));
     removedFallbackEntries = Object.fromEntries(
       Object.entries(priorFallbackEntries || {}).filter(([token]) => {
         const jsonKey = publicLinkJsonKey(token);
@@ -1431,17 +1483,19 @@ function savePublicLinks(entries = {}, options = {}) {
     );
   }
   if (shouldUseDatabase()) {
-    const repositoryEntries = Object.fromEntries(new Map(Object.entries(nextEntries).map(([token, link]) => {
+    const repositoryEntries = Object.fromEntries(Object.entries(normalizedEntries).map(([token, link]) => {
       const rawToken = token.startsWith("$") ? token.slice(1) : token;
-      return [rawToken, withSharePasswordSessionTokenTransition(rawToken, link)];
-    })));
+      const managementId = publicShareManagementId(rawToken, link);
+      return [rawToken, withSharePasswordSessionTokenTransition(rawToken, managementId && !link.managementId
+        ? { ...link, managementId } : link)];
+    }));
     publicLinksRepository.savePublicLinks(repositoryEntries, {
       removedEntries: removedFallbackEntries,
       ...(options.capabilityRevocation
         ? { capabilityRevocation: options.capabilityRevocation } : {}),
     });
   }
-  if (shouldWriteLegacyJson()) writePublicLinksJson(nextEntries);
+  if (shouldWriteLegacyJson()) writePublicLinksJson(normalizedEntries);
   broadcastDataChanged("shares");
 }
 
@@ -1570,31 +1624,40 @@ function sanitizeAuditValue(value, maxLength = 500) {
   return String(value).slice(0, maxLength);
 }
 
-function loadAuditLogs(file = AUDIT_LOGS_FILE, strictJson = false) {
-  if (strictJson) return auditRepository.readJsonAuditHistory(path.resolve(file));
+function loadAuditLogs(file = AUDIT_LOGS_FILE, strictJson = false, options = {}) {
+  const forAppend = options.forAppend === true;
+  const withAppendSource = (entries, legacyJsonFallback = false) => forAppend
+    ? { ...entries, legacyJsonFallback }
+    : entries;
+  if (strictJson) return withAppendSource(auditRepository.readJsonAuditHistory(path.resolve(file)), true);
   if (shouldUseDatabase() && file === AUDIT_LOGS_FILE) {
     try {
-      const entries = auditRepository.loadAuditLogs();
-      if (entries.logs.length || !shouldReadJsonFallback()) return entries;
+      const entries = auditRepository.loadAuditLogs({ forAppend });
+      if (entries.logs.length || !shouldReadJsonFallback()) return withAppendSource(entries);
     } catch (error) {
       console.error("Falha ao ler auditoria do SQLite:", error.message);
       // An enrolled strict audit authority must never be represented as an
       // empty, successful audit history after an integrity/sidecar failure.
+      if (["AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"].includes(error?.code)) {
+        throw Object.assign(new Error("Audit history integrity unavailable", { cause: error }), {
+          code: error.code,
+        });
+      }
       if (dbConfig.isStrictSyncModeObserved() || error?.code === "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE") {
         throw Object.assign(new Error("Strict audit history unavailable", { cause: error }), {
           code: "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
         });
       }
-      if (!shouldReadJsonFallback()) return getDefaultAuditLogs();
+      if (!shouldReadJsonFallback()) return withAppendSource(getDefaultAuditLogs());
     }
   }
-  if (!fs.existsSync(file)) return getDefaultAuditLogs();
+  if (!fs.existsSync(file)) return withAppendSource(getDefaultAuditLogs());
   try {
     const entries = JSON.parse(fs.readFileSync(file, "utf-8"));
-    return { logs: Array.isArray(entries?.logs) ? entries.logs : [] };
+    return withAppendSource({ logs: Array.isArray(entries?.logs) ? entries.logs : [] }, shouldUseDatabase());
   } catch (error) {
     console.error("Falha ao ler audit logs:", error.message);
-    return getDefaultAuditLogs();
+    return withAppendSource(getDefaultAuditLogs());
   }
 }
 
@@ -1816,12 +1879,12 @@ function parseWebDavSegments(req) {
   });
 }
 
-function archiveAuditLogs(logs, strictJson = false) {
+function archiveAuditLogs(logs, strictJson = false, options = {}) {
   if (!logs.length) return;
   if (shouldUseDatabase()) {
     // The FULL-synchronous private audit sidecar is the durable archive in
     // SQLite mode. Never also append its contents to the legacy JSON archive.
-    auditRepository.archiveAuditLogs(logs);
+    auditRepository.archiveAuditLogs(logs, options);
     return;
   }
   auditRepository.appendJsonArchiveLogs(logs);
@@ -1842,7 +1905,7 @@ function appendAuditLogUnlocked(log, sqliteAudit) {
     broadcastDataChanged("audit");
     return;
   }
-  const entries = loadAuditLogs(AUDIT_LOGS_FILE, !sqliteAudit);
+  const entries = loadAuditLogs(AUDIT_LOGS_FILE, !sqliteAudit, { forAppend: sqliteAudit });
   const existing = entries.logs.find((entry) => entry?.id === log.id);
   if (existing) {
     if (JSON.stringify(existing) !== JSON.stringify(log)) throw new Error("Audit event identity collision");
@@ -1868,8 +1931,15 @@ function appendAuditLogUnlocked(log, sqliteAudit) {
   }
 
   try {
-    archiveAuditLogs(expired, !sqliteAudit);
-    saveAuditLogs(entries);
+    if (sqliteAudit) {
+      archiveAuditLogs(expired, !sqliteAudit, { appendOnly: sqliteAudit });
+      auditRepository.appendAuditLogs(entries.legacyJsonFallback ? entries.logs : [log]);
+      if (shouldWriteLegacyJson()) fs.writeFileSync(AUDIT_LOGS_FILE, JSON.stringify({ logs: entries.logs }, null, 2));
+      broadcastDataChanged("audit");
+    } else {
+      archiveAuditLogs(expired, !sqliteAudit, { appendOnly: sqliteAudit });
+      saveAuditLogs(entries);
+    }
   } catch (error) {
     // The backup can acquire BEGIN IMMEDIATE after our initial writer probe.
     // Keep the failed login durable in the FULL sidecar if this last main
@@ -6714,8 +6784,9 @@ function initData() {
   if (!fs.existsSync("./uploads")) fs.mkdirSync("./uploads");
 
   if (shouldUseDatabase()) {
-      restoreService.recoverDatabaseRollback(dbConfig.getDatabasePath());
+    restoreService.recoverDatabaseRollback(dbConfig.getDatabasePath());
     runMigrations({ backup: String(process.env.DB_AUTO_BACKUP_ON_START || "false").toLowerCase() === "true" });
+    auditRepository.validateAuditHmacChainAtStartup();
   }
 
   if (!shouldUseDatabase() || shouldWriteLegacyJson()) {
@@ -6863,6 +6934,7 @@ const backupRestoreRateLimit = createRouteRateLimit();
 const renameRateLimit = createRouteRateLimit();
 const moveRateLimit = createRouteRateLimit();
 const fileAccessRateLimit = createRouteRateLimit();
+const encryptedDownloadRateLimit = createRouteRateLimit();
 const fileTemporaryRateLimit = createRouteRateLimit();
 const fileListRateLimit = createRouteRateLimit();
 const fileSearchRateLimit = createRouteRateLimit();
@@ -6878,7 +6950,7 @@ const apiRequestRateLimit = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Muitas solicitações. Tente novamente mais tarde." },
-  skip: (req) => req.method === "POST" && req.path === "/upload-chunk",
+  skip: shouldSkipApiRequestRateLimit,
 });
 const restoreRequestGate = createRestoreRequestGate({
   directory: RESTORE_ACTIVE_REQUESTS_DIR,
@@ -6946,22 +7018,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.static("./public"));
-const loadCurrentUser = (username) => loadUsers().find((user) => user.username === username);
-const loadCurrentAuthenticatedUser = (username) => loadUsers({ failOnDatabaseError: true }).find((user) => user.username === username);
-const authenticate = createAuthenticate({ jwt, jwtSecret: JWT_SECRET, loadUser: loadCurrentAuthenticatedUser, normalizeUserPermissions });
-const authenticateRealtimeToken = createRealtimeAuthenticator({ jwt, jwtSecret: JWT_SECRET, loadUser: loadCurrentUser, normalizeUserPermissions });
-const requestedZk10LegacyHttpStrict = String(process.env.ROOTARK_ZK10_SYNC_CUTOVER_STRICT || "").trim();
-const strictZk10LegacyHttpEgress = requestedZk10LegacyHttpStrict !== ""
-  && requestedZk10LegacyHttpStrict !== "0" && requestedZk10LegacyHttpStrict !== "off";
-// DEV-OFF owner-original-byte ingress fence. It is intentionally deny-only:
-// neither a JWT nor multipart owner-signature fields can establish a signed
-// pre-upload digest, a current independent issuer, or an off-host floor.
-// Keep the existing in-memory peer/API rate limits ahead of authentication,
-// then deny BEFORE body parsing, folder preparation or Multer can stage bytes.
-// The account-scoped chunk limiter (possibly SQLite) is deliberately later.
-app.post("/upload-chunk", uploadChunkPeerRateLimit);
-app.use(apiRequestRateLimit);
-app.use(restoreRequestGate.middleware);
+mountApiRequestGuards(app, { apiRequestRateLimit, restoreRequestGate });
 registerReadinessRoutes(app, {
   getReadiness: () => getDeploymentReadiness({
     env: process.env,
@@ -6976,6 +7033,20 @@ if ((NODE_ENV === "development" || NODE_ENV === "test")
     res.sendFile(path.join(__dirname, "dev-ui", "zk1-protected-file-lab.html"),
       { dotfiles: "allow" }));
 }
+const loadCurrentUser = (username) => loadUsers().find((user) => user.username === username);
+const loadCurrentAuthenticatedUser = (username) => loadUsers({ failOnDatabaseError: true }).find((user) => user.username === username);
+const authenticate = createAuthenticate({ jwt, jwtSecret: JWT_SECRET, loadUser: loadCurrentAuthenticatedUser, normalizeUserPermissions });
+const authenticateRealtimeToken = createRealtimeAuthenticator({ jwt, jwtSecret: JWT_SECRET, loadUser: loadCurrentUser, normalizeUserPermissions });
+const requestedZk10LegacyHttpStrict = String(process.env.ROOTARK_ZK10_SYNC_CUTOVER_STRICT || "").trim();
+const strictZk10LegacyHttpEgress = requestedZk10LegacyHttpStrict !== ""
+  && requestedZk10LegacyHttpStrict !== "0" && requestedZk10LegacyHttpStrict !== "off";
+// DEV-OFF owner-original-byte ingress fence. It is intentionally deny-only:
+// neither a JWT nor multipart owner-signature fields can establish a signed
+// pre-upload digest, a current independent issuer, or an off-host floor.
+// Keep the existing in-memory peer/API rate limits ahead of authentication,
+// then deny BEFORE body parsing, folder preparation or Multer can stage bytes.
+// The account-scoped chunk limiter (possibly SQLite) is deliberately later.
+app.post("/upload-chunk", uploadChunkPeerRateLimit);
 app.use((req, res, next) => {
   if (!strictZk10LegacyHttpEgress) return next();
   const simple = (req.method === "POST" || req.method === "PUT")
@@ -6996,7 +7067,7 @@ app.use((req, res, next) => {
     return capabilityShareJsonParser(req, res, next);
   }
   if (req.path === "/sync/v1" || req.path.startsWith("/sync/v1/")) return syncJsonParser(req, res, next);
-  return express.json()(req, res, next);
+  return createJsonBodyParser()(req, res, next);
 });
 
 // Deliberately opt-in, development/test only. The shared /ws socket already
@@ -7971,7 +8042,7 @@ function handleUploadSingle(req, res, next) {
     const trustedPath = getTrustedUploadStagingPath(req);
     if (trustedPath) fs.rmSync(trustedPath, { force: true });
 
-    res.status(400).json({ error: "Upload nao concluido" });
+    return respondWithSafeError(res, error, { status: 400, message: "Upload nao concluido", operation: "upload" });
   });
 }
 
@@ -8020,7 +8091,11 @@ function handleChunkUploadSingle(req, res, next) {
     }
     removeAndReleaseChunkUploadIncoming(req);
     req.resume();
-    res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({ error: "Upload do bloco nao concluido" });
+    return respondWithSafeError(res, error, {
+      status: error.code === "LIMIT_FILE_SIZE" ? 413 : 400,
+      message: "Upload do bloco nao concluido",
+      operation: "chunk-upload",
+    });
   });
 }
 
@@ -8910,7 +8985,7 @@ app.get("/encrypted/:filename/metadata", authenticate, requirePermission("listFi
   res.json(getPublicEncryptionMetadata(metadata));
 });
 
-app.post("/encrypted-download/:filename", authenticate, requirePermission("listFiles"), express.json(), async (req, res) => {
+app.post("/encrypted-download/:filename", encryptedDownloadRateLimit, authenticate, requirePermission("listFiles"), createJsonBodyParser(), async (req, res) => {
   const rawName = typeof req.params.filename === "string" ? req.params.filename.trim() : "";
   const name = path.basename(rawName);
   const folder = getReadableFolderOrRespond(req, res, req.query.folderId);
@@ -11087,7 +11162,10 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
       if (publishedPath) fs.rmSync(publishedPath, { force: true });
       removeAndReleaseChunkAssembly(req, sessionDir);
       if (res.headersSent) return;
-      return res.status(error.code === "EEXIST" ? 409 : 400).json({ error: error.code === "EEXIST" ? "O nome de destino mudou durante o envio; reenvie o bloco final." : "Falha ao criptografar arquivo" });
+      if (error.code === "EEXIST") {
+        return res.status(409).json({ error: "O nome de destino mudou durante o envio; reenvie o bloco final." });
+      }
+      return respondWithSafeError(res, error, { status: 400, message: "Falha ao criptografar arquivo", operation: "chunk-upload" });
     }
     if (res.headersSent) {
       if (chunkHandoffDurable || chunkHandoffPublished) return;
@@ -11159,7 +11237,7 @@ const finalizeSimpleUpload = async (req, res) => {
   } catch (error) {
     fs.rmSync(incomingPath, { force: true });
     const status = error.code === "UPLOAD_EXPANDED_SIZE_LIMIT" ? 413 : 400;
-    return res.status(status).json({ error: "Upload compactado invalido" });
+    return respondWithSafeError(res, error, { status, message: "Upload compactado invalido", operation: "upload" });
   }
 
   const folderId = req.uploadFolder?.id || ROOT_FOLDER_ID;
@@ -11222,7 +11300,7 @@ const finalizeSimpleUpload = async (req, res) => {
         });
       } catch (error) {
         if (res.headersSent) return;
-        payload = { rejected: true, status: 400, error: error.message || "Falha ao criptografar arquivo" };
+        payload = { rejected: true, status: 400, error: "Falha ao criptografar arquivo" };
         return;
       }
       if (!revalidateEncryptedUploadAuthorization(req, res, folderId)) return;
@@ -11242,7 +11320,7 @@ const finalizeSimpleUpload = async (req, res) => {
   } catch (error) {
     fs.rmSync(incomingPath, { force: true });
     if (finalTempPath) fs.rmSync(finalTempPath, { force: true });
-    return res.status(500).json({ error: "Nao foi possivel finalizar o upload" });
+    return respondWithSafeError(res, error, { status: 500, message: "Nao foi possivel finalizar o upload", operation: "upload" });
   }
 
   if (res.headersSent) {
@@ -13523,6 +13601,7 @@ const createPublicShare = async (req, res) => {
     createdAt: new Date().toISOString(),
     expiresAt,
     createdBy: req.user.username,
+    ...(!isCapability ? { managementId: publicShareManagementId(shareToken) } : {}),
     views: 0,
     maxViews,
     downloads: 0,
@@ -13785,7 +13864,7 @@ app.delete("/share/capabilities/:token", shareRateLimit, (_req, res) =>
 app.get("/share/manage", shareRateLimit, authenticate, requirePermission("listFiles"), (req, res) => {
   const shares = Object.entries(loadPublicLinks()).flatMap(([tokenOrDigest, link]) => {
     if (!link || link.shareKind === "capability-v1" || link.createdBy !== req.user.username) return [];
-    const id = publicShareManagementId(tokenOrDigest);
+    const id = publicShareManagementId(tokenOrDigest, link);
     if (!id) return [];
     return [{
       id,
@@ -13809,7 +13888,7 @@ app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission(
   const match = Object.entries(entries).find(([tokenOrDigest, link]) =>
     link?.shareKind !== "capability-v1"
       && link?.createdBy === req.user.username
-      && publicShareManagementId(tokenOrDigest) === shareId);
+      && publicShareManagementId(tokenOrDigest, link) === shareId);
   if (!match) return res.status(404).json({ error: "Link indisponivel." });
 
   const [tokenOrDigest, link] = match;
@@ -13827,7 +13906,7 @@ app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission(
           const candidate = fallbackKey ? fallbackEntries[fallbackKey] : null;
           if (candidate && candidate.shareKind !== "capability-v1"
             && candidate.createdBy === req.user.username
-            && publicShareManagementId(fallbackKey) === shareId) {
+            && publicShareManagementId(fallbackKey, candidate) === shareId) {
             fallbackLink = candidate;
           }
         }
@@ -13835,7 +13914,7 @@ app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission(
     } catch {
       // The repository can revoke an active SQLite row without the fallback file.
     }
-    const revoked = publicLinksRepository.revokePublicLink(shareId, req.user.username, fallbackLink);
+    const revoked = publicLinksRepository.revokePublicLink(shareId, req.user.username, fallbackLink, tokenOrDigest);
     if (revoked.status !== "ok") return res.status(404).json({ error: "Link indisponivel." });
     broadcastDataChanged("shares");
   } else {
@@ -14778,6 +14857,9 @@ setInterval(() => {
   });
 }, 60 * 1000);
 setInterval(() => { void restoreRequestGate.run(() => cleanupIncomingUploads()); }, 60 * 1000);
+app.use(createHttpNotFoundHandler());
+app.use(createHttpErrorHandler());
+
 const listenForRequests = () => {
   const onListening = () => {
     void (async () => {

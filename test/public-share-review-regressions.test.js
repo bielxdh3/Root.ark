@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const test = require("node:test");
-const { publicLinkStorageKey } = require("../db/capabilityTokenStorage");
+const { migratePublicLinkEntries, publicLinkStorageKey } = require("../db/capabilityTokenStorage");
 const { publicShareJsonKey } = require("./support/publicShareJson");
 const {
   getLegacySharePasswordSessionMac,
@@ -174,9 +174,10 @@ function currentPublicShareRevokeHandler({ publicLinksRepository, publicLinksFil
   assert.notEqual(routeEnd, -1, "missing public-share management revoke route boundary");
   const functions = [
     extractNextFunction(serverSource, "function publicShareTokenDigest(token) {"),
-    extractNextFunction(serverSource, "function publicShareManagementId(tokenOrDigest) {"),
+    extractNextFunction(serverSource, "function publicShareManagementId(tokenOrDigest, link = null) {"),
     extractNextFunction(serverSource, "function publicLinkJsonKey(tokenOrDigest) {"),
     extractNextFunction(serverSource, "function publicLinkEntryKey(entries, token) {"),
+    extractNextFunction(serverSource, "function loadPublicLinksFile(filePath) {"),
     extractFunction(serverSource, "function loadPublicLinks() {", "\nfunction loadPublicLinkByToken"),
     serverSource.slice(routeStart, routeEnd).trim(),
   ];
@@ -184,6 +185,7 @@ function currentPublicShareRevokeHandler({ publicLinksRepository, publicLinksFil
     crypto,
     fs: fileSystem,
     publicLinkStorageKey,
+    migratePublicLinkEntries,
     publicLinksRepository,
     PUBLIC_LINKS_FILE: publicLinksFile,
     shouldUseDatabase: () => true,
@@ -233,6 +235,22 @@ function currentPublicLinkSerializer(secret) {
     publicLinkJsonKey: publicShareJsonKey,
   });
 }
+
+test("legacy JSON serialization writes one domain-separated key for bearer and marker aliases", () => {
+  const token = "a".repeat(48);
+  const storageKey = publicShareJsonKey(token);
+  const managementId = crypto.createHash("sha256").update(token, "utf8").digest("hex");
+  const link = { fileName: "share.txt", createdBy: "owner" };
+  const serialized = currentPublicLinkSerializer("disposable-serializer-secret")({
+    [storageKey]: link,
+    [`$${token}`]: link,
+  });
+
+  assert.deepEqual(Object.keys(serialized), [storageKey]);
+  assert.equal(Object.hasOwn(serialized, token), false);
+  assert.equal(Object.hasOwn(serialized, managementId), false,
+    "the public management ID must not be written as a second active storage alias");
+});
 
 function currentPublicShareAuditId() {
   const start = serverSource.indexOf("function publicShareAuditId(");

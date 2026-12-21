@@ -168,7 +168,7 @@ test("issue 67 SQLite recovery spend survives schema migration and restart with 
       JSON.stringify(user.totpRecoveryHashes), "2026-12-10T00:00:00.000Z");
 
   assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sync_resume_factor_spend_grant'").get(), undefined);
-  assert.deepEqual(runMigrations({ backup: false }).applied, [8, 9, 10]);
+  assert.deepEqual(runMigrations({ backup: false }).applied, [8, 9, 10, 11, 12]);
   assert.deepEqual(usersRepository.loadUsers()[0].totpRecoveryHashes, recovery.hashes);
 
   const initialAccount = usersRepository.loadUsers()[0];

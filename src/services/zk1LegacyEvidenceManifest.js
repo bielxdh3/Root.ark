@@ -185,6 +185,7 @@ const KNOWN = new Set([
   "file_permissions", "file_expirations", "file_versions", "encrypted_files",
   "analytics_events", "audit_logs", "backup_history", "trash_items",
   "file_search_index", "sync_resume_factor_spend_grant",
+  "audit_chain_state", "audit_chain_enrollment",
   ...["data", "idx", "content", "docsize", "config"].map((v) => "file_search_index_" + v),
 ]);
 function observeDb(filename) {

@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { publicLinkStorageKey } = require("../db/capabilityTokenStorage");
 
 const CAPABILITY_TOKEN = /^C[a-f0-9]{47}$/;
 const STORAGE_DOMAIN = "rootark:share-capability:v1\0";
@@ -96,7 +97,7 @@ test("issue 68: SQLite stores capability verifiers and continues to resolve the 
   assert.equal(repository.loadPublicLinks()[storageKey(token)]?.shareKind, "capability-v1");
 });
 
-test("issue 68: migration is transactional, idempotent, preserves old links, and leaves lowercase shares unchanged", (t) => {
+test("issue 68: migrations transactionally store token verifiers and preserve original share URLs", (t) => {
   const { db, migrations, runMigrations } = openFixture(t, { throughVersion: 9 });
   const repository = require("../repositories/publicLinksRepository");
   const migration = migrations.find((item) => item.version === 10);
@@ -127,15 +128,16 @@ test("issue 68: migration is transactional, idempotent, preserves old links, and
   db.prepare("DELETE FROM public_links WHERE token = ?").run(storageKey(first));
 
   const result = runMigrations({ backup: false });
-  assert.deepEqual(result.applied, [10]);
+  assert.deepEqual(result.applied.filter((version) => version === 10 || version === 11), [10, 11]);
   const persistedTokens = new Set(db.prepare("SELECT token FROM public_links").all().map((row) => row.token));
   assert.ok(persistedTokens.has(storageKey(first)) && persistedTokens.has(storageKey(second)));
-  assert.ok(persistedTokens.has(legacy), "lowercase legacy link identifiers remain byte-for-byte unchanged");
-  assert.equal(persistedTokens.has(first), false);
+  assert.ok(persistedTokens.has(publicLinkStorageKey(legacy)), "legacy token storage uses a keyed-independent verifier");
+  assert.equal(persistedTokens.has(first), false, "capability URL tokens are not stored directly");
+  assert.equal(persistedTokens.has(legacy), false, "legacy URL tokens are not stored directly");
   assert.equal(repository.getPublicLinkByToken(first)?.shareKind, "capability-v1",
     "a pre-migration URL continues to resolve after the migration");
   assert.equal(repository.getPublicLinkByToken(legacy)?.legacy, true,
-    "lowercase legacy links keep their old lookup semantics");
+    "the original legacy URL still resolves after token rekeying");
   assert.deepEqual([...repository.getRecordedPublicLinkTokens([first, legacy])].sort(), [first, legacy].sort());
   assert.deepEqual(runMigrations({ backup: false }).applied, [], "a second startup does not reapply the migration");
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM public_links").get().count, 3);
@@ -153,7 +155,7 @@ test("issue 68: migration preserves an issued v9 capability's quota, expiry, and
   assert.equal(before.expires_at, expiresAt);
   assert.equal(before.revoked_at, null);
 
-  assert.deepEqual(runMigrations({ backup: false }).applied, [10]);
+  assert.deepEqual(runMigrations({ backup: false }).applied.filter((version) => version === 10 || version === 11), [10, 11]);
   const storageToken = storageKey(token);
   const after = db.prepare("SELECT expires_at, revoked_at, metadata_json FROM public_links WHERE token = ?")
     .get(storageToken);

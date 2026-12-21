@@ -6,7 +6,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const { DatabaseSync } = require("node:sqlite");
-const { MIGRATIONS } = require("../db/migrations");
+const { applyMigrationsWithHistory } = require("./support/issue-65-migration-fixture");
 const { createZipArchive } = require("../services/backupService");
 const { inspectZk1LiveLegacyRecoverableArchiveGraph: inspect } =
   require("../src/services/zk1LiveLegacyRecoverableArchiveGraph");
@@ -34,7 +34,7 @@ function make(t) {
   fs.mkdirSync(backup, { recursive: true });
   const databasePath = path.join(data, "rootark.sqlite");
   const db = new DatabaseSync(databasePath);
-  for (const migration of MIGRATIONS) migration.up(db);
+  applyMigrationsWithHistory(db);
   db.prepare("INSERT INTO folders (id,name,created_at,updated_at) VALUES (?,?,?,?)")
     .run("root", "Root", NOW, NOW);
   db.prepare("INSERT INTO file_versions (folder_id,file_name,versions_json,updated_at) VALUES (?,?,?,?)")

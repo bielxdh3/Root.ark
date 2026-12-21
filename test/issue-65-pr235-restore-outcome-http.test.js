@@ -54,7 +54,7 @@ for (const { injectFailure, strictMode, beforeMutation = false } of [
       });req.once('error',reject);req.end(body);
     });}
     (async()=>{
-      runMigrations({backup:false});if(strictMode)createSyncSqliteAccountWriteFence();
+      runMigrations({backup:false});audit.validateAuditHmacChainAtStartup();if(strictMode)createSyncSqliteAccountWriteFence();
       const saved=await backup.createBackup({createdBy:'fixture-manager'});
       const app=express();app.use(express.json());
       register(app,{auditLog,authenticate(req,res,next){req.user=actor;next();},

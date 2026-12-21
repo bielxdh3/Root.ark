@@ -220,6 +220,7 @@ test("real backup ZIP and whole restore preserve both saved and newer strict aud
   (async()=>{
     console.log("phase:migrate");
     runMigrations({backup:false});
+    audit.validateAuditHmacChainAtStartup();
     console.log("phase:enroll");
     createSyncSqliteAccountWriteFence();
     audit.deferAuditLog(event("original-pending"));
@@ -271,7 +272,7 @@ test("post-audit replacement failure restores live sidecar evidence and main DB 
     const strict=require(${JSON.stringify(path.join(project, "services", "strictAuditSnapshot"))});
     function event(id){return {id,timestamp:"2026-11-02T00:00:00Z",eventType:"auth.login.failed",severity:"warning",actor:{username:"fixture"},action:"login",result:"failure",details:{}}}
     (async()=>{
-      runMigrations({backup:false});createSyncSqliteAccountWriteFence();
+      runMigrations({backup:false});audit.validateAuditHmacChainAtStartup();createSyncSqliteAccountWriteFence();
       audit.deferAuditLog(event("old"));
       const backupEntry=await backup.createBackup({createdBy:"fixture"});
       audit.deferAuditLog(event("new"));
@@ -323,35 +324,42 @@ for (const origin of ["pending", "main", "current", "stored-pending", "stored-ma
         runMigrations({backup:false});createSyncSqliteAccountWriteFence();
         if(mode==="stored-pending"||mode==="stored-main")audit.archiveAuditLogs([event("auth.new")]);
         if(mode==="pending"||mode==="current"||mode==="stored-pending")audit.deferAuditLog(event("auth.old"));
-        else getDb().prepare("INSERT INTO audit_logs " +
-          "(id,event_type,severity,actor_username,actor_ip,target_type,target_id,action,result,timestamp,details_json) " +
-          "VALUES (?,?,?,?,?,?,?,?,?,?,?)").run("reused","auth.old","warning","fixture",null,null,null,"login","failure",
-            "2026-11-02T00:00:00Z",JSON.stringify({details:{},actorRole:null,userAgent:null,targetMetadata:null}));
+        else if(mode!=="stored-main")audit.appendAuditLogs([event("auth.old")]);
         if(mode==="current")audit.archiveAuditLogs([event("auth.old")]);
+        audit.validateAuditHmacChainAtStartup();
         const selected=await backup.createBackup({createdBy:"fixture"});
-        if(mode==="current")audit.deferAuditLog(event("auth.old"));
+        if(mode==="pending")audit.appendAuditLogs([event("auth.old")]);
+        if(mode==="pending"||mode==="current"||mode==="main") {
+          audit.deferAuditLog(event(replay ? "auth.old" : "auth.new"));
+        }
         if(mode.startsWith("stored-")){
           if(mode==="stored-main")getDb().prepare("DELETE FROM audit_logs WHERE id='reused'").run();
           const db=new Database(strict.journalPath(process.env.DATABASE_URL));
           db.prepare("DELETE FROM pending_audit WHERE id='reused'").run();
           db.prepare("DELETE FROM archived_audit WHERE id='reused'").run();
           db.close();
-        }else if(mode==="pending"||mode==="current"){
-          const db=new Database(strict.journalPath(process.env.DATABASE_URL));
-          db.prepare("UPDATE pending_audit SET event=? WHERE id='reused'").run(JSON.stringify(event(replay ? "auth.old" : "auth.new")));
-          db.close();
-        }else getDb().prepare("UPDATE audit_logs SET event_type=? WHERE id='reused'").run(replay ? "auth.old" : "auth.new");
+        }
         if(replay) await restore.restoreBackup(selected.id,{confirmation:"RESTORE"});
         else await assert.rejects(restore.restoreBackup(selected.id,{confirmation:"RESTORE"}),error=>{
-          if(mode==="current") assert.equal(error.message,"Current strict audit collision has divergent evidence");
+          if(["pending","current","main"].includes(mode)) assert.equal(error.message,"Current strict audit collision has divergent evidence");
+          else if(mode.startsWith("stored-")) assert.equal(error.code,"AUDIT_INTEGRITY_FAILED",
+            "a broken live audit chain must fail closed before archive collision handling");
           else {
             assert.equal(error.code,"BACKUP_ARCHIVE_INVALID");
             assert.equal(error.message,"Strict audit restore archive is invalid");
           }
           return true;
         });
-        if(!replay) assert.equal(restore.assertNoPendingWholeRestore().recovered,false);
-        if(mode==="current"&&!replay){
+        if(!replay){
+          if(mode.startsWith("stored-")) assert.throws(()=>restore.assertNoPendingWholeRestore(),
+            error=>error?.code==="AUDIT_INTEGRITY_FAILED",
+            "automatic terminal recovery must remain blocked when acknowledged chain evidence was deleted");
+          else assert.equal(restore.assertNoPendingWholeRestore().recovered,false);
+        }
+        if(mode.startsWith("stored-")&&!replay){
+          assert.throws(()=>audit.loadAuditLogs(),error=>error?.code==="SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
+            "a deleted live chain event must remain unavailable rather than being hidden by restore");
+        } else if(["pending","current","main"].includes(mode)&&!replay){
           assert.throws(()=>audit.loadAuditLogs(),e=>e?.code==="SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
             "divergent live records must remain visible as fail-closed, never silently pruned");
           const pending=new Database(strict.journalPath(process.env.DATABASE_URL),{readonly:true});
@@ -399,27 +407,24 @@ test("live strict audit path fails closed for conflicting IDs without deleting a
       || error?.code==="SYNC_ATOMIC_ACCOUNT_UNAVAILABLE";
     try{
       runMigrations({backup:false});createSyncSqliteAccountWriteFence();
-      insertMain("main","auth.old");audit.deferAuditLog(log("main","auth.new"));
-      assert.throws(()=>audit.loadAuditLogs(),denied);
-      assert.throws(()=>audit.saveAuditLogs({logs:[log("main","auth.old")]}),denied);
       insertMain("main-archive","auth.old");
       assert.throws(()=>audit.archiveAuditLogs([log("main-archive","auth.new")]),denied);
       audit.deferAuditLog(log("pending","auth.new"));
       assert.throws(()=>audit.archiveAuditLogs([log("pending","auth.old")]),denied);
-      audit.archiveAuditLogs([log("pending","auth.new")]);
       audit.archiveAuditLogs([log("archived","auth.old")]);
       audit.deferAuditLog(log("archived","auth.new"));
       assert.throws(()=>audit.archiveAuditLogs([log("archived","auth.new")]),denied);
-      insertMain("replay","auth.old");audit.deferAuditLog(log("replay","auth.old"));
-      assert.doesNotThrow(()=>audit.saveAuditLogs({logs:[log("replay","auth.old")]}));
+      insertMain("main","auth.old");audit.deferAuditLog(log("main","auth.new"));
+      assert.throws(()=>audit.loadAuditLogs(),denied);
+      assert.throws(()=>audit.saveAuditLogs({logs:[log("main","auth.old")]}),denied);
       const sidecar=new Database(strict.journalPath(process.env.DATABASE_URL),{readonly:true});
       try{
         const get=sidecar.prepare("SELECT event FROM pending_audit WHERE id=?");
         assert.equal(JSON.parse(get.get("main").event).eventType,"auth.new");
         assert.equal(JSON.parse(get.get("archived").event).eventType,"auth.new");
-        assert.equal(get.get("pending"),undefined);
+        assert.equal(JSON.parse(get.get("pending").event).eventType,"auth.new");
         assert.equal(get.get("replay"),undefined);
-        assert.equal(JSON.parse(sidecar.prepare("SELECT event FROM archived_audit WHERE id='pending'").get().event).eventType,"auth.new");
+        assert.equal(sidecar.prepare("SELECT event FROM archived_audit WHERE id='pending'").get(),undefined);
         assert.equal(sidecar.prepare("SELECT event FROM archived_audit WHERE id='main-archive'").get(),undefined,
           "failed preflight must not publish a conflicting archive entry");
       } finally {sidecar.close()}

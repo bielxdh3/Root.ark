@@ -47,7 +47,17 @@ function stable(value) {
 }
 
 function sameEvidence(left, right) {
-  return JSON.stringify(stable(left)) === JSON.stringify(stable(right));
+  const compareChain = typeof left?.hmac === "string" && typeof right?.hmac === "string";
+  const withoutChain = (value) => {
+    const copy = { ...value };
+    delete copy.seq;
+    delete copy.prevHash;
+    delete copy.prev_hash;
+    delete copy.hmac;
+    return copy;
+  };
+  return JSON.stringify(stable(compareChain ? left : withoutChain(left)))
+    === JSON.stringify(stable(compareChain ? right : withoutChain(right)));
 }
 
 function sourceFingerprint() {
@@ -113,7 +123,8 @@ function importArchivedAudit(db, { activeLogs = null } = {}) {
     }
   }
   const findMain = db.prepare(`SELECT id, event_type, severity, actor_username, actor_ip,
-    target_type, target_id, action, result, timestamp, details_json FROM audit_logs WHERE id=?`);
+    target_type, target_id, action, result, timestamp, details_json, seq, prev_hash, hmac
+    FROM audit_logs WHERE id=?`);
   const find = db.prepare(`SELECT event FROM ${AUDIT_ARCHIVE_TABLE} WHERE id=?`);
   const insert = db.prepare(`INSERT INTO ${AUDIT_ARCHIVE_TABLE}(id,event) VALUES (?,?)`);
   const sidecarPath = `${getDatabasePath()}.audit-private${path.sep}pending.sqlite`;
@@ -249,6 +260,9 @@ function migrateLocked() {
           throw Error("JSON archive source changed during import");
         }
         importArchivedAudit(db);
+        const imported = db.prepare(`SELECT event FROM ${AUDIT_ARCHIVE_TABLE} ORDER BY rowid`)
+          .all().map(({ event }) => JSON.parse(event));
+        auditRepository.appendMigratedJsonArchiveEventsToChain(db, imported);
         storeImportMarker(db, AUDIT_IMPORT_MARKER, archiveHash);
       }).immediate();
     }
@@ -314,10 +328,13 @@ function migrateLocked() {
     fileVersionsRepository.saveFileVersions(payload.fileVersions);
     encryptedFilesRepository.saveEncryptedFiles(payload.encryptedFiles);
     analyticsRepository.saveAnalytics(payload.analytics);
-    auditRepository.saveAuditLogs(payload.auditLogs);
     // Archived authority lives in the backed-up SQLite primary, without the
     // 512 MiB capacity restriction of the strict pending-audit sidecar.
     importArchivedAudit(db, { activeLogs: payload.auditLogs.logs || [] });
+    const importedAuditArchive = db.prepare(`SELECT event FROM ${AUDIT_ARCHIVE_TABLE} ORDER BY rowid`)
+      .all().map(({ event }) => JSON.parse(event));
+    auditRepository.appendMigratedJsonArchiveEventsToChain(db, importedAuditArchive);
+    auditRepository.saveAuditLogs(payload.auditLogs);
     actionHistoryRepository.saveActionHistory(payload.actionHistory);
     for (const item of payload.trashItems) {
       if (!trashRepository.getTrashItem(item.id)) trashRepository.saveTrashItem(item);

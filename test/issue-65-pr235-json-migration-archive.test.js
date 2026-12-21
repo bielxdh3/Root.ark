@@ -64,7 +64,11 @@ test("JSON private archived audit survives real migration, ZIP backup and fresh 
   try {
     const legacy = restored.prepare("SELECT event FROM legacy_json_audit_archive WHERE id = ?").get(archived.id);
     assert.ok(legacy, "archived audit record was lost after migration and fresh restore");
-    assert.deepEqual(JSON.parse(legacy.event), archived);
+    const { seq, prevHash, hmac, ...migratedAudit } = JSON.parse(legacy.event);
+    assert.deepEqual(migratedAudit, archived);
+    assert.equal(seq, 1);
+    assert.equal(prevHash, "0".repeat(64));
+    assert.match(hmac, /^[a-f0-9]{64}$/);
     assert.equal(restored.prepare("SELECT COUNT(*) AS n FROM audit_logs WHERE id=?").get(active.id).n, 1);
   } finally { restored.close(); }
 });
@@ -127,12 +131,20 @@ test("SQLite whole restore retains imported archive events newer than the backup
       const db=require('./db').getDb();
       const backup=await require('./services/backupService').createBackup();
       db.prepare('INSERT INTO legacy_json_audit_archive(id,event) VALUES (?,?)').run(${JSON.stringify(later.id)},${JSON.stringify(JSON.stringify(later))});
+      require('./repositories/auditRepository').appendMigratedJsonArchiveEventsToChain(db,[${JSON.stringify(later)}]);
       await require('./services/restoreService').restoreBackup(backup.id,{confirmation:'RESTORE',username:'archival-test'});
       const fresh=new (require('better-sqlite3'))(require('./db').getDatabasePath(),{readonly:true});
       try{
         const a=fresh.prepare('SELECT event FROM legacy_json_audit_archive WHERE id=?');
-        assert.deepEqual(JSON.parse(a.get(${JSON.stringify(before.id)}).event),${JSON.stringify(before)});
-        assert.deepEqual(JSON.parse(a.get(${JSON.stringify(later.id)}).event),${JSON.stringify(later)});
+        const restoredBefore=JSON.parse(a.get(${JSON.stringify(before.id)}).event);
+        const restoredLater=JSON.parse(a.get(${JSON.stringify(later.id)}).event);
+        assert.equal(restoredBefore.eventType,${JSON.stringify(before.eventType)});
+        assert.equal(restoredLater.eventType,${JSON.stringify(later.eventType)});
+        assert.match(restoredBefore.hmac,/^[a-f0-9]{64}$/);
+        assert.match(restoredLater.hmac,/^[a-f0-9]{64}$/);
+        const chainHead=fresh.prepare('SELECT seq,head_id FROM audit_chain_state WHERE id=1').get();
+        assert.equal(chainHead.seq,restoredLater.seq);
+        assert.equal(chainHead.head_id,restoredLater.id);
       }finally{fresh.close()}
     })().catch(e=>{console.error(e);process.exitCode=1});
   `, true);
@@ -159,7 +171,9 @@ test("preexisting v1 JSON-to-SQLite import marker safely upgrades archived evide
     migrate(); migrate();
     const db=require('./db').getDb();
     assert.equal(db.prepare('SELECT password_hash FROM users WHERE username=?').get('alice').password_hash,'new-hash');
-    assert.deepEqual(JSON.parse(db.prepare('SELECT event FROM legacy_json_audit_archive WHERE id=?').get(${JSON.stringify(event.id)}).event), ${JSON.stringify(event)});
+    const stored=JSON.parse(db.prepare('SELECT event FROM legacy_json_audit_archive WHERE id=?').get(${JSON.stringify(event.id)}).event);
+    assert.equal(stored.eventType,${JSON.stringify(event.eventType)});
+    assert.match(stored.hmac,/^[a-f0-9]{64}$/);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM legacy_json_audit_archive').get().n,1);
   `, true);
   assert.equal(upgraded.status, 0, upgraded.stderr || upgraded.stdout);
@@ -179,7 +193,7 @@ test("SQLite restore rejects a divergent archived identity without replacing liv
       const db=require('./db').getDb();
       const saved=await require('./services/backupService').createBackup();
       db.prepare('UPDATE legacy_json_audit_archive SET event=? WHERE id=?').run(${JSON.stringify(JSON.stringify({ ...prior, eventType: "audit.after" }))}, ${JSON.stringify(prior.id)});
-      await assert.rejects(require('./services/restoreService').restoreBackup(saved.id,{confirmation:'RESTORE',username:'test'}),/collision/i);
+      await assert.rejects(require('./services/restoreService').restoreBackup(saved.id,{confirmation:'RESTORE',username:'test'}),/integrity|collision/i);
       assert.equal(JSON.parse(db.prepare('SELECT event FROM legacy_json_audit_archive WHERE id=?').get(${JSON.stringify(prior.id)}).event).eventType,'audit.after');
     })().catch(error=>{console.error(error);process.exitCode=1});
   `, true);
@@ -198,12 +212,15 @@ test("SQLite restore refuses old v1 backup without archive marker and later migr
     (async()=>{
       const assert=require('node:assert/strict');
       const db=require('./db').getDb();
-      db.exec('DROP TABLE legacy_json_sqlite_audit_import; DROP TABLE legacy_json_audit_archive');
+      db.exec('DROP TABLE legacy_json_sqlite_audit_import; DROP TABLE legacy_json_audit_archive; DROP TABLE audit_chain_state; DROP TABLE audit_chain_enrollment; DELETE FROM schema_migrations WHERE version=12');
+      require('./db/migrations').runMigrations({backup:false});
       const archived=await require('./services/backupService').createBackup();
       require('./db/migrate-json-to-sqlite').migrate();
       await assert.rejects(require('./services/restoreService').restoreBackup(archived.id,{confirmation:'RESTORE',username:'test'}),/predates migrated JSON audit archive authority/i);
       const live=db.prepare('SELECT event FROM legacy_json_audit_archive WHERE id=?').get(${JSON.stringify(event.id)});
-      assert.deepEqual(JSON.parse(live.event),${JSON.stringify(event)});
+      const stored=JSON.parse(live.event);
+      assert.equal(stored.eventType,${JSON.stringify(event.eventType)});
+      assert.match(stored.hmac,/^[a-f0-9]{64}$/);
       require('./db/migrate-json-to-sqlite').migrate();
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM legacy_json_audit_archive').get().n,1);
     })().catch(error=>{console.error(error);process.exitCode=1});

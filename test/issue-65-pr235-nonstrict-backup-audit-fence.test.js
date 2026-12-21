@@ -24,6 +24,7 @@ const { performance } = require("node:perf_hooks");
 const Database = require("better-sqlite3");
 const project = process.env.ZK65_AUDIT_TEST_PROJECT;
 const { getDb, closeDb } = require(path.join(project, "db"));
+const { runMigrations } = require(path.join(project, "db", "migrations"));
 const repo = require(path.join(project, "repositories", "auditRepository"));
 const snapshots = require(path.join(project, "services", "strictAuditSnapshot"));
 const dbPath = process.env.DATABASE_URL;
@@ -37,6 +38,7 @@ const context = vm.createContext({
   crypto, Date, AUDIT_EVENTS: {}, AUDIT_RETENTION_MS: 60_000,
   MAX_AUDIT_LOGS: 100, AUDIT_LOGS_FILE: "audit.json",
   shouldUseDatabase: () => true, auditRepository: repo,
+  shouldWriteLegacyJson: () => false,
   broadcastDataChanged() {}, sanitizeAuditValue: (value) => value,
   loadAuditLogs: () => repo.loadAuditLogs(),
   saveAuditLogs: (entries) => repo.saveAuditLogs(entries),
@@ -45,19 +47,26 @@ const context = vm.createContext({
 vm.runInContext(source.slice(start, end), context, { filename: "server.js/audit" });
 const auditLoginFailure = () => context.auditLog("auth.login.failed", { username: "anonymous" },
   { type: "auth", id: "login" }, "attempted", "failure", { reason: "invalid" });
+runMigrations({ backup: false });
 const main = getDb();
-main.exec("CREATE TABLE audit_logs (id TEXT PRIMARY KEY, event_type TEXT, severity TEXT,"
-  + " actor_username TEXT, actor_ip TEXT, target_type TEXT, target_id TEXT, action TEXT,"
-  + " result TEXT, timestamp TEXT, details_json TEXT)");
 const old = { id: "aged", timestamp: "2020-01-01T00:00:00.000Z", eventType: "auth.aged",
   severity: "warning", actor: { username: "anonymous" }, action: "login", result: "failure", details: {} };
 repo.saveAuditLogs({ logs: [old] });
+const proof = { ...old, id: "legacy-main-proof" };
+repo.saveAuditLogs({ logs: [proof] });
+repo.archiveAuditLogs([proof]);
+assert.equal(main.prepare("SELECT id FROM audit_logs WHERE id='legacy-main-proof'").get(), undefined,
+  "non-strict archival prunes the main-table row after its durable sidecar commit");
+assert.deepEqual(repo.loadAuditLogs({ forAppend: true }).logs.map(({ id }) => id), ["aged"],
+  "append-time verification must keep archived proof events out of the active snapshot");
 const initialId = auditLoginFailure();
 const sidecarPath = snapshots.journalPath(dbPath);
 assert.ok(fs.existsSync(sidecarPath), "ordinary SQLite retention created the unmarked sidecar");
 assert.equal(snapshots.inspectPrimary(dbPath), false, "strict Sync was never enrolled");
 const archived = new Database(sidecarPath, { readonly: true, fileMustExist: true });
 assert.equal(JSON.parse(archived.prepare("SELECT event FROM archived_audit WHERE id='aged'").get().event).eventType, "auth.aged");
+assert.equal(JSON.parse(archived.prepare("SELECT event FROM archived_audit WHERE id='legacy-main-proof'").get().event).eventType,
+  "auth.aged");
 archived.close();
 
 const run = async () => {

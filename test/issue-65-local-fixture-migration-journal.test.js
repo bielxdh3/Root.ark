@@ -559,6 +559,46 @@ test("journal temp replacement with an aliased file identity preserves foreign e
   assert.deepEqual(fs.readFileSync(f.source), bytes);
 });
 
+test("journal temp cleanup preserves a replacement when file identity aliases", (t) => {
+  const f = fixture(t);
+  const originalLink = fs.linkSync;
+  const originalOpen = fs.openSync;
+  const originalClose = fs.closeSync;
+  const originalLstat = fs.lstatSync;
+  let replacedTemp;
+  let publishedTempIdentity;
+  fs.linkSync = (from, to) => {
+    originalLink(from, to);
+    if (to !== f.journal) return;
+    publishedTempIdentity = originalLstat(to);
+    fs.rmSync(from, { force: true });
+    const replacementFd = originalOpen(from, "wx", 0o600);
+    try { fs.writeFileSync(replacementFd, "synthetic aliased foreign temp"); }
+    finally { originalClose(replacementFd); }
+    replacedTemp = from;
+    fs.lstatSync = (filename, ...options) => {
+      const stat = originalLstat(filename, ...options);
+      if (filename !== replacedTemp) return stat;
+      return new Proxy(stat, {
+        get(target, property) {
+          if (property === "dev" || property === "ino") return publishedTempIdentity[property];
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    };
+  };
+  try {
+    assert.throws(() => runLocalFixtureCiphertextMigration(f.plan), /LOCAL_FIXTURE_MIGRATION_REFUSED/);
+  } finally {
+    fs.linkSync = originalLink;
+    fs.lstatSync = originalLstat;
+  }
+  assert.ok(replacedTemp);
+  assert.equal(fs.readFileSync(replacedTemp, "utf8"), "synthetic aliased foreign temp");
+  assert.deepEqual(fs.readFileSync(f.source), bytes);
+});
+
 test("truncated staged ciphertext cannot be recorded as committed or rolled back destructively", (t) => {
   const f = fixture(t);
   assert.throws(() => runLocalFixtureCiphertextMigration({ ...f.plan,

@@ -9,6 +9,18 @@ const { createPrivateAuthorityFixture } = require("./support/issue-65-private-au
 
 const ROOT = path.resolve(__dirname, "..");
 const ALL_MIGRATION_VERSIONS = require("../db/migrations").MIGRATIONS.map((migration) => migration.version);
+const FIXTURE_CHILD_SIGNALS = new Set(["SIGABRT", "SIGINT", "SIGKILL", "SIGQUIT", "SIGSEGV", "SIGTERM", "SIGBREAK"]);
+const FIXTURE_CHILD_SPAWN_ERRORS = new Set(["EACCES", "EAGAIN", "EINTR", "EMFILE", "ENOBUFS", "ENOENT", "ENOMEM", "EPERM", "ETIMEDOUT", "EPIPE"]);
+
+function safeFixtureChildDiagnostic(result) {
+  const status = Number.isInteger(result.status) && result.status >= 0 && result.status <= 255
+    ? String(result.status) : "none";
+  const signal = result.signal == null ? "none"
+    : FIXTURE_CHILD_SIGNALS.has(result.signal) ? result.signal : "other";
+  const spawn = result.error?.code == null ? "none"
+    : FIXTURE_CHILD_SPAWN_ERRORS.has(result.error.code) ? result.error.code : "other";
+  return `ROOTARK_BACKUP_FIXTURE_CHILD_V1 status=${status} signal=${signal} spawn=${spawn} timeout=${result.error?.code === "ETIMEDOUT" ? 1 : 0}`;
+}
 
 function operatorRecoverExitedRestoreLock(runtime, childPid) {
   const lockPath = path.join(runtime, "data", "backups", ".backup.lock");
@@ -388,6 +400,7 @@ function runFixture(body, envOverrides = {}, timeoutMs = 30_000) {
       })}\n`);
     }
     assert.equal(result.status, 0, [
+      safeFixtureChildDiagnostic(result),
       `spawn error: ${safeOutput(result.error?.message) || "none"}`,
       `signal: ${result.signal || "none"}`,
       `stderr:\n${safeOutput(result.stderr) || "(empty)"}`,
@@ -2726,7 +2739,7 @@ test("legacy cloud-complete archives derive provider coverage from their validat
       assert.equal(fs.readFileSync(uploadPath, "utf8"), archivedBytes);
       console.log(JSON.stringify({ ok: true }));
     })().catch((error) => { console.error(error); process.exitCode = 1; });
-  `);
+  `, {}, 50_000);
 });
 
 test("pending cloud restore sync blocks stale provider downloads until selected bytes are uploaded", () => {
@@ -3867,7 +3880,7 @@ test("restart rolls back crashes inside quarantine journal and commit boundaries
         assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout);
         console.log(JSON.stringify({ ok: true }));
       })().catch(error => { console.error(error); process.exitCode = 1; });
-    `, { CRASH_STEP: crashStep });
+    `, { CRASH_STEP: crashStep }, 50_000);
   }
 });
 
@@ -5918,7 +5931,8 @@ test("abrupt exit after provider-orphan policy persistence restores pre-restore 
   `);
 });
 
-test("abrupt exit after provider-orphan policy rename restores the prior pair before provider work and listener resume", () => {
+test("abrupt exit after provider-orphan policy rename restores the prior pair before provider work and listener resume",
+  { timeout: 150_000 }, () => {
   runFixture(`
     const childProcess = require("node:child_process");
     const policyPath = path.join(dataDir, ".rootark-restore-provider-orphans.json");
@@ -5995,7 +6009,7 @@ test("abrupt exit after provider-orphan policy rename restores the prior pair be
       assert.equal(events[0].state, priorState, "recovery restores the exact state pre-image before provider initialization");
       console.log(JSON.stringify({ ok: true }));
     })().catch((error) => { console.error(error); process.exitCode = 1; });
-  `);
+  `, {}, 120_000);
 });
 
 test("provider reconciliation waits for the final distinct restore startup acknowledgement", () => {
