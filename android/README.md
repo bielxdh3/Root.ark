@@ -112,19 +112,19 @@ replace the Android app JVM suite or physical-device acceptance.
 | `app/src/main/java/dev/rootark/android/ProtectedSyncFetch.kt` | Internal HTTPS-only `GET /sync/v1/objects/:objectId` adapter, limited to 12 MiB/one object/identity encoding, no redirects or cache, strictly parsed full signed response. Only callable by the protected viewer with separately provisioned trust and CEK. |
 | `app/src/main/java/dev/rootark/android/VerifiedTextPreview.kt` | User-initiated bounded UTF-8 preview gate: opens a selected opaque object ID through `withVerifiedContent` only with an independently provisioned grant, rejects binary/oversized text, clears the temporary character buffer. |
 
-Targets: minSdk 29 (proposed in the architecture doc, owner to confirm), compileSdk/targetSdk 35, Kotlin 2.0.21, AGP 8.7.3, JDK 17.
+Targets: minSdk 29 (proposed in the architecture doc, owner to confirm), compileSdk/targetSdk 35, Kotlin via AGP built-in support, AGP 9.5.3, JDK 17.
 
 ## Build requirements
 
 - JDK 17
-- Android SDK with the base `platforms;android-35` package (not an extension-only platform) and `build-tools;34.0.0` plus `build-tools;35.0.0`. AGP 8.8.2 may resolve 34.0.0 even when 35.0.0 is installed. Install the packages through Android Studio's SDK Manager or `sdkmanager` and review any required SDK license prompts.
-- A Gradle 8.14 distribution (the version used by CI), or Android Studio configured to use that version.
+- Android SDK with the base `platforms;android-35` package (not an extension-only platform) and stable `build-tools;36.0.0`. Accept the Android SDK licenses through Android Studio's SDK Manager or `sdkmanager` before building.
+- A Gradle 9.6.0 distribution (the version used by CI), or Android Studio configured to use that version.
 
-The Gradle wrapper (`gradlew`, `gradle/wrapper/`) is not checked in. Generate it once with a local Gradle 8.14+ install:
+The Gradle wrapper (`gradlew`, `gradle/wrapper/`) is not checked in. Generate it once with a local Gradle 9.6.0 install:
 
 ```
 cd android
-gradle wrapper --gradle-version 8.14
+gradle wrapper --gradle-version 9.6.0
 ```
 
 Then:
@@ -141,7 +141,7 @@ On Windows PowerShell, run the same build after generating the wrapper:
 .\gradlew.bat :core:test :app:assembleDebug
 ```
 
-Alternatively, with Gradle 8.14 already installed, run the same task pair as CI directly from `android/` without generating a wrapper:
+Alternatively, with Gradle 9.6.0 already installed, run the same tasks as CI directly from `android/` without generating a wrapper:
 
 ```
 gradle --no-daemon :core:test :app:assembleDebug
