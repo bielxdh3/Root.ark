@@ -75,7 +75,9 @@ test("approval, rejection, and trash actions reject legacy GET without mutation 
   fs.writeFileSync(pendingFile, JSON.stringify({
     "root/approve.txt": { folderId: "root", fileName: "approve.txt", uploadedBy: "submitter" },
     "root/reject.txt": { folderId: "root", fileName: "reject.txt", uploadedBy: "submitter" },
+    "root/legacy-pending.txt": { folderId: "root", fileName: "legacy-pending.txt", uploadedBy: "admin" },
   }));
+  const pendingUploadsBeforeGets = JSON.parse(fs.readFileSync(pendingFile, "utf8"));
   const pendingTrashId = "45454545-4545-4545-8545-454545454545";
   const trashItemsFile = path.join(dataDir, "trash-items.json");
   fs.writeFileSync(trashItemsFile, JSON.stringify([{
@@ -150,7 +152,7 @@ test("approval, rejection, and trash actions reject legacy GET without mutation 
   const topLevelTrash = await request(port, "/delete/trash.txt", { headers: { cookie: session.cookie } });
   assert.equal(topLevelTrash.status, 405, "top-level trash navigation GET");
   assert.equal(fs.readFileSync(path.join(uploadsDir, "trash.txt"), "utf8"), "trash fixture\n");
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(pendingFile, "utf8"))).sort(), ["root/approve.txt", "root/reject.txt"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(pendingFile, "utf8")), pendingUploadsBeforeGets, "legacy GETs leave every pending upload record unchanged");
 
   const noCsrf = await request(port, "/approve/approve.txt", { method: "POST", headers: { cookie: session.cookie } });
   assert.equal(noCsrf.status, 403);
@@ -189,7 +191,9 @@ test("approval, rejection, and trash actions reject legacy GET without mutation 
   assert.equal(restored.status, 200, restored.body);
   assert.equal(fs.readFileSync(path.join(uploadsDir, "trash.txt"), "utf8"), "trash fixture\n");
   const pending = JSON.parse(fs.readFileSync(pendingFile, "utf8"));
-  assert.deepEqual(Object.keys(pending), []);
+  assert.deepEqual(pending, {
+    "root/legacy-pending.txt": pendingUploadsBeforeGets["root/legacy-pending.txt"],
+  }, "approval and rejection consume only their own pending uploads");
 
   const events = JSON.parse(fs.readFileSync(path.join(dataDir, "audit-logs.json"), "utf8")).logs.map((entry) => entry.eventType);
   assert.ok(events.includes("file.approve"));
@@ -260,9 +264,15 @@ test("local-storage GET version history and pending listing do not initialize or
   const compressedPath = path.join(tempDir, "legacy-pending.txt");
   const compressedBytes = zlib.gzipSync(Buffer.from("recovered pending upload\n"));
   fs.writeFileSync(compressedPath, compressedBytes);
+  const pendingUploadsPath = path.join(dataDir, "pending-uploads.json");
+  const pendingUploadsBeforeGet = JSON.stringify({
+    "root/legacy-pending.txt": { folderId: "root", fileName: "legacy-pending.txt", uploadedBy: "admin" },
+  });
+  fs.writeFileSync(pendingUploadsPath, pendingUploadsBeforeGet);
   const pending = await request(port, "/pending?folderId=root", { headers: { cookie: session.cookie, origin: "https://attacker.invalid" } });
   assert.equal(pending.status, 200, pending.body);
   assert.deepEqual(fs.readFileSync(compressedPath), compressedBytes);
+  assert.equal(fs.readFileSync(pendingUploadsPath, "utf8"), pendingUploadsBeforeGet, "GET pending does not rewrite ownership metadata");
 
   const expiredLinkToken = crypto.randomBytes(24).toString("hex");
   const publicLinksPath = path.join(dataDir, "public-links.json");

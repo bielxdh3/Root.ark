@@ -16,7 +16,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const registerAuthRoutes = require("../src/routes/auth");
-const { createAuthenticate } = require("../src/middlewares/auth");
+const { createAuthenticate, getExpectedOrigin } = require("../src/middlewares/auth");
 const { registerSyncRoutes } = require("../src/routes/sync");
 
 function request(port, route, method = "GET", token, body) {
@@ -64,6 +64,7 @@ async function fixture(t, cutover = {}) {
   registerAuthRoutes(app, {
     authenticate, auditLog: () => {}, bcrypt, checkAnomalies: () => {},
     getAuditActor: (_req, username) => ({ username, ip: "127.0.0.1", role: "user" }),
+    getExpectedOrigin,
     jwt, jwtSecret: secret, loadUsers, saveUsers: () => {},
     getTotpKey: () => Buffer.alloc(32, 1), logAnalyticsEvent: () => {},
     normalizeUserPermissions, qrcode: {}, requirePermission,

@@ -1269,6 +1269,9 @@ test("pending gzip repair never opens the live chunk quota ledger or rewrites an
   assert.equal(JSON.parse(first.body).complete, false);
   const ordinaryPath = path.join(harness.dir, "temp", "ordinary-repair.txt");
   fs.writeFileSync(ordinaryPath, gzipSync(ordinaryBytes));
+  fs.writeFileSync(path.join(harness.dir, "data", "pending-uploads.json"), JSON.stringify({
+    "root/ordinary-repair.txt": { folderId: "root", fileName: "ordinary-repair.txt", uploadedBy: "uploader" },
+  }));
   const repaired = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
   assert.equal(repaired.status, 200, repaired.body);
   assert.deepEqual(fs.readFileSync(ordinaryPath), ordinaryBytes, "ordinary pending gzip repair remains enabled");
@@ -1284,6 +1287,263 @@ test("pending gzip repair never opens the live chunk quota ledger or rewrites an
   } finally {
     database.close();
   }
+});
+
+test("pending repair and listing preserve ownership boundaries", { timeout: 60_000 }, async (t) => {
+  const { gzipSync } = require("node:zlib");
+  const harness = await createHarness(t, {
+    secondUploaderHasFolderAccess: true,
+    uploaderPermissions: { listPending: true },
+  });
+  const owner = await login(harness.port, "uploader", harness.password);
+  const collaborator = await login(harness.port, "other-uploader", harness.password);
+  const tempDir = path.join(harness.dir, "temp", FOLDER_ID);
+  fs.mkdirSync(tempDir, { recursive: true });
+
+  const fileName = "pending-owner-input.bin";
+  const filePath = path.join(tempDir, fileName);
+  const originalBytes = gzipSync(Buffer.from("disposable pending upload")).subarray(0, 12);
+  fs.writeFileSync(filePath, originalBytes);
+  fs.writeFileSync(path.join(harness.dir, "data", "pending-uploads.json"), JSON.stringify({
+    [`${FOLDER_ID}/${fileName}`]: {
+      uploadedBy: "uploader",
+      uploadedAt: new Date().toISOString(),
+      folderId: FOLDER_ID,
+      fileName,
+    },
+  }));
+
+  await t.test("pending listing skips file symlinks", async (subtest) => {
+    const outsidePath = path.join(harness.dir, "outside-pending-target.txt");
+    const aliasPath = path.join(tempDir, "outside-alias.txt");
+    fs.writeFileSync(outsidePath, "disposable external metadata target");
+    try {
+      fs.symlinkSync(outsidePath, aliasPath, "file");
+    } catch (error) {
+      if (["EPERM", "EACCES", "ENOTSUP"].includes(error.code)) {
+        subtest.skip(`file symlink creation is unavailable: ${error.code}`);
+        return;
+      }
+      throw error;
+    }
+
+    const listed = await request(harness.port, `/pending?folderId=${FOLDER_ID}`, { headers: { cookie: owner.cookie } });
+    assert.equal(listed.status, 200, listed.body);
+    assert.equal(JSON.parse(listed.body).some((file) => file.name === "outside-alias.txt"), false);
+  });
+
+  const collaboratorRepair = await postJson(harness.port, collaborator,
+    `/pending/repair?folderId=${FOLDER_ID}`, {});
+  assert.equal(collaboratorRepair.status, 200, collaboratorRepair.body);
+  assert.deepEqual(fs.readFileSync(filePath), originalBytes,
+    "a collaborator cannot repair or delete another uploader's pending input");
+
+  const ownerRepair = await postJson(harness.port, owner, `/pending/repair?folderId=${FOLDER_ID}`, {});
+  assert.equal(ownerRepair.status, 200, ownerRepair.body);
+  assert.deepEqual(fs.readFileSync(filePath), originalBytes,
+    "a failed repair preserves the original pending bytes for recovery");
+});
+
+test("folder-scoped pending repair cannot rewrite a same-named upload in another folder", { timeout: 60_000 }, async (t) => {
+  const { gzipSync } = require("node:zlib");
+  const harness = await createHarness(t, {
+    secondUploaderHasFolderAccess: true,
+    uploaderPermissions: { listPending: true },
+  });
+  const foldersPath = path.join(harness.dir, "data", "folders.json");
+  const folders = JSON.parse(fs.readFileSync(foldersPath, "utf8"));
+  const otherFolder = folders.find((folder) => folder.id === FOLDER_ID);
+  otherFolder.createdBy = "other-uploader";
+  otherFolder.allowedUsers = ["other-uploader"];
+  fs.writeFileSync(foldersPath, JSON.stringify(folders));
+
+  const session = await login(harness.port, "uploader", harness.password);
+  const name = "same-name-pending.txt";
+  const rootPath = path.join(harness.dir, "temp", name);
+  const otherFolderPath = path.join(harness.dir, "temp", FOLDER_ID, name);
+  const rootBytes = Buffer.from("root upload owned by requester");
+  const otherFolderBytes = Buffer.from("subfolder upload owned by someone else");
+  const otherFolderCompressedBytes = gzipSync(otherFolderBytes);
+  fs.mkdirSync(path.dirname(rootPath), { recursive: true });
+  fs.mkdirSync(path.dirname(otherFolderPath), { recursive: true });
+  fs.writeFileSync(rootPath, gzipSync(rootBytes));
+  fs.writeFileSync(otherFolderPath, otherFolderCompressedBytes);
+  fs.writeFileSync(path.join(harness.dir, "data", "pending-uploads.json"), JSON.stringify({
+    [`root/${name}`]: { folderId: "root", fileName: name, uploadedBy: "uploader" },
+    [`${FOLDER_ID}/${name}`]: { folderId: FOLDER_ID, fileName: name, uploadedBy: "other-uploader" },
+  }));
+
+  const inaccessibleFolder = await request(harness.port, `/pending?folderId=${FOLDER_ID}`, {
+    headers: { cookie: session.cookie },
+  });
+  assert.equal(inaccessibleFolder.status, 403, inaccessibleFolder.body);
+
+  const repaired = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
+  assert.equal(repaired.status, 200, repaired.body);
+  assert.deepEqual(fs.readFileSync(rootPath), rootBytes, "repair remains available in the requested folder");
+  assert.deepEqual(fs.readFileSync(otherFolderPath), otherFolderCompressedBytes,
+    "a same-named root upload cannot authorize rewriting another folder's pending input");
+});
+
+test("folder-scoped pending repair does not reuse a root legacy owner record", { timeout: 60_000 }, async (t) => {
+  const { gzipSync } = require("node:zlib");
+  const harness = await createHarness(t, {
+    secondUploaderHasFolderAccess: true,
+    uploaderPermissions: { listPending: true },
+  });
+  const session = await login(harness.port, "uploader", harness.password);
+  const name = "legacy-same-name-pending.txt";
+  const rootPath = path.join(harness.dir, "temp", name);
+  const folderPath = path.join(harness.dir, "temp", FOLDER_ID, name);
+  const rootBytes = Buffer.from("root legacy pending upload");
+  const otherFolderBytes = Buffer.from("different folder pending bytes");
+  const rootCompressedBytes = gzipSync(rootBytes);
+  const otherFolderCompressedBytes = gzipSync(otherFolderBytes);
+  fs.mkdirSync(path.dirname(rootPath), { recursive: true });
+  fs.mkdirSync(path.dirname(folderPath), { recursive: true });
+  fs.writeFileSync(rootPath, rootCompressedBytes);
+  fs.writeFileSync(folderPath, otherFolderCompressedBytes);
+  fs.writeFileSync(path.join(harness.dir, "data", "pending-uploads.json"), JSON.stringify({
+    [name]: { fileName: name, uploadedBy: "uploader" },
+  }));
+
+  const otherFolderRepair = await postJson(harness.port, session,
+    `/pending/repair?folderId=${FOLDER_ID}`, {});
+  assert.equal(otherFolderRepair.status, 200, otherFolderRepair.body);
+  assert.deepEqual(fs.readFileSync(folderPath), otherFolderCompressedBytes,
+    "a legacy root record without folderId cannot authorize repair in another folder");
+
+  const rootRepair = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
+  assert.equal(rootRepair.status, 200, rootRepair.body);
+  assert.deepEqual(fs.readFileSync(rootPath), rootBytes,
+    "a legacy record without folderId remains effective for its root file");
+});
+
+test("folder-scoped pending cleanup cannot delete a same-named orphan from another folder", { timeout: 60_000 }, async (t) => {
+  const harness = await createHarness(t, {
+    secondUploaderHasFolderAccess: true,
+    uploaderPermissions: { listPending: true },
+  });
+  const foldersPath = path.join(harness.dir, "data", "folders.json");
+  const folders = JSON.parse(fs.readFileSync(foldersPath, "utf8"));
+  const otherFolder = folders.find((folder) => folder.id === FOLDER_ID);
+  otherFolder.createdBy = "other-uploader";
+  otherFolder.allowedUsers = ["other-uploader"];
+  fs.writeFileSync(foldersPath, JSON.stringify(folders));
+
+  const session = await login(harness.port, "uploader", harness.password);
+  const name = "same-name-orphan.txt";
+  const rootPath = path.join(harness.dir, "temp", name);
+  const otherFolderPath = path.join(harness.dir, "temp", FOLDER_ID, name);
+  const rootBytes = Buffer.from("root pending upload");
+  const otherFolderBytes = Buffer.from("subfolder orphan owned by someone else");
+  fs.mkdirSync(path.dirname(rootPath), { recursive: true });
+  fs.mkdirSync(path.dirname(otherFolderPath), { recursive: true });
+  fs.writeFileSync(rootPath, rootBytes);
+  fs.writeFileSync(otherFolderPath, otherFolderBytes);
+  const expiredAt = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  fs.utimesSync(otherFolderPath, expiredAt, expiredAt);
+  fs.writeFileSync(path.join(harness.dir, "data", "pending-uploads.json"), JSON.stringify({
+    [`root/${name}`]: { folderId: "root", fileName: name, uploadedBy: "uploader" },
+  }));
+
+  const inaccessibleFolder = await request(harness.port, `/pending?folderId=${FOLDER_ID}`, {
+    headers: { cookie: session.cookie },
+  });
+  assert.equal(inaccessibleFolder.status, 403, inaccessibleFolder.body);
+
+  const repaired = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
+  assert.equal(repaired.status, 200, repaired.body);
+  assert.deepEqual(fs.readFileSync(rootPath), rootBytes, "cleanup preserves the requested folder's pending upload");
+  assert.deepEqual(fs.readFileSync(otherFolderPath), otherFolderBytes,
+    "a same-named root upload cannot authorize deleting another folder's orphan");
+});
+
+test("periodic temp cleanup removes aged orphans while preserving active pending uploads", { timeout: 150_000 }, async (t) => {
+  const harness = await createHarness(t, { uploaderPermissions: { listPending: true } });
+  const session = await login(harness.port, "uploader", harness.password);
+  const activeName = "active-pending-upload.txt";
+  const activePath = path.join(harness.dir, "temp", activeName);
+  const orphanPath = path.join(harness.dir, "temp", "orphan.upload");
+  const incomingDirectory = path.join(harness.dir, "temp", ".incoming");
+  const incomingPath = path.join(incomingDirectory, `${Date.now()}-0123456789abcdef.upload`);
+  const activeBytes = Buffer.from("registered pending upload remains available");
+  fs.writeFileSync(activePath, activeBytes);
+  fs.writeFileSync(orphanPath, "stale orphan upload temporary");
+  fs.mkdirSync(incomingDirectory, { recursive: true });
+  fs.writeFileSync(incomingPath, "active incoming upload remains staged");
+
+  const activeTime = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  const orphanTime = new Date(Date.now() - 6 * 60 * 1000);
+  fs.utimesSync(activePath, activeTime, activeTime);
+  fs.utimesSync(orphanPath, orphanTime, orphanTime);
+  fs.writeFileSync(path.join(harness.dir, "data", "pending-uploads.json"), JSON.stringify({
+    [`root/${activeName}`]: { folderId: "root", fileName: activeName, uploadedBy: "uploader" },
+  }));
+
+  const repair = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
+  assert.equal(repair.status, 200, repair.body);
+  assert.equal(fs.existsSync(orphanPath), true, "owner repair does not perform global orphan cleanup");
+  assert.deepEqual(fs.readFileSync(activePath), activeBytes);
+
+  const deadline = Date.now() + 70_000;
+  while (fs.existsSync(orphanPath) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(fs.existsSync(orphanPath), false, "periodic maintenance removes aged orphan uploads");
+  assert.deepEqual(fs.readFileSync(activePath), activeBytes, "registered pending uploads remain untouched");
+  assert.equal(fs.existsSync(incomingPath), true, "active incoming uploads remain staged");
+});
+
+test("upload and naming routes reject Windows device names", { timeout: 60_000 }, async (t) => {
+  const harness = await createHarness(t, { uploaderPermissions: { createFolders: true } });
+  const session = await login(harness.port, "uploader", harness.password);
+
+  await t.test("simple and chunked uploads reject reserved names", async () => {
+    const simple = await upload(harness.port, session, "CON.txt", Buffer.from("disposable reserved-name upload"));
+    assert.equal(simple.status, 400, simple.body);
+
+    const chunked = await uploadChunk(harness.port, session, {
+      uploadId: "reserved-device-name-upload",
+      originalName: "NUL.txt",
+      chunkIndex: 0,
+      totalChunks: 1,
+      encryptionLevel: "none",
+      bytes: Buffer.from("disposable reserved-name chunk"),
+    });
+    assert.equal(chunked.status, 400, chunked.body);
+  });
+
+  await t.test("folder and file renames reject reserved names", async () => {
+    const created = await postJson(harness.port, session, "/folders", { name: "Safe" });
+    assert.equal(created.status, 201, created.body);
+    const folderId = JSON.parse(created.body).id;
+    const sendJson = async (method, requestPath, value) => {
+      const body = Buffer.from(JSON.stringify(value));
+      return request(harness.port, requestPath, {
+        method,
+        headers: {
+          cookie: session.cookie,
+          origin: `http://127.0.0.1:${harness.port}`,
+          "x-csrf-token": session.csrf,
+          "content-type": "application/json",
+          "content-length": body.length,
+        },
+        body,
+      });
+    };
+
+    const createReserved = await postJson(harness.port, session, "/folders", { name: "PRN" });
+    assert.equal(createReserved.status, 400, createReserved.body);
+    const renameFolder = await sendJson("PUT", `/folders/${folderId}/name`, { name: "AUX" });
+    assert.equal(renameFolder.status, 400, renameFolder.body);
+    const renameFile = await sendJson("PUT", "/rename", {
+      folderId,
+      oldName: "source.txt",
+      newName: "COM1.txt",
+    });
+    assert.equal(renameFile.status, 400, renameFile.body);
+  });
 });
 
 test("tagged handoff rollback after pending-transition fault releases only its own assembly", { timeout: 75_000 }, async (t) => {
@@ -2417,4 +2677,3 @@ test("restart reconciles a replacement after restoring the original target", { t
     finally { rows.close(); }
   } finally { if (finalChild.exitCode === null) { finalChild.kill(); await waitForExit(finalChild); } }
 });
-

@@ -9,6 +9,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const test = require("node:test");
 const registerAuthRoutes = require("../src/routes/auth");
+const { getExpectedOrigin } = require("../src/middlewares/auth");
 const { getLoginSecurityState } = require("../src/services/loginProtection");
 const { encryptSecret, generateRecoveryCodes, generateRecoveryCodesAsync, generateSecret, verifyRecoveryCode, verifyRecoveryCodeAsync } = require("../src/services/totp");
 
@@ -41,6 +42,7 @@ function createHarness(users, { onCompare } = {}) {
     bcrypt: countingBcrypt,
     checkAnomalies() {},
     getAuditActor: (req, fallback = "system") => ({ username: fallback, ip: req?.ip || "unknown" }),
+    getExpectedOrigin,
     getTotpKey: () => key,
     jwt,
     jwtSecret: "s".repeat(48),

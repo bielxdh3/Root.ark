@@ -113,6 +113,16 @@ async function waitForActiveRequestCount(directory, expectedCount, timeoutMs = 5
   throw new Error(`expected at least ${expectedCount} active request leases, observed ${count}`);
 }
 
+async function waitForMarkerLine(filePath, expectedLine, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const lines = fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8").split(/\r?\n/) : [];
+    if (lines.includes(expectedLine)) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`expected marker line: ${expectedLine}`);
+}
+
 test("active request lease wait allows delayed teardown and reports remaining leases", { timeout: 20_000 }, async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-active-request-lease-wait-"));
   const leasePath = path.join(directory, "fixture-lease.json");
@@ -478,6 +488,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   const cloud = await startS3Fixture();
   const port = await getUnusedPort();
   const hashCallsFile = path.join(directory, "bcrypt-hash-calls.txt");
+  const openFileCloseMarker = path.join(directory, "open-file-close-events.txt");
   const preloadFile = path.join(directory, "bcrypt-hash-instrumentation.js");
   fs.writeFileSync(preloadFile, [
     'const fs = require("node:fs");',
@@ -485,6 +496,23 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     `const counterFile = ${JSON.stringify(hashCallsFile)};`,
     "const originalHashSync = bcrypt.hashSync;",
     'bcrypt.hashSync = function (...args) { fs.appendFileSync(counterFile, "1\\n"); return originalHashSync.apply(this, args); };',
+    'const http = require("node:http");',
+    "const originalServerEmit = http.Server.prototype.emit;",
+    "http.Server.prototype.emit = function (event, ...args) {",
+    '  const requestUrl = args[0]?.url;',
+    '  if (event === "request" && typeof requestUrl === "string" && requestUrl.startsWith("/open-file/")) {',
+    '    const probe = new URL(requestUrl, "http://fixture.invalid").searchParams.get("rootark_test_probe");',
+    '    if (probe) {',
+    '      const result = originalServerEmit.call(this, event, ...args);',
+    '      fs.appendFileSync(process.env.ROOTARK_TEST_OPEN_FILE_CLOSE_MARKER, "handled=" + args[0].method + ":" + probe + "\\n");',
+    "      return result;",
+    "    }",
+    '    if (new URL(requestUrl, "http://fixture.invalid").searchParams.has("rootark_test_close_probe")) {',
+    '      args[1].once("close", () => fs.appendFileSync(process.env.ROOTARK_TEST_OPEN_FILE_CLOSE_MARKER, "destroyed=" + args[1].destroyed + ";headersSent=" + args[1].headersSent + "\\n"));',
+    "    }",
+    "  }",
+    "  return originalServerEmit.call(this, event, ...args);",
+    "};",
   ].join("\n"));
   const jwtSecret = crypto.randomBytes(48).toString("base64url");
   const env = {
@@ -502,6 +530,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     AWS_FORCE_PATH_STYLE: "true",
     AWS_ACCESS_KEY_ID: "fixture-access-key",
     AWS_SECRET_ACCESS_KEY: "fixture-secret-key",
+    ROOTARK_TEST_OPEN_FILE_CLOSE_MARKER: openFileCloseMarker,
     ROUTE_RATE_LIMIT_MAX: "1000",
     WEBDAV_ENABLED: "true",
     NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require=${preloadFile}`].filter(Boolean).join(" "),
@@ -995,8 +1024,113 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   const deniedSuffixFile = await request(port, "/files/denied.v2", { headers: sameOriginFileHeaders(cookie) });
   assert.equal(deniedSuffixFile.status, 404, "ordinary .vN names hide inaccessible files");
   assert.equal(cloud.getObjects.includes("rootark/uploads/root/denied.v2"), false, JSON.stringify(cloud.getObjects));
+  const headProbeOpenToken = await mutate("/file-open-token", "POST", { name: "budget.v2" });
+  assert.equal(headProbeOpenToken.status, 200, headProbeOpenToken.body);
+  await t.test("HEAD metadata inspection preserves the first open-file GET", async () => {
+    const openUrl = JSON.parse(headProbeOpenToken.body).url;
+    const head = await request(port, openUrl, { method: "HEAD" });
+    assert.equal(head.status, 200, head.body);
+    assert.equal((head.headers["set-cookie"] ?? []).some((value) => value.startsWith("rootark_open_file=")), false,
+      "HEAD must not bind the token to a cookie the metadata probe does not reuse");
+
+    const firstGet = await request(port, openUrl);
+    assert.equal(firstGet.status, 200, firstGet.body);
+    assert.equal(firstGet.body, "ordinary cloud suffix fixture");
+    const openCookie = firstGet.headers["set-cookie"]?.map((value) => value.split(";", 1)[0])
+      .find((value) => value.startsWith("rootark_open_file="));
+    assert.ok(openCookie, "the first content-bearing GET binds the browser session");
+    const ranged = await request(port, openUrl, { headers: { cookie: openCookie, range: "bytes=0-3" } });
+    assert.equal(ranged.status, 206, ranged.body);
+    assert.equal(ranged.body, "ordi");
+  });
+  const overlappingHeadProbeOpenToken = await mutate("/file-open-token", "POST", { name: "budget.v2" });
+  assert.equal(overlappingHeadProbeOpenToken.status, 200, overlappingHeadProbeOpenToken.body);
+  await t.test("the first GET shares remote hydration with an overlapping HEAD while later unbound GETs stay denied", { timeout: 20_000 }, async (subtest) => {
+    const baseUrl = JSON.parse(overlappingHeadProbeOpenToken.body).url;
+    const cachePath = path.join(directory, "uploads", "budget.v2");
+    fs.rmSync(cachePath, { force: true });
+    const probePrefix = `overlap-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+    const gate = cloud.blockGet("rootark/uploads/root/budget.v2");
+    const providerGetsBefore = cloud.getObjects.filter((key) => key === "rootark/uploads/root/budget.v2").length;
+    subtest.after(() => gate.release());
+
+    const head = request(port, `${baseUrl}?rootark_test_probe=${probePrefix}-head`, { method: "HEAD" });
+    await gate.started;
+    await waitForMarkerLine(openFileCloseMarker, `handled=HEAD:${probePrefix}-head`);
+    const firstGet = request(port, `${baseUrl}?rootark_test_probe=${probePrefix}-first-get`);
+    await waitForMarkerLine(openFileCloseMarker, `handled=GET:${probePrefix}-first-get`);
+    const competingGet = request(port, `${baseUrl}?rootark_test_probe=${probePrefix}-competing-get`, {
+      headers: { range: "bytes=0-3" },
+    });
+    await waitForMarkerLine(openFileCloseMarker, `handled=GET:${probePrefix}-competing-get`);
+    gate.release();
+
+    const [headResponse, firstGetResponse, competingGetResponse] = await Promise.all([head, firstGet, competingGet]);
+    assert.equal(headResponse.status, 200, headResponse.body);
+    assert.equal((headResponse.headers["set-cookie"] ?? []).some((value) => value.startsWith("rootark_open_file=")), false,
+      "HEAD shares hydration without binding the token to its metadata-only request");
+    assert.equal(firstGetResponse.status, 200, firstGetResponse.body);
+    assert.equal(firstGetResponse.body, "ordinary cloud suffix fixture");
+    assert.equal(competingGetResponse.status, 404, "an unbound Range GET cannot bypass the first GET's cookie-binding reservation");
+    assert.equal(cloud.getObjects.filter((key) => key === "rootark/uploads/root/budget.v2").length, providerGetsBefore + 1,
+      "overlapping HEAD and GET share one remote hydration");
+    const openCookie = firstGetResponse.headers["set-cookie"]?.map((value) => value.split(";", 1)[0])
+      .find((value) => value.startsWith("rootark_open_file="));
+    assert.ok(openCookie, "the first content-bearing GET binds the browser session");
+    const ranged = await request(port, baseUrl, { headers: { cookie: openCookie, range: "bytes=0-3" } });
+    assert.equal(ranged.status, 206, ranged.body);
+    assert.equal(ranged.body, "ordi");
+  });
   const ordinaryOpenToken = await mutate("/file-open-token", "POST", { name: "budget.v2" });
   assert.equal(ordinaryOpenToken.status, 200, ordinaryOpenToken.body);
+  await t.test("open-file redemption remains available after client disconnects during remote hydration", { timeout: 20_000 }, async (subtest) => {
+    const openUrl = `${JSON.parse(ordinaryOpenToken.body).url}?rootark_test_close_probe=1`;
+    const cachePath = path.join(directory, "uploads", "budget.v2");
+    fs.rmSync(cachePath, { force: true });
+    const closeEventsBefore = fs.existsSync(openFileCloseMarker)
+      ? fs.readFileSync(openFileCloseMarker, "utf8").trim().split("\n").filter(Boolean).length
+      : 0;
+    const gate = cloud.blockGet("rootark/uploads/root/budget.v2");
+    subtest.after(() => gate.release());
+
+    const client = http.request({ host: "127.0.0.1", port, path: openUrl });
+    client.on("error", () => {});
+    const clientClosed = new Promise((resolve) => client.once("close", resolve));
+    client.end();
+    await gate.started;
+    client.destroy();
+    await clientClosed;
+
+    const closeDeadline = Date.now() + 5_000;
+    let disconnectedBeforeHeaders = false;
+    while (Date.now() < closeDeadline) {
+      const events = fs.existsSync(openFileCloseMarker)
+        ? fs.readFileSync(openFileCloseMarker, "utf8").trim().split("\n").filter(Boolean)
+        : [];
+      disconnectedBeforeHeaders = events.slice(closeEventsBefore)
+        .includes("destroyed=true;headersSent=false");
+      if (disconnectedBeforeHeaders) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(disconnectedBeforeHeaders, true, "the server observes the client disconnect before sending headers");
+    gate.release();
+
+    const cacheDeadline = Date.now() + 15_000;
+    while (!fs.existsSync(cachePath) && Date.now() < cacheDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(fs.readFileSync(cachePath, "utf8"), "ordinary cloud suffix fixture");
+    assert.equal((await request(port, "/login.html")).status, 200, "the server has completed the remote hydration callback");
+
+    const retry = await request(port, openUrl);
+    assert.equal(retry.status, 200, retry.body);
+    const openCookie = retry.headers["set-cookie"]?.map((value) => value.split(";", 1)[0])
+      .find((value) => value.startsWith("rootark_open_file="));
+    assert.ok(openCookie, "the successful retry receives the browser-bound session cookie");
+    const ranged = await request(port, openUrl, { headers: { cookie: openCookie, range: "bytes=0-3" } });
+    assert.equal(ranged.status, 206, ranged.body);
+    assert.equal(ranged.body, "ordi");
+  });
   cloud.getObjects.length = 0;
   cloud.beginGetTrace("public-history-404");
   const storedPublicVersion = await request(port, "/files/public.txt.v1", { headers: sameOriginFileHeaders(cookie) });

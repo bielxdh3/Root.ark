@@ -121,7 +121,8 @@ test("browser UMD executes without Node require and refuses a cross-origin signe
 });
 
 async function runProtectedHttpFixture(t, { lateClockOnly = false,
-  lateOnlineClockOnly = false } = {}) {
+  lateOnlineClockOnly = false,
+  objectId = lateClockOnly ? "MmtTHFd3cekJnZqf_Q6eMQ" : randomId() } = {}) {
   const dir = createPrivateAuthorityFixture("rootark-browser-protected-http-");
   const state = await fixtures.createInitialState(2);
   const scope = state.scope;
@@ -211,7 +212,9 @@ async function runProtectedHttpFixture(t, { lateClockOnly = false,
     deviceId: device.device_id,
     manifestRevision: signedHead.revision, manifestDigest: await manifestDigest(),
     epoch: signedHead.current_epoch, nowSeconds: 1400 };
-  const metadata = { ...scopeWire, object_id: randomId(),
+  const metadata = { ...scopeWire,
+    // The fixed fixture uses "cek" as ordinary identifier text, not key material.
+    object_id: objectId,
     version_id: randomId(), parent_version_id: null,
     epoch: signedHead.current_epoch, kind: "file" };
   const cek = await file.generateFileCek();
@@ -368,7 +371,19 @@ async function runProtectedHttpFixture(t, { lateClockOnly = false,
   assert.equal(JSON.stringify(backup).includes("hidden-file.txt"), false);
   assert.equal(backupWire.includes("segredo local"), false);
   assert.equal(backupWire.includes("hidden-file.txt"), false);
-  assert.equal(backupWire.includes("cek"), false);
+  const backupPayload = JSON.parse(backupWire);
+  assert.deepEqual(Object.keys(backupPayload).sort(), ["authorization", "signatureBase64"]);
+  assert.deepEqual(Object.keys(backupPayload.authorization).sort(), [
+    "account_id", "compartment_id", "keyring_id", "device_id", "operation", "object_id",
+    "expected_object_revision", "manifest_revision", "manifest_digest", "epoch", "nonce",
+    "issued_at", "expires_at", "ciphertext_digest",
+  ].sort());
+  assert.equal(backupPayload.authorization.object_id, metadata.object_id);
+  if (lateClockOnly) {
+    assert.ok(metadata.object_id.includes("cek"),
+      "the fixed late-clock ID includes the sequence as ordinary identifier text");
+  }
+  assert.equal(Object.hasOwn(backupPayload.authorization, "cek"), false);
   const ownerBacked = await browser.postProtectedCiphertextBackupRead({
     origin, request: await browser.signProtectedContentOperation({
       ...parameters, operation: "get", objectId: metadata.object_id,
@@ -1257,7 +1272,7 @@ async function runProtectedHttpFixture(t, { lateClockOnly = false,
 }
 
 test("browser WebCrypto Ed25519 canonical-CBOR signed encrypted HTTP PUT/GET obey server admission and verified ciphertext root",
-  async (t) => runProtectedHttpFixture(t));
+  async (t) => runProtectedHttpFixture(t, { objectId: "MmtTHFd3cekJnZqf_Q6eMQ" }));
 test("persisted encrypted recovery re-signs final GET after 50 seconds of local chunk reads",
   async (t) => runProtectedHttpFixture(t, { lateClockOnly: true }));
 test("owner-signed online recovery refreshes GET clock after 50 seconds of real hashing",

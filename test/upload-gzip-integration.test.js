@@ -69,6 +69,10 @@ test("legacy gzip repair processes normal files and preserves an over-limit sour
   const overLimitPath = path.join(temp, "over-limit-repair.txt");
   const compressedOverLimit = gzipSync(overLimit);
   fs.writeFileSync(overLimitPath, compressedOverLimit);
+  fs.writeFileSync(path.join(harness.dir, "data", "pending-uploads.json"), JSON.stringify({
+    "root/ordinary-repair.txt": { folderId: "root", fileName: "ordinary-repair.txt", uploadedBy: "uploader" },
+    "root/over-limit-repair.txt": { folderId: "root", fileName: "over-limit-repair.txt", uploadedBy: "uploader" },
+  }));
 
   const repaired = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
   assert.equal(repaired.status, 200, repaired.body);
