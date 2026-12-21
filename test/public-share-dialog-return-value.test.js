@@ -18,13 +18,14 @@ function extractFunction(source, startMarker, endMarker) {
 }
 
 function createDialog() {
-  const element = new FakeDialog();
+  let element;
   const document = {
     activeElement: null,
     getElementById: (id) => id === "app-dialog" ? element : null,
     addEventListener() {},
     removeEventListener() {},
   };
+  element = new FakeDialog(document);
   const definitions = uiSource.includes("let activeDialog = null;")
     ? extractFunction(uiSource, "let activeDialog = null;", "\n  function redirectToLogin()")
     : extractFunction(uiSource, "function dialog(options) {", "\n  function redirectToLogin()");
@@ -33,7 +34,7 @@ function createDialog() {
     escape: (value) => String(value == null ? "" : value),
     FormData: FakeFormData,
   });
-  return { dialog, element };
+  return { dialog, element, document };
 }
 
 function createWorkspaceActions(dialog, api, errors, toasts = []) {
@@ -55,7 +56,37 @@ function createWorkspaceActions(dialog, api, errors, toasts = []) {
   });
 }
 
+class FakeControl {
+  constructor(document) {
+    this.document = document;
+    this.attributes = new Map();
+    this.hidden = false;
+    this.textContent = "";
+    this.disabled = false;
+    this.isConnected = true;
+    this.focusCount = 0;
+  }
+
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  getAttribute(name) { return this.attributes.get(name) ?? null; }
+  focus() {
+    this.focusCount += 1;
+    this.document.activeElement = this;
+  }
+}
+
 class FakeForm {
+  constructor(document) {
+    this.document = document;
+    this.permissionGroup = new FakeControl(document);
+    this.permissionGroup.setAttribute("aria-describedby", "share-permissions-help share-permissions-error");
+    this.permissionGroup.setAttribute("aria-invalid", "false");
+    this.permissionError = new FakeControl(document);
+    this.permissionError.hidden = true;
+    this.permissionInput = new FakeControl(document);
+    this.passwordInput = new FakeControl(document);
+  }
+
   listeners = new Map();
   values = {};
 
@@ -67,9 +98,18 @@ class FakeForm {
     if (selector !== 'input[name="permissions"]:checked') return [];
     return (this.values.permissions || []).map((value) => ({ value }));
   }
+
+  querySelector(selector) {
+    if (selector === "#share-permissions-group") return this.permissionGroup;
+    if (selector === "#share-permissions-error") return this.permissionError;
+    if (selector === 'input[name="permissions"]') return this.permissionInput;
+    return null;
+  }
 }
 
 class FakeDialog {
+  constructor(document) { this.document = document; }
+
   listeners = new Map();
   returnValue = "";
   open = false;
@@ -78,13 +118,15 @@ class FakeDialog {
 
   set innerHTML(value) {
     this._innerHTML = value;
-    this.form = value ? new FakeForm() : null;
+    this.form = value ? new FakeForm(this.document) : null;
   }
 
   get innerHTML() { return this._innerHTML; }
 
   querySelector(selector) {
-    return selector === "form" ? this.form : null;
+    if (selector === "form") return this.form;
+    if (selector === "input, select, textarea") return this.form?.permissionInput || null;
+    return null;
   }
 
   querySelectorAll() { return []; }
@@ -149,7 +191,7 @@ test("a later dialog close request cancels instead of reusing a prior confirmati
 });
 
 test("empty public-share permissions keep the form open until the owner selects one", async () => {
-  const { dialog, element } = createDialog();
+  const { dialog, element, document } = createDialog();
   const requests = [];
   const errors = [];
   const toasts = [];
@@ -175,16 +217,31 @@ test("empty public-share permissions keep the form open until the owner selects 
 
   assert.equal(element.open, true, "the invalid submit must not close and discard the dialog");
   assert.equal(element.form, form, "the same form remains available for correction");
+  assert.match(element.innerHTML, /<div class="dialog-body">[\s\S]*role="alert"/,
+    "the validation alert must live inside the open dialog");
+  assert.match(element.innerHTML, /aria-live="assertive"/);
   assert.equal(form.values.expiresInMinutes, "1440");
   assert.equal(form.values.maxViews, "0");
   assert.equal(form.values.maxDownloads, "9");
   assert.equal(requests.length, 0, "an empty permission set must not reach the API");
-  assert.deepEqual(toasts, [["Escolha pelo menos uma permissão para o link.", "error"]]);
+  assert.equal(form.permissionGroup.getAttribute("aria-invalid"), "true");
+  assert.match(form.permissionGroup.getAttribute("aria-describedby"), /share-permissions-error/);
+  assert.equal(form.permissionError.hidden, false);
+  assert.equal(form.permissionError.textContent, "Escolha pelo menos uma permissão para o link.");
+  form.passwordInput.focus();
+  submit();
+  assert.equal(document.activeElement, form.permissionInput,
+    "invalid permissions move focus to the first permission choice");
+  assert.deepEqual(toasts, [], "permission feedback must not be sent to the inert page toast region");
 
   form.values.permissions = ["preview"];
+  form.passwordInput.focus();
   submit();
   await new Promise((resolve) => setImmediate(resolve));
 
+  assert.equal(form.permissionGroup.getAttribute("aria-invalid"), "false");
+  assert.equal(form.permissionError.hidden, true);
+  assert.equal(form.permissionError.textContent, "");
   assert.equal(requests.length, 1, "the corrected form is submitted once");
   assert.equal(requests[0].path, "/share/capabilities");
   assert.equal(requests[0].body.expiresInMinutes, 1440);

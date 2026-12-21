@@ -747,14 +747,26 @@
       eyebrow: "COMPARTILHAR ARQUIVO",
       confirmLabel: "Gerar link",
       content: '<p>O link dá somente os acessos selecionados. Quem receber o link poderá encaminhá-lo.</p>' +
-        '<div class="field-row"><span class="field-label" id="share-permissions-label">Permissões do link</span><div role="group" aria-labelledby="share-permissions-label"><label class="checkbox-row"><input type="checkbox" name="permissions" value="view"> Ver informações do arquivo</label><label class="checkbox-row"><input type="checkbox" name="permissions" value="preview"> Pré-visualizar o arquivo</label><label class="checkbox-row"><input type="checkbox" name="permissions" value="download" checked> Baixar o arquivo original</label></div><p class="field-help">Escolha uma ou mais permissões. O link sempre vale para este arquivo.</p></div>' +
+        '<div class="field-row"><span class="field-label" id="share-permissions-label">Permissões do link</span><div id="share-permissions-group" role="group" aria-labelledby="share-permissions-label" aria-describedby="share-permissions-help share-permissions-error" aria-invalid="false"><label class="checkbox-row"><input type="checkbox" name="permissions" value="view" aria-describedby="share-permissions-help share-permissions-error"> Ver informações do arquivo</label><label class="checkbox-row"><input type="checkbox" name="permissions" value="preview" aria-describedby="share-permissions-help share-permissions-error"> Pré-visualizar o arquivo</label><label class="checkbox-row"><input type="checkbox" name="permissions" value="download" checked aria-describedby="share-permissions-help share-permissions-error"> Baixar o arquivo original</label></div><p class="field-help" id="share-permissions-help">Escolha uma ou mais permissões. O link sempre vale para este arquivo.</p><p class="field-help field-error" id="share-permissions-error" role="alert" aria-live="assertive" hidden></p></div>' +
         '<label class="field-row"><span>Expira em</span><select class="field" name="expiresInMinutes" required><option value="15">15 minutos</option><option value="60" selected>1 hora</option><option value="1440">24 horas</option><option value="10080">7 dias</option></select></label>' +
         '<label class="field-row"><span>Visualizações máximas (0 = ilimitadas)</span><input class="field" name="maxViews" type="number" min="0" max="1000" step="1" value="1" required></label>' +
         '<label class="field-row"><span>Downloads máximos (0 = ilimitados)</span><input class="field" name="maxDownloads" type="number" min="0" max="1000" step="1" value="1" required></label>' +
         '<label class="field-row"><span>Senha opcional</span><input class="field" name="password" type="password" autocomplete="new-password"></label>',
       validate: (formElement) => {
-        if (formElement.querySelectorAll('input[name="permissions"]:checked').length) return true;
-        ui.toast("Escolha pelo menos uma permissão para o link.", "error");
+        const group = formElement.querySelector("#share-permissions-group");
+        const errorRegion = formElement.querySelector("#share-permissions-error");
+        const hasPermission = formElement.querySelectorAll('input[name="permissions"]:checked').length > 0;
+        if (hasPermission) {
+          group.setAttribute("aria-invalid", "false");
+          errorRegion.hidden = true;
+          errorRegion.textContent = "";
+          return true;
+        }
+        group.setAttribute("aria-invalid", "true");
+        errorRegion.textContent = "Escolha pelo menos uma permissão para o link.";
+        errorRegion.hidden = false;
+        const firstPermission = formElement.querySelector('input[name="permissions"]');
+        if (firstPermission) firstPermission.focus();
         return false;
       },
     });
@@ -775,12 +787,15 @@
       try {
         result = await api.post("/share/capabilities", payload);
       } catch (error) {
-        if (error?.status !== 409) throw error;
+        if (error?.status !== 409 && error?.status !== 413) throw error;
+        const legacyReason = error.status === 413
+          ? '<p>O arquivo ultrapassa o limite de snapshot para capacidades locais.</p>'
+          : '<p>Este arquivo não pode usar uma capacidade local.</p>';
         const legacyChoice = await dialogConfirm({
-          title: "Link compatível para armazenamento remoto",
+          title: error.status === 413 ? "Link compatível para arquivo grande" : "Link compatível para armazenamento remoto",
           eyebrow: "PROTEÇÃO REDUZIDA",
           confirmLabel: "Criar link compatível",
-          content: '<p>Este arquivo não pode usar uma capacidade local. O formato compatível inclui o segredo no endereço enviado ao servidor e pode ser registrado por proxies.</p><p>Ele ainda respeitará as permissões, o prazo e os limites escolhidos.</p>',
+          content: legacyReason + '<p>O formato compatível inclui o segredo no endereço enviado ao servidor e pode ser registrado por proxies.</p><p>Ele ainda respeitará as permissões, o prazo e os limites escolhidos.</p>',
         });
         if (!legacyChoice) return;
         result = await api.post("/share", payload);

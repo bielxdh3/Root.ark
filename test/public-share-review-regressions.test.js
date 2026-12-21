@@ -1108,6 +1108,65 @@ test("public share creation does not silently downgrade a remote capability to a
   assert.match(dialogs[1].content, /pode ser registrado por proxies/);
 });
 
+test("oversized local public-share capabilities preserve legacy sharing after an explicit warning", async () => {
+  const posts = [];
+  const gets = [];
+  const dialogs = [];
+  const values = { expiresInMinutes: "60", maxViews: "1", maxDownloads: "1", password: "" };
+  const qrBlob = { type: "image/png" };
+  const shareFile = vm.runInNewContext("(" + extractFunction(
+    workspaceSource,
+    "async function shareFile(name, folderId) {",
+    "\n  async function managePublicShares()",
+  ) + ")", {
+    actionButton: () => "",
+    api: {
+      post: async (path, body) => {
+        posts.push({ path, body });
+        if (path === "/share/capabilities") {
+          const error = new Error("snapshot limit exceeded");
+          error.status = 413;
+          throw error;
+        }
+        if (path === "/share") return { url: "https://example.test/share/legacy-token" };
+        throw new Error("unexpected share request");
+      },
+      get: async (path) => {
+        gets.push(path);
+        return qrBlob;
+      },
+    },
+    date: () => "22/12/2026",
+    dialogConfirm: async (options) => {
+      dialogs.push(options);
+      if (dialogs.length === 1) {
+        return { get: (name) => values[name], getAll: (name) => name === "permissions" ? ["download"] : [] };
+      }
+      if (dialogs.length === 2) {
+        assert.deepEqual(posts.map((request) => request.path), ["/share/capabilities"],
+          "the legacy request must wait for explicit owner confirmation");
+        return true;
+      }
+      return null;
+    },
+    esc: (value) => String(value == null ? "" : value),
+    reportError: (error) => { throw error; },
+    URL: { createObjectURL: () => "blob:legacy-share-qr", revokeObjectURL() {} },
+  });
+
+  await shareFile("large-report.bin", "root");
+
+  assert.deepEqual(posts.map((request) => request.path), ["/share/capabilities", "/share"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(posts[0].body)), JSON.parse(JSON.stringify(posts[1].body)),
+    "the compatible path must preserve the owner's selected permissions and limits");
+  assert.equal(gets[0], "/share/legacy-token/qr");
+  assert.equal(dialogs[1].title, "Link compatível para arquivo grande");
+  assert.equal(dialogs[1].eyebrow, "PROTEÇÃO REDUZIDA");
+  assert.match(dialogs[1].content, /limite de snapshot/i);
+  assert.match(dialogs[1].content, /pode ser registrado por proxies/);
+  assert.match(dialogs[1].content, /permissões, o prazo e os limites escolhidos/);
+});
+
 test("public share management can revoke a capability using only its non-authorizing identifier", async () => {
   const token = `C${"c".repeat(47)}`;
   const id = "d".repeat(64);
