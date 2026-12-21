@@ -83,7 +83,7 @@ const restoreService = require("./services/restoreService");
 const restoreProviderOrphans = require("./services/restoreProviderOrphans");
 const { getUploadQuarantineDir } = require("./src/quarantine-paths");
 const { createRestoreRequestGate } = require("./services/restoreRequestGate");
-const { mountApiRequestGuards } = require("./services/apiRequestGuards");
+const { mountApiRequestGuards, shouldSkipApiRequestRateLimit } = require("./services/apiRequestGuards");
 const { createJsonBodyParser } = require("./src/services/jsonBodyParser");
 const {
   createHttpErrorHandler,
@@ -6942,8 +6942,7 @@ const apiRequestRateLimit = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Muitas solicitações. Tente novamente mais tarde." },
-  skip: (req) => (req.method === "POST" && req.path === "/upload-chunk")
-    || req.path === "/zk1-protected-file-lab.html",
+  skip: shouldSkipApiRequestRateLimit,
 });
 const restoreRequestGate = createRestoreRequestGate({
   directory: RESTORE_ACTIVE_REQUESTS_DIR,
@@ -7022,7 +7021,7 @@ registerReadinessRoutes(app, {
 });
 if ((NODE_ENV === "development" || NODE_ENV === "test")
   && process.env.ROOTARK_ZK1_CONTENT_CONFIG) {
-  app.get("/zk1-protected-file-lab.html", apiRequestRateLimit, (_req, res) =>
+  app.get("/zk1-protected-file-lab.html", (_req, res) =>
     res.sendFile(path.join(__dirname, "dev-ui", "zk1-protected-file-lab.html"),
       { dotfiles: "allow" }));
 }

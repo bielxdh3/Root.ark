@@ -8,7 +8,7 @@ const test = require("node:test");
 const express = require("express");
 const { rateLimit } = require("express-rate-limit");
 const { createRestoreRequestGate } = require("../services/restoreRequestGate");
-const { mountApiRequestGuards } = require("../services/apiRequestGuards");
+const { mountApiRequestGuards, shouldSkipApiRequestRateLimit } = require("../services/apiRequestGuards");
 
 function listen(server) {
   return new Promise((resolve, reject) => {
@@ -68,4 +68,23 @@ test("issue 392 F195 applies API rate limits before creating restore request lea
   assert.equal(await request(port, "/api/test"), 429);
   assert.equal(gateCalls, 1, "a rate-limited request must be rejected before lease I/O");
   assert.deepEqual(fs.existsSync(leaseDirectory) ? fs.readdirSync(leaseDirectory) : [], []);
+});
+
+test("issue 392 F195 rate-limits the development protected-file lab route", async (t) => {
+  assert.equal(shouldSkipApiRequestRateLimit({ method: "POST", path: "/upload-chunk" }), true);
+  const app = express();
+  app.use(rateLimit({
+    windowMs: 60_000,
+    limit: 1,
+    standardHeaders: false,
+    legacyHeaders: false,
+    skip: shouldSkipApiRequestRateLimit,
+  }));
+  app.get("/zk1-protected-file-lab.html", (_req, res) => res.send("dev/test fixture"));
+  const server = http.createServer(app);
+  const port = await listen(server);
+  t.after(() => close(server));
+
+  assert.equal(await request(port, "/zk1-protected-file-lab.html"), 200);
+  assert.equal(await request(port, "/zk1-protected-file-lab.html"), 429);
 });

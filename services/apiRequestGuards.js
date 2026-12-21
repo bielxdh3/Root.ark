@@ -1,3 +1,7 @@
+function shouldSkipApiRequestRateLimit(req) {
+  return req.method === "POST" && req.path === "/upload-chunk";
+}
+
 function mountApiRequestGuards(app, { apiRequestRateLimit, restoreRequestGate }) {
   if (!app || typeof app.use !== "function"
     || typeof apiRequestRateLimit !== "function"
@@ -8,4 +12,4 @@ function mountApiRequestGuards(app, { apiRequestRateLimit, restoreRequestGate })
   app.use(restoreRequestGate.middleware);
 }
 
-module.exports = { mountApiRequestGuards };
+module.exports = { mountApiRequestGuards, shouldSkipApiRequestRateLimit };
