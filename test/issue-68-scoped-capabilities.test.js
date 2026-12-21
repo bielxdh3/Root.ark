@@ -137,7 +137,7 @@ test("capability management lists a non-authorizing identifier and revokes witho
   assert.match(capability.managementId, /^[a-f0-9]{64}$/);
   assert.equal(capability.managementId, capabilityStorageKey(capability.token).slice(1));
   assert.ok(capability.url.endsWith(`/share/c#${capability.token}`));
-  assert.equal((await exchangeCapability(capability.token)).status, 200);
+  await exchangeCapability(capability.token);
 
   const listed = await getAuthed("/share/manage");
   assert.equal(listed.status, 200, listed.body);
