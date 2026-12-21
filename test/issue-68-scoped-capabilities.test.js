@@ -168,7 +168,14 @@ test("capability management lists a non-authorizing identifier and revokes witho
 
   const revoked = await authed(`/share/manage/${capability.managementId}`, {}, "DELETE");
   assert.equal(revoked.status, 204, revoked.body);
-  assert.equal((await exchangeCapability(capability.token)).status, 404,
+  const revokedExchangeBody = JSON.stringify({ token: capability.token });
+  const revokedExchange = await request(port, "/share/c/exchange", {
+    method: "POST",
+    headers: { origin, "content-type": "application/json",
+      "content-length": Buffer.byteLength(revokedExchangeBody) },
+    body: revokedExchangeBody,
+  });
+  assert.equal(revokedExchange.status, 404,
     "revocation stops future bearer exchanges");
   const relisted = await getAuthed("/share/manage");
   assert.equal(JSON.parse(relisted.body).shares.some((share) => share.id === capability.managementId), false);
