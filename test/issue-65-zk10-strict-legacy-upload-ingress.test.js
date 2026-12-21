@@ -412,7 +412,25 @@ test("strict ZK10 rejects authenticated legacy POST, PUT and chunk multipart bef
     assert.equal(response.status, 503, `${method} ${route}: ${response.status} ${response.body.slice(0, 150)}`);
     assert.equal(response.headers["cache-control"], "no-store");
     assert.equal(JSON.parse(response.body).code, "ZK10_EXTERNAL_AUTHORITY_UNAVAILABLE");
-    assert.deepEqual(await storedSnapshotAfterLeaseDrain(f.dir, reportMissingFileEntry), before,
+    const after = await storedSnapshotAfterLeaseDrain(f.dir, reportMissingFileEntry);
+    const allPaths = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+    for (const kind of ["added", "removed", "modified"]) {
+      const pathsForKind = allPaths.filter((relative) => kind === "added"
+        ? !Object.hasOwn(before, relative)
+        : kind === "removed" ? !Object.hasOwn(after, relative)
+          : Object.hasOwn(before, relative) && Object.hasOwn(after, relative) && before[relative] !== after[relative]);
+      if (!pathsForKind.length) continue;
+      const safePaths = pathsForKind.filter((relative) => {
+        const segments = relative.split("/");
+        return /^(?:uploads|temp|data)$/.test(segments[0]) && segments.length <= 9
+          && segments.slice(1).every((segment) => /^[A-Za-z0-9._-]{1,160}$/.test(segment)
+            && segment !== "." && segment !== "..");
+      }).slice(0, 8);
+      const more = pathsForKind.length - safePaths.length;
+      t.diagnostic(`ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_DIFF kind=${kind}`
+        + ` paths=${safePaths.join(",") || "unclassified"} more=${more}`);
+    }
+    assert.deepEqual(after, before,
       `${method} ${route} must not open incoming bytes or write pending, version or cloud records`);
   }
   let throttled = false;

@@ -509,15 +509,18 @@ test("exclusive target publication keeps a racing EEXIST collision without overw
 test("journal update refuses a replaced destination instead of overwriting it", (t) => {
   const f = fixture(t);
   const original = `${f.journal}.original`;
+  let originalJournal;
   assert.throws(() => runLocalFixtureCiphertextMigration({ ...f.plan,
     onCheckpoint(phase) {
       if (phase !== "target-verified") return;
+      originalJournal = fs.readFileSync(f.journal);
       fs.renameSync(f.journal, original);
       fs.writeFileSync(f.journal, "synthetic foreign journal");
     },
   }), /LOCAL_FIXTURE_MIGRATION_REFUSED/);
   assert.equal(fs.readFileSync(f.journal, "utf8"), "synthetic foreign journal");
   assert.equal(fs.existsSync(original), true);
+  assert.deepEqual(fs.readFileSync(original), originalJournal);
   assert.deepEqual(fs.readFileSync(f.source), bytes);
 });
 
