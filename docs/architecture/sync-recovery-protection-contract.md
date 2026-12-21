@@ -10,6 +10,8 @@ The repository has ordinary file version history, trash, and instance backup/res
 
 The implementation is designed with the Zero-Knowledge protocol, existing versioning/trash, backup restore, storage adapters, audit, and device authorization. Protected history extends the existing sync version store; ordinary client operations cannot edit retained versions.
 
+Pause and recovery audit records carry the server-authenticated `sessionVersion` epoch alongside the opaque device ID. This is the account revocation epoch already exposed by authentication, not a unique per-login identifier; tokens and cookies are never recorded.
+
 ## Security invariants
 
 1. Protected file bytes, names, paths, previews, and recovery keys stay opaque to the server. A recovery point preserves the exact encrypted payload plus the crypto metadata and key-envelope relationships required by an authorized client to verify and decrypt it.
@@ -62,6 +64,8 @@ The recovery UI remains a CLI workflow; this task does not add a browser screen.
 
 ## Explicit non-claims
 
+`sessionVersion` is a revocation epoch, not a unique login-session ID; adding unique per-login correlation would require a separate token-contract change.
+
 The pause summary is a review aid, not proof that a burst is malicious or benign. The restore audit event records opaque object, operation, new-version, and device identifiers; it does not prove which source version the client selected or that plaintext was recovered. There is no independently controlled off-host archive, monotonic anti-rollback floor, physical power-loss proof, or production-provider certification in this task. The implementation does not inspect plaintext, prove plaintext recovery from a server checksum, establish cryptographic erasure, or certify external backup coverage. These are validation limits, not claims established by local code tests.
 
 ## Implementation status: bounded foundations for issue #67
@@ -74,7 +78,7 @@ The following records the implementation contracts and defaults for issue #67. E
 - `src/services/syncBurstGuard.js` also exposes a Map-backed `recordDestructive` helper for in-memory counting. The route reads its configuration and calls its reset method on resume, but does not call its Map-backed `recordDestructive` method. Those helper maps are not the route's persistence mechanism and do not carry the route's counter window across restart.
 - Route thresholds default to `SYNC_BURST_MAX_DESTRUCTIVE=200` per device and `SYNC_BURST_MAX_PER_OBJECT=16` per (device, object), within `SYNC_BURST_WINDOW_MS=600000` (10 minutes). `SYNC_BURST_MAX_KEYS` defaults to 5000 for each bounded key set; route state stores at most limit+1 timestamps per key and prunes expired entries before admitting new keys. Invalid environment values fall back to defaults. This task retains these existing bounded defaults.
 - Detection sees the account name, supplied opaque device and object IDs, and operation class; it does not inspect ciphertext or filenames. Destructive operations include delete/tombstone and non-create operations replacing an existing object, including move. A limit-exceeding mutation is refused; subsequent destructive mutations from the paused device return HTTP 423 (`sync_burst_paused`). Reads and creates remain allowed. Replay does not clear a pause.
-- Pause scope is per account and client-supplied device ID, not account-wide. The device ID is only an authenticated boundary when device authorization is enabled. `GET /sync/v1/devices/:deviceId/pause-review` exposes the pause reason and bounded counts plus up to 32 opaque affected object IDs; it does not return names, paths, ciphertext, or keys.
+- Pause scope is per account and client-supplied device ID, not account-wide. The device ID is only an authenticated boundary when device authorization is enabled. `GET /sync/v1/devices/:deviceId/pause-review` exposes the pause reason and bounded counts plus up to 32 opaque affected object IDs; it does not return names, paths, ciphertext, or keys. The pause record and audit event also retain the authenticated account `sessionVersion` that triggered the pause.
 - `POST /sync/v1/devices/:deviceId/resume` requires the account password and, when configured, a valid TOTP or unused recovery code. Resume clears the persisted pause and that device's persisted burst counters after proof acceptance. Review, pause, resume, and failed re-authentication emit content-free audit events. Failed-attempt throttling is in-memory (five failures per user in 15 minutes). The request-body device-ID self-resume check is a convenience, not a security boundary.
 - `test/issue-67-sync-burst-guard.test.js` verifies that the pause survives restart with a fresh helper and that refused writes leave object/history state unchanged. It does not directly assert that the persisted counter window continues across restart; the counter-persistence description above follows the route's transactional call path. The helper's separate Map behavior has unit coverage.
 

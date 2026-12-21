@@ -134,12 +134,16 @@ const TEST_TOTP_KEY = crypto.randomBytes(32);
 
 // Account state persists through load/save like the users file does, so replay state and consumed
 // recovery codes are real. Each load returns a fresh copy.
-async function startServer(t, { storagePath, burstGuard, auditEvents = [], auditLogImpl = null, bcryptImpl = bcrypt, accountUsers = null, totpKey = TEST_TOTP_KEY, atomicResumeAvailable = true, username = "alice", allowListFiles = true }) {
+async function startServer(t, { storagePath, burstGuard, auditEvents = [], auditLogImpl = null, bcryptImpl = bcrypt, accountUsers = null, totpKey = TEST_TOTP_KEY, atomicResumeAvailable = true, username = "alice", allowListFiles = true, sessionVersion = undefined }) {
   const accountState = { users: accountUsers || [{ username: "alice", password: ALICE_HASH }] };
   const app = express();
   app.use("/sync/v1", express.json({ limit: "9mb" }));
   // Route tests exercise legitimately authorized deletes, then assert burst fencing.
-  const authenticate = (req, _res, next) => { req.user = { username, role: "user", permissions: { delete: true } }; next(); };
+  const authenticate = (req, _res, next) => {
+    req.user = { username, role: "user", permissions: { delete: true },
+      ...(Number.isSafeInteger(sessionVersion) && sessionVersion >= 0 ? { sessionVersion } : {}) };
+    next();
+  };
   const requirePermission = (permission) => (_req, res, next) => permission === "listFiles" && !allowListFiles
     ? res.status(403).json({ error: "Not authorized" }) : next();
   const auditLog = auditLogImpl || ((eventType, actor, target, action, result, details) => auditEvents.push({ eventType, actor, target, action, result, details }));
@@ -204,7 +208,7 @@ test("issue 67 route: destructive burst pauses the device with 423 while reads a
   const storagePath = path.join(dir, "objects.json");
   const auditEvents = [];
   const burstGuard = createSyncBurstGuard({ maxDestructive: 2, windowMs: 600000, env: {} });
-  const { port } = await startServer(t, { storagePath, burstGuard, auditEvents });
+  const { port, route } = await startServer(t, { storagePath, burstGuard, auditEvents, sessionVersion: 7 });
   const key = crypto.randomBytes(32);
 
   const created = [1, 2, 3, 4, 5].map((index) => createFor(index, key));
@@ -224,6 +228,13 @@ test("issue 67 route: destructive burst pauses the device with 423 while reads a
   assert.equal(auditEvents[0].eventType, "sync.burst.paused");
   assert.equal(auditEvents[0].actor.username, "alice");
   assert.equal(auditEvents[0].actor.role, "user");
+  assert.equal(auditEvents[0].actor.sessionVersion, 7,
+    "the pause audit keeps the authenticated session epoch that triggered the burst");
+  assert.equal(auditEvents[0].details.sessionVersion, 7,
+    "the durable audit representation keeps session provenance with event details");
+  const reopenedStore = await new SyncObjectStore(storagePath).open();
+  assert.equal(reopenedStore.readSnapshot().users.alice.pausedDevices["d:device-a"].sessionVersion, 7,
+    "session provenance survives reopening the durable pause state");
   assert.equal(auditEvents[0].target.type, "sync_device");
   assert.equal(auditEvents[0].target.id, "device-a");
   assert.equal(auditEvents[0].action, "paused");
@@ -443,7 +454,9 @@ test("issue 67 route: historical restore-shaped updates emit a content-free audi
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-restore-audit-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
   const auditEvents = [];
-  const { port } = await startServer(t, { storagePath: path.join(dir, "objects.json"), auditEvents });
+  const { port } = await startServer(t, {
+    storagePath: path.join(dir, "objects.json"), auditEvents, sessionVersion: 11,
+  });
   const key = crypto.randomBytes(32);
   const original = createFor(1, key);
   assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", original)).status, 201);
@@ -459,6 +472,10 @@ test("issue 67 route: historical restore-shaped updates emit a content-free audi
   const event = auditEvents.find((entry) => entry.eventType === "sync.recovery.restore_operation");
   assert.ok(event, "a committed historical restore operation must be auditable");
   assert.equal(event.target.id, "device-a");
+  assert.equal(event.actor.sessionVersion, 11,
+    "the durable restore audit keeps the authenticated session epoch");
+  assert.equal(event.details.sessionVersion, 11,
+    "the durable restore audit stores the session epoch in integrity-protected details");
   assert.equal(event.action, "restore_operation");
   assert.equal(event.result, "success");
   assert.equal(event.details.objectId, "object-1");

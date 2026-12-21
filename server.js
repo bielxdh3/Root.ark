@@ -1969,6 +1969,8 @@ function auditLog(eventType, actor, target, action, result, details = {}, option
     actor: sanitizeAuditValue({
       username: actor?.username || "system",
       role: actor?.role || null,
+      ...(Number.isSafeInteger(actor?.sessionVersion) && actor.sessionVersion >= 0
+        ? { sessionVersion: actor.sessionVersion } : {}),
       ip: actor?.ip || null,
       userAgent: actor?.userAgent || null,
     }),

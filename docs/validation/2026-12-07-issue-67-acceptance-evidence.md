@@ -35,3 +35,9 @@ After the test-only secret-literal assertion was tightened, the same four suites
 ## Explicit non-claims
 
 Recovery history and pause/counter state are stored in the application sync store. This candidate does not provide independent off-host R1 custody, a monotonic anti-rollback floor, an aggregate byte quota, an account-wide pause, protection from a compromised host/operator, provider certification, or physical power-loss evidence. Slow activity spread across devices can evade per-device thresholds. These boundaries are recorded for review; they do not block source-level completion of issue #67 under the task's stated evidence rule.
+
+## 2026-12-21 authenticated session provenance follow-up
+
+Pause state and content-free recovery audit events now retain the authenticated `sessionVersion` epoch alongside the device ID. The epoch is copied from the server-authenticated user context, validated as a non-negative safe integer, and written in both the audit actor and audit details so it survives the repository's structured audit projection. No token, cookie, or key is recorded. The available value is an account revocation epoch, not a unique per-login session ID.
+
+`node --test test/issue-67-session-provenance.test.js` passed 4/4 after a RED/GREEN cycle. `node --check` passed for the changed JavaScript files and `git diff --check` was clean. Route regressions in `test/issue-67-sync-burst-guard.test.js` assert that pause state and restore audit retain the epoch, but were not run locally: `npm ci --ignore-scripts --no-audit --no-fund --offline` stopped before installing dependencies because `zip-stream@7.0.5` was absent from the local npm cache. No network install, Docker test, or database-backed test was attempted.
