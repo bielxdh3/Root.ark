@@ -80,7 +80,6 @@ test("a username that still owns retained resources cannot be recreated", { time
       const account = (username, role) => ({ username, password: bcrypt.hashSync(password, 10), role, permissions: {}, sessionVersion: 0 });
       fs.writeFileSync(path.join(data, "users.json"), JSON.stringify([
         { ...account("admin", "admin"), permissions: { manageUsers: true } },
-        account("agent", "user"),
       ]));
       fs.writeFileSync(path.join(data, fileName), JSON.stringify(build("agent")));
 
@@ -94,6 +93,10 @@ test("a username that still owns retained resources cannot be recreated", { time
           HOME: cwd, USERPROFILE: cwd, LOCALAPPDATA: cwd, TEMP: cwd, TMP: cwd,
           PORT: String(port),
           DB_ENABLED: dbEnabled,
+          DATABASE_URL: path.join(data, "rootark.sqlite"),
+          DB_READ_FALLBACK_JSON: "true",
+          DB_WRITE_LEGACY_JSON: dbEnabled === "true" ? "false" : "true",
+          AUDIT_HMAC_KEY: crypto.randomBytes(48).toString("base64url"),
           ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
           JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
         },
@@ -121,6 +124,8 @@ test("a username that still owns retained resources cannot be recreated", { time
         });
       };
 
+      // Resources seeded before the account exists do not block its first creation.
+      assert.equal((await createUser("agent")).status, 201);
       assert.equal((await request(port, "/users/agent", { method: "DELETE", headers })).status, 200);
       const recreated = await createUser("agent");
       assert.equal(recreated.status, 409, `${label} must not pass to a new account: ${recreated.body}`);
