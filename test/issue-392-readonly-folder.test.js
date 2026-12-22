@@ -72,9 +72,11 @@ test("F038 WebDAV uploads into a read-only folder are refused and F013 link pass
   const allowed = await dav("PUT", "/dav/open/new.txt", { "content-type": "text/plain" }, "allowed");
   assert.equal(allowed.status, 201);
 
-  const login = await request(port, "/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "reader", password }), signal: t.signal });
+  const login = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "reader", password }), signal: t.signal });
   assert.equal(login.status, 200);
-  const share = await request(port, "/share", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${JSON.parse(login.body).token}` }, body: JSON.stringify({ name: "mine.txt", expiresInMinutes: 60, password: "short67" }), signal: t.signal });
+  const cookies = login.headers["set-cookie"].map((cookie) => cookie.split(";", 1)[0]);
+  const csrf = cookies.find((cookie) => cookie.startsWith("rootark_csrf=")).split("=", 2)[1];
+  const share = await request(port, "/share", { method: "POST", headers: { "content-type": "application/json", cookie: cookies.join("; "), origin: `http://127.0.0.1:${port}`, "x-csrf-token": csrf }, body: JSON.stringify({ name: "mine.txt", expiresInMinutes: 60, password: "short67" }), signal: t.signal });
   assert.equal(share.status, 400);
   assert.match(String(share.body), /8 e 128/);
 });
