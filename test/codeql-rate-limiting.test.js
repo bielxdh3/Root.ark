@@ -19,6 +19,7 @@ async function assertSecondRequestLimited(t, app, pathname, options) {
   const limited = await fetch(url, options);
   assert.equal(limited.status, 429);
   assert.ok(Number(limited.headers.get("retry-after")) > 0);
+  return { url };
 }
 
 function withEnv(t, name, value) {
@@ -35,6 +36,18 @@ test("auth routes carry their own rate limit with Retry-After", async (t) => {
   const app = express();
   registerAuthRoutes(app, { authenticate: deny, requirePermission: () => deny });
   await assertSecondRequestLimited(t, app, "/auth/logout", { method: "POST" });
+});
+
+test("an exhausted login budget does not block logout on the same IP", async (t) => {
+  withEnv(t, "AUTH_RATE_LIMIT_MAX", "1");
+  const app = express();
+  app.use(express.json());
+  registerAuthRoutes(app, { authenticate: deny, requirePermission: () => deny,
+    getExpectedOrigin: () => "http://127.0.0.1",
+    getAuditActor: () => ({}), getRequestIp: (req) => req.ip, auditLog: () => {} });
+  // 2FA login with no challenge is rejected early and still spends the login budget.
+  const { url } = await assertSecondRequestLimited(t, app, "/auth/login/2fa", { method: "POST" });
+  assert.equal((await fetch(new URL("/auth/logout", url), { method: "POST" })).status, 401);
 });
 
 test("sync routes carry their own rate limit with Retry-After", async (t) => {
