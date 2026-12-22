@@ -19,6 +19,7 @@ const {
 } = require("../services/syncAtomicDeviceRegistry");
 const { assertAtomicRegistryStoragePermissions } =
   require("../services/syncAtomicRegistryStoragePermissions");
+const { syncAuditActor, syncAuditDetails, syncAuditSessionVersion } = require("../services/syncAuditProvenance");
 
 const STORE_VERSION = 2;
 const MAX_HISTORY_PER_OBJECT = 32;
@@ -500,13 +501,17 @@ function pruneObjectHistory(history, times, cutoff, pausedDevices) {
 function validRecoveryAuditEvent(id, event) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id || "")
     || !event || typeof event !== "object" || Array.isArray(event) || event.id !== id
-    || Object.keys(event).sort().join(",") !== "action,details,deviceId,eventType,id,result,role,timestamp,username"
     || typeof event.timestamp !== "string" || event.timestamp.length > 40
     || !Number.isFinite(Date.parse(event.timestamp))
     || !validIdentifier(event.username, 512) || !validIdentifier(event.deviceId, MAX_DEVICE_ID_LENGTH)
     || !(event.role === null || typeof event.role === "string" && event.role.length <= 128)
+    || (Object.hasOwn(event, "sessionVersion")
+      && (!Number.isSafeInteger(event.sessionVersion) || event.sessionVersion < 0))
     || event.result !== "success" || !event.details || typeof event.details !== "object"
     || Array.isArray(event.details)) return false;
+  const eventKeys = Object.keys(event).sort().join(",");
+  if (!["action,details,deviceId,eventType,id,result,role,timestamp,username",
+    "action,details,deviceId,eventType,id,result,role,sessionVersion,timestamp,username"].includes(eventKeys)) return false;
   if (event.eventType === "sync.recovery.expired") {
     return event.action === "expire"
       && Object.keys(event.details).sort().join(",") === "objectId,versionCount"
@@ -524,7 +529,7 @@ function validRecoveryAuditEvent(id, event) {
   return false;
 }
 
-function enqueueRecoveryAudit(next, { username, role, deviceId, eventType, action, details, at }) {
+function enqueueRecoveryAudit(next, { username, role, sessionVersion, deviceId, eventType, action, details, at }) {
   const outbox = ensureOwnMap(next, "recoveryAuditOutbox");
   if (Object.keys(outbox).length >= MAX_RECOVERY_AUDIT_OUTBOX) {
     throw Object.assign(new Error("Sync recovery audit outbox is full"), {
@@ -539,6 +544,7 @@ function enqueueRecoveryAudit(next, { username, role, deviceId, eventType, actio
     username,
     role: typeof role === "string" ? role.slice(0, 128) : null,
     deviceId,
+    ...(syncAuditSessionVersion(sessionVersion) !== undefined ? { sessionVersion } : {}),
     action,
     result: "success",
     details,
@@ -742,10 +748,11 @@ class SyncObjectStore {
     if (typeof auditLog !== "function" || (!force && !this.recoveryAuditPending)) return 0;
     let delivered = 0;
     for (const event of this.pendingRecoveryAudits()) {
+      const details = syncAuditDetails(event.details, { sessionVersion: event.sessionVersion });
       const accepted = await auditLog(event.eventType,
-        { username: event.username, role: event.role },
+        syncAuditActor({ username: event.username, role: event.role, sessionVersion: event.sessionVersion }),
         { type: "sync_device", id: event.deviceId },
-        event.action, event.result, event.details,
+        event.action, event.result, details,
         { id: event.id, timestamp: event.timestamp });
       if (accepted === false) {
         throw Object.assign(new Error("Sync recovery audit delivery was not accepted"), {
@@ -841,7 +848,8 @@ class SyncObjectStore {
       windowMs, objectLimit: maxPerObject };
   }
 
-  async put(username, input, { actorRole = null } = {}) {
+  async put(username, input, { actorRole = null, actorSessionVersion = undefined } = {}) {
+    const sessionVersion = syncAuditSessionVersion(actorSessionVersion);
     let protectedWritePrepared = false;
     const assertProtectedFreshBeforeRename = () => {
       // File fsync happens after the last awaited verifier. A device grant
@@ -941,6 +949,7 @@ class SyncObjectStore {
             pausedAt: new Date(at).toISOString(), pauseNonce: crypto.randomUUID(),
             reason: burst.reason,
             limit, limitKnown: true, windowMs: burst.windowMs,
+            ...(sessionVersion !== undefined ? { sessionVersion } : {}),
             reviewSummary: summarizePauseEvidence(
               ownRecord(user.burstCounters, pausedKey(input.deviceId)), at, burst.windowMs),
           };
@@ -970,14 +979,14 @@ class SyncObjectStore {
       protectedWritePrepared = this.atomicDeviceRegistry;
       if (historyPrunedCount > 0) {
         enqueueRecoveryAudit(next, {
-          username, role: actorRole, deviceId: input.deviceId,
+          username, role: actorRole, sessionVersion, deviceId: input.deviceId,
           eventType: "sync.recovery.expired", action: "expire", at,
           details: { objectId: input.objectId, versionCount: historyPrunedCount },
         });
       }
       if (input.operation === "update" && input.operationId.startsWith("histrestore-")) {
         enqueueRecoveryAudit(next, {
-          username, role: actorRole, deviceId: input.deviceId,
+          username, role: actorRole, sessionVersion, deviceId: input.deviceId,
           eventType: "sync.recovery.restore_operation", action: "restore_operation", at,
           details: { objectId: input.objectId, versionId: input.versionId, operationId: input.operationId },
         });
@@ -990,7 +999,8 @@ class SyncObjectStore {
   // fence is held by the HTTP caller, and transact() owns ONE cross-process
   // file writer lock, ONE fresh registry snapshot and ONE durableWrite.
   // Do not call put() twice: the first DELETE must never outlive a failed MOVE.
-  async putSignedBatch(username, inputs, { actorRole = null } = {}) {
+  async putSignedBatch(username, inputs, { actorRole = null, actorSessionVersion = undefined } = {}) {
+    const sessionVersion = syncAuditSessionVersion(actorSessionVersion);
     if (!this.atomicDeviceRegistry) throw invalidRegistry();
     if (!Array.isArray(inputs) || inputs.length !== 2) throw signedBatchFailure("invalid");
     // The trusted atomic-registry feature flag is authoritative; unsigned
@@ -1090,6 +1100,7 @@ class SyncObjectStore {
               pauseNonce: crypto.randomUUID(),
               reason: burst.reason,
               limit, limitKnown: true, windowMs: burst.windowMs,
+              ...(sessionVersion !== undefined ? { sessionVersion } : {}),
               reviewSummary: summarizePauseEvidence(
                 ownRecord(user.burstCounters, pausedKey(input.deviceId)), at, burst.windowMs),
             });
@@ -1127,7 +1138,7 @@ class SyncObjectStore {
       setOwnRecord(next.users, username, user);
       for (const expired of historyPruned) {
         enqueueRecoveryAudit(next, {
-          username, role: actorRole, deviceId: deleted.deviceId,
+          username, role: actorRole, sessionVersion, deviceId: deleted.deviceId,
           eventType: "sync.recovery.expired", action: "expire", at,
           details: expired,
         });
@@ -1604,7 +1615,8 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   };
   const audit = (eventType, req, deviceId, action, result, details = {}) => {
     if (typeof auditLog !== "function") return;
-    auditLog(eventType, { username: req.user?.username, role: req.user?.role }, { type: "sync_device", id: String(deviceId).slice(0, 200) }, action, result, details);
+    auditLog(eventType, syncAuditActor(req.user), { type: "sync_device", id: String(deviceId).slice(0, 200) },
+      action, result, syncAuditDetails(details, req.user));
   };
   const recoveryAuditReady = Promise.resolve().then(() => ready)
     .then(() => store.deliverRecoveryAudits(auditLog, { force: true }))
@@ -1699,8 +1711,12 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       // across store.put and not authorize a concurrent account cutover.
       lease?.assertActive();
       result = persistUnderAccountFence
-        ? await persistUnderAccountFence(req.user, operation, () => store.put(req.user.username, operation, { actorRole: req.user?.role }))
-        : await store.put(req.user.username, operation, { actorRole: req.user?.role });
+        ? await persistUnderAccountFence(req.user, operation, () => store.put(req.user.username, operation, {
+          actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion,
+        }))
+        : await store.put(req.user.username, operation, {
+          actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion,
+        });
     } catch (error) {
       if (error?.code === "SYNC_ATOMIC_DEVICE_AUTH_REJECTED"
         || error?.code === "SYNC_ATOMIC_ACCOUNT_AUTH_REJECTED") {
@@ -1960,7 +1976,9 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     let outcome;
     try {
       outcome = await persistUnderAccountFence(req.user, deleted,
-        () => store.putSignedBatch(req.user.username, operations, { actorRole: req.user?.role }));
+        () => store.putSignedBatch(req.user.username, operations, {
+          actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion,
+        }));
     } catch (error) {
       if (error?.code === "SYNC_SIGNED_BATCH_REJECTED") {
         if (error.kind === "replay") {
