@@ -1262,12 +1262,15 @@ function publicShareTokenDigest(token) {
 }
 
 function publicShareManagementId(tokenOrDigest, link = null) {
-  if (/^C[a-f0-9]{47}$/.test(tokenOrDigest || "")) return null;
-  if (/^[a-f0-9]{48}$/i.test(tokenOrDigest || "")) return publicShareTokenDigest(tokenOrDigest);
-  if (/^L[a-f0-9]{64}$/.test(tokenOrDigest || "")) {
-    return /^[a-f0-9]{64}$/.test(link?.managementId || "") ? link.managementId : tokenOrDigest.slice(1);
+  const value = String(tokenOrDigest || "").replace(/^\$/, "");
+  // A capability manager ID is the verifier-key digest, never its bearer secret.
+  if (/^C[a-f0-9]{47}$/.test(value)) return publicLinkStorageKey(value).slice(1);
+  if (/^C[a-f0-9]{64}$/.test(value)) return value.slice(1);
+  if (/^[a-f0-9]{48}$/i.test(value)) return publicShareTokenDigest(value);
+  if (/^L[a-f0-9]{64}$/.test(value)) {
+    return /^[a-f0-9]{64}$/.test(link?.managementId || "") ? link.managementId : value.slice(1);
   }
-  return /^[a-f0-9]{64}$/.test(tokenOrDigest || "") ? tokenOrDigest : null;
+  return /^[a-f0-9]{64}$/.test(value) ? value : null;
 }
 
 function publicShareAuditId(tokenOrStorageKey) {
@@ -13658,6 +13661,7 @@ const createPublicShare = async (req, res) => {
     ...(isCapability
       ? { capability: true, scope: { type: "file", folderId: finalFolder.id, fileName: name } }
       : { managementId: publicShareManagementId(shareToken) }),
+    ...(isCapability ? { managementId: publicShareManagementId(shareToken, newLink) } : {}),
     remainingViews: maxViews > 0 ? maxViews : null,
     remainingDownloads: maxDownloads > 0 ? maxDownloads : null,
   });
@@ -13865,11 +13869,13 @@ app.delete("/share/capabilities/:token", shareRateLimit, (_req, res) =>
 
 app.get("/share/manage", shareRateLimit, authenticate, requirePermission("listFiles"), (req, res) => {
   const shares = Object.entries(loadPublicLinks()).flatMap(([tokenOrDigest, link]) => {
-    if (!link || link.shareKind === "capability-v1" || link.createdBy !== req.user.username) return [];
+    if (!link || link.createdBy !== req.user.username) return [];
+    const capability = link.shareKind === "capability-v1";
     const id = publicShareManagementId(tokenOrDigest, link);
     if (!id) return [];
     return [{
       id,
+      capability,
       fileName: path.basename(String(link.fileName || "")),
       expiresAt: link.expiresAt || null,
       passwordProtected: hasSharePassword(link),
@@ -13888,12 +13894,25 @@ app.delete("/share/manage/:id", shareRateLimit, authenticate, requirePermission(
   if (!/^[a-f0-9]{64}$/.test(shareId)) return res.status(404).json({ error: "Link indisponivel." });
   const entries = loadPublicLinks();
   const match = Object.entries(entries).find(([tokenOrDigest, link]) =>
-    link?.shareKind !== "capability-v1"
-      && link?.createdBy === req.user.username
+    link?.createdBy === req.user.username
       && publicShareManagementId(tokenOrDigest, link) === shareId);
   if (!match) return res.status(404).json({ error: "Link indisponivel." });
 
   const [tokenOrDigest, link] = match;
+  if (link.shareKind === "capability-v1") {
+    if (shouldUseDatabase()) {
+      const revoked = publicLinksRepository.revokeCapabilityByManagementId(shareId, req.user.username);
+      if (revoked.status !== "ok") return res.status(404).json({ error: "Link indisponivel." });
+      broadcastDataChanged("shares");
+    } else {
+      delete entries[tokenOrDigest];
+      savePublicLinks(entries);
+    }
+    auditLog("share.capability_revoked", getAuditActor(req),
+      { type: "public_link", id: publicShareAuditId(`C${shareId}`) },
+      "revoked", "success", { scope: "file" });
+    return res.status(204).end();
+  }
   if (shouldUseDatabase() && /^[a-f0-9]{48}$/i.test(tokenOrDigest)) {
     const revoked = publicLinksRepository.revokePublicLink(tokenOrDigest, req.user.username, link);
     if (revoked.status !== "ok") return res.status(404).json({ error: "Link indisponivel." });

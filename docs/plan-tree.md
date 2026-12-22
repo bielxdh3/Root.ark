@@ -1056,3 +1056,11 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 - **[CONFIRMED P3 / RED-GREEN]** The development/test ZK1 lab route was excluded by the shared API rate-limit `skip` predicate and also installed the same limiter a second time. The predicate now exempts only `POST /upload-chunk`; the lab route relies on the global guard mounted after public static files, so each request is counted once.
 - **[LOCAL VALIDATION]** The new HTTP regression failed before the fix (`200` instead of the expected `429`) and the focused file passed **2/2** after the fix. `node --check` passed for the changed JavaScript files and `git diff --check` passed.
 - **[LIMITS]** Local Node `24.14.1` is below the supported `^24.22.1` range. The full suite and exact-head hosted CI are not yet confirmed. No PR merge, deployment, or release occurred.
+
+## 2026-12-21 Issue #68 capability sharing owner controls
+
+- **[IMPLEMENTED CANDIDATE]** The workspace now issues scoped local-file capabilities with explicit operation choices, one-hour and single-use defaults, and a separate confirmation before a remote file falls back to a legacy URL. The owner manager lists opaque capability identifiers and revokes them without sending the bearer in a URL; capability QR generation sends its bearer only in a same-origin POST body.
+- **[LOCAL VALIDATION]** `node --test test/public-share-review-regressions.test.js test/public-share-dialog-return-value.test.js` passed **29/29**. The 413 fallback and modal permission-feedback regressions each failed on parent `b404268f` and passed after correction; `node --check` passed for the changed JavaScript files and `git diff --check` passed. The server route suite could not load because `bcryptjs` is absent from this checkout; the SQLite repository test was not run under the host's no-database test restriction.
+- **[LIMITS]** Exact-head hosted CI, browser interaction/visual checks, and the requested OrcAuditor review remain pending. This candidate does not close Issue #68 or claim provider parity, anonymous protected-ZK sharing, recipient binding, or production proxy/log validation.
+
+**NEXT:** verify the pushed candidate with exact-head CI, request one `/orcauditor review` after CI is green, and resolve any findings before marking this plan item complete.

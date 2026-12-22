@@ -97,6 +97,24 @@ test("issue 68: SQLite stores capability verifiers and continues to resolve the 
   assert.equal(repository.loadPublicLinks()[storageKey(token)]?.shareKind, "capability-v1");
 });
 
+test("issue 68: an owner can revoke a capability by its non-authorizing management identifier", (t) => {
+  const { db } = openFixture(t);
+  const repository = require("../repositories/publicLinksRepository");
+  const token = `C${"f".repeat(47)}`;
+  assert.equal(repository.createCapability(token, capabilityLink()).status, "ok");
+  const managementId = publicLinkStorageKey(token).slice(1);
+
+  assert.equal(repository.revokeCapabilityByManagementId(managementId, "other-owner").status, "forbidden");
+  assert.equal(repository.getPublicLinkByToken(token)?.shareKind, "capability-v1",
+    "a different account cannot revoke the capability");
+  assert.equal(repository.revokeCapabilityByManagementId(managementId, "owner").status, "ok");
+  assert.equal(repository.getPublicLinkByToken(token), null,
+    "revocation by management identifier prevents later bearer lookups");
+  assert.ok(db.prepare("SELECT revoked_at FROM public_links WHERE token = ?")
+    .get(storageKey(token))?.revoked_at, "revocation remains durable in the SQLite row");
+  assert.equal(repository.revokeCapabilityByManagementId(managementId, "owner").status, "missing");
+});
+
 test("issue 68: migrations transactionally store token verifiers and preserve original share URLs", (t) => {
   const { db, migrations, runMigrations } = openFixture(t, { throughVersion: 9 });
   const repository = require("../repositories/publicLinksRepository");
