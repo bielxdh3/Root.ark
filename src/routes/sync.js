@@ -1533,6 +1533,8 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     legacyHeaders: false,
     message: { error: "Muitas solicitações. Tente novamente mais tarde." },
   });
+  // One mount covers every sync route and leaves the route declarations as they are.
+  app.use("/sync/v1", syncRateLimit);
   const persistUnderAccountFence = atomicDeviceRegistry ? createSyncSqliteAccountWriteFence() : null;
   // EXPERIMENTAL ROUTE CONTRACT, NOT A PRODUCTION ZK10 CUTOVER.
   // Default OFF because no immutable, externally witnessed account-wide
@@ -1778,7 +1780,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     return res.status(req.method === "POST" ? 201 : 200).json(publicRecord(result.record));
   };
 
-  app.get("/sync/v1/objects", syncRateLimit, authenticate, requirePermission("listFiles"), fenceLegacySync("list", async (req, res, lease) => {
+  app.get("/sync/v1/objects", authenticate, requirePermission("listFiles"), fenceLegacySync("list", async (req, res, lease) => {
     await ready;
     if (store.commitIndeterminate) return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
     try {
@@ -1809,7 +1811,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       return errorResponse(res, 503, "Sync inventory unavailable");
     }
   }));
-  app.get("/sync/v1/objects/:objectId", syncRateLimit, authenticate, requirePermission("listFiles"), fenceLegacySync("read", async (req, res, lease) => {
+  app.get("/sync/v1/objects/:objectId", authenticate, requirePermission("listFiles"), fenceLegacySync("read", async (req, res, lease) => {
     await ready;
     if (store.commitIndeterminate) return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
     let objects;
@@ -1819,7 +1821,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     lease?.assertActive();
     res.json(objects[0]);
   }));
-  app.get("/sync/v1/objects/:objectId/history", syncRateLimit, authenticate, requirePermission("listFiles"), fenceLegacySync("read", async (req, res, lease) => {
+  app.get("/sync/v1/objects/:objectId/history", authenticate, requirePermission("listFiles"), fenceLegacySync("read", async (req, res, lease) => {
     await ready;
     if (store.commitIndeterminate) return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
     if (Object.keys(req.query || {}).some((key) => !["limit", "cursor"].includes(key))
@@ -1913,13 +1915,13 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     });
     return res.json(review);
   });
-  app.get("/sync/v1/devices/:deviceId/pause-review", syncRateLimit, authenticate,
+  app.get("/sync/v1/devices/:deviceId/pause-review", authenticate,
     requirePermission("listFiles"), pauseReviewRoute((req) => req.params.deviceId));
-  app.get("/sync/v1/devices/pause-review", syncRateLimit, authenticate,
+  app.get("/sync/v1/devices/pause-review", authenticate,
     requirePermission("listFiles"), pauseReviewRoute((req) => req.query.deviceId));
-  app.post("/sync/v1/objects", syncRateLimit, sizeGuard, authenticate, requirePermission("upload"),
+  app.post("/sync/v1/objects", sizeGuard, authenticate, requirePermission("upload"),
     fenceLegacySync("write", (req, res, lease) => write(req, res, undefined, lease)));
-  app.post("/sync/v1/objects/batch", syncRateLimit, sizeGuard, authenticate, requirePermission("upload"), async (req, res) => {
+  app.post("/sync/v1/objects/batch", sizeGuard, authenticate, requirePermission("upload"), async (req, res) => {
     // Never silently downgrade a signed compound mutation to two legacy PUTs.
     if (!atomicDeviceRegistry || !persistUnderAccountFence) {
       return errorResponse(res, 503, "Protected Sync v2 requires atomic device registry",
@@ -2048,12 +2050,12 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   });
   // Atomic signed batches have their own same-file account/device fence;
   // legacy endpoints instead require the independent legacy-cutover lease.
-  app.put("/sync/v1/objects/:objectId", syncRateLimit, sizeGuard, authenticate, requirePermission("upload"),
+  app.put("/sync/v1/objects/:objectId", sizeGuard, authenticate, requirePermission("upload"),
     fenceLegacySync("write", (req, res, lease) => {
     if (req.body?.objectId && req.body.objectId !== req.params.objectId) return errorResponse(res, 400, "Object id mismatch");
     return write(req, res, undefined, lease);
   }));
-  app.delete("/sync/v1/objects/:objectId", syncRateLimit, sizeGuard, authenticate, requirePermission("upload"), fenceLegacySync("write", (req, res, lease) => {
+  app.delete("/sync/v1/objects/:objectId", sizeGuard, authenticate, requirePermission("upload"), fenceLegacySync("write", (req, res, lease) => {
     if (req.body?.objectId && req.body.objectId !== req.params.objectId) return errorResponse(res, 400, "Object id mismatch");
     return write(req, res, { ...req.body, objectId: req.params.objectId, operation: "delete", tombstone: true }, lease);
   }));
@@ -2061,7 +2063,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   // replay-resistant 2FA intent and account-store proof consumption. Cover
   // the entire async lifecycle, including its final response, with the same
   // externally held account lease as legacy object writes.
-  app.post("/sync/v1/devices/:deviceId/resume", syncRateLimit, authenticate, requirePermission("upload"), fenceLegacySync("resume", async (req, res, lease) => {
+  app.post("/sync/v1/devices/:deviceId/resume", authenticate, requirePermission("upload"), fenceLegacySync("resume", async (req, res, lease) => {
     await ready;
     lease?.assertActive();
     if (store.commitIndeterminate) return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
