@@ -95,6 +95,7 @@ const trashRepository = require("./repositories/trashRepository");
 const fileSearchIndexRepository = require("./repositories/fileSearchIndexRepository");
 const trashService = require("./services/trashService");
 const { isTrashOwner } = require("./services/trashOwnerBinding");
+const { ownsRetainedResource } = require("./services/retainedOwnership");
 const { createCloudStorage } = require("./services/cloudStorage");
 const { createFileLifecycleLock } = require("./services/fileLifecycleLock");
 const { cleanupOrphanPrivateShareSnapshots, cleanupReadHandle, openReadHandle,
@@ -7665,6 +7666,20 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   }
   if (users.find((u) => u.username === username)) {
     return res.status(409).json({ error: "Usuario ja existe" });
+  }
+  if (ownsRetainedResource([
+    loadFolders(),
+    loadFilePermissions(),
+    loadEncryptedFiles(),
+    loadPublicLinks(),
+    loadPendingUploads(),
+    trashRepository.listTrashItems({ status: "trashed" }),
+    trashRepository.listTrashItems({ status: "move_pending" }),
+  ], username)) {
+    auditLog("user.created", getAuditActor(req), { type: "user", id: username }, "attempted", "failure", {
+      reason: "username_owns_retained_resources",
+    });
+    return res.status(409).json({ error: "Nome indisponivel: ainda ha recursos de uma conta excluida com este nome" });
   }
 
   const base = {
