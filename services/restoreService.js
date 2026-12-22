@@ -29,6 +29,7 @@ const BACKUP_METADATA_LOCK_CLAIM_PREFIX = `${BACKUP_METADATA_LOCK_NAME}.claim-`;
 const BACKUP_METADATA_COORDINATION_DB_PREFIX = path.basename(backupRepository.MUTATION_COORDINATION_DB_FILE).toLowerCase();
 const JSON_AUDIT_COORDINATION_DB_PREFIX = path.basename(path.dirname(JSON_AUDIT_COORDINATION_FILE)).toLowerCase();
 const RESTORABLE_ROOTS = new Set(["data", "uploads"]);
+const { revokeIssuedSessions } = require("../src/services/sessionCutoff");
 const MAX_BACKUP_MANIFEST_BYTES = backupService.MAX_BACKUP_MANIFEST_BYTES;
 const MAX_LEGACY_BACKUP_MANIFEST_BYTES = 64 * 1024 * 1024;
 const RESTORABLE_JSON_STATE_FILES = new Set([
@@ -289,7 +290,7 @@ function restorableDataNames(extractedRoot) {
   if (!fs.existsSync(extractedData)) return [...names].sort();
   for (const name of fs.readdirSync(extractedData)) {
     const foldedName = name.toLowerCase();
-    if (foldedName === "backups" || foldedName === "quarantine.json" || foldedName === ".rootark-quarantine-restore-journal.json" || foldedName.startsWith(".rootark-quarantine-restore-metadata-") || foldedName.startsWith(".rootark-restore-coordinator.json") || foldedName === BACKUP_METADATA_LOCK_NAME || foldedName.startsWith(BACKUP_METADATA_LOCK_CLAIM_PREFIX) || foldedName.startsWith(BACKUP_METADATA_COORDINATION_DB_PREFIX) || foldedName.startsWith(JSON_AUDIT_COORDINATION_DB_PREFIX) || foldedName === path.basename(restoreProviderOrphans.POLICY_PATH) || foldedName === path.basename(restoreProviderOrphans.STATE_PATH) || foldedName === "server-master.key" || foldedName.endsWith(".key") || foldedName.startsWith("rootark.sqlite")) continue;
+    if (foldedName === "backups" || foldedName === "quarantine.json" || foldedName === ".rootark-quarantine-restore-journal.json" || foldedName.startsWith(".rootark-quarantine-restore-metadata-") || foldedName.startsWith(".rootark-restore-coordinator.json") || foldedName === BACKUP_METADATA_LOCK_NAME || foldedName.startsWith(BACKUP_METADATA_LOCK_CLAIM_PREFIX) || foldedName.startsWith(BACKUP_METADATA_COORDINATION_DB_PREFIX) || foldedName.startsWith(JSON_AUDIT_COORDINATION_DB_PREFIX) || foldedName === path.basename(restoreProviderOrphans.POLICY_PATH) || foldedName === path.basename(restoreProviderOrphans.STATE_PATH) || foldedName === "server-master.key" || foldedName === "session-cutoff.json" || foldedName.endsWith(".key") || foldedName.startsWith("rootark.sqlite")) continue;
     if (path.basename(name) !== name || name === "." || name === "..") throw new Error("Restore archive contains an unsafe data filename");
     const source = path.join(extractedData, name);
     const stat = fs.lstatSync(source);
@@ -1914,7 +1915,7 @@ function restoreDataFiles(extractedRoot, obsoleteJsonPreimages, onFile = null) {
   fs.mkdirSync(resolveRuntimePath("data"), { recursive: true });
   for (const name of fs.existsSync(extractedData) ? fs.readdirSync(extractedData) : []) {
     const foldedName = name.toLowerCase();
-    if (foldedName === "backups" || foldedName === "quarantine.json" || foldedName === ".rootark-quarantine-restore-journal.json" || foldedName.startsWith(".rootark-quarantine-restore-metadata-") || foldedName.startsWith(".rootark-restore-coordinator.json") || foldedName === BACKUP_METADATA_LOCK_NAME || foldedName.startsWith(BACKUP_METADATA_LOCK_CLAIM_PREFIX) || foldedName.startsWith(BACKUP_METADATA_COORDINATION_DB_PREFIX) || foldedName.startsWith(JSON_AUDIT_COORDINATION_DB_PREFIX) || foldedName === path.basename(restoreProviderOrphans.POLICY_PATH) || foldedName === path.basename(restoreProviderOrphans.STATE_PATH) || foldedName === "server-master.key" || foldedName.endsWith(".key") || foldedName.startsWith("rootark.sqlite")) continue;
+    if (foldedName === "backups" || foldedName === "quarantine.json" || foldedName === ".rootark-quarantine-restore-journal.json" || foldedName.startsWith(".rootark-quarantine-restore-metadata-") || foldedName.startsWith(".rootark-restore-coordinator.json") || foldedName === BACKUP_METADATA_LOCK_NAME || foldedName.startsWith(BACKUP_METADATA_LOCK_CLAIM_PREFIX) || foldedName.startsWith(BACKUP_METADATA_COORDINATION_DB_PREFIX) || foldedName.startsWith(JSON_AUDIT_COORDINATION_DB_PREFIX) || foldedName === path.basename(restoreProviderOrphans.POLICY_PATH) || foldedName === path.basename(restoreProviderOrphans.STATE_PATH) || foldedName === "server-master.key" || foldedName === "session-cutoff.json" || foldedName.endsWith(".key") || foldedName.startsWith("rootark.sqlite")) continue;
     const sourcePath = path.join(extractedData, name);
     const destinationPath = resolveRuntimePath("data", name);
     if (fs.statSync(sourcePath).isFile()) {
@@ -3421,6 +3422,9 @@ async function restoreBackup(id, options = {}) {
       });
       injectFailure("restore.audit.carry-forward.persisted");
     }
+    // Durable before the first mutation: restored sessionVersion values must never
+    // become live while older tokens are still accepted.
+    (options.revokeSessions || revokeIssuedSessions)();
     mutationStarted = true;
     restoreQuarantine(quarantinePlan, (step, details) => injectFailure(step, details));
     if (quarantinePlan) {

@@ -743,3 +743,28 @@ test("SQLite restore does not mark its stage complete when replacement returns f
     assert.notEqual(coordinator.phase, "restart_required");
   `, { DB_ENABLED: "true" });
 });
+
+test("issue 392 F221 restore aborts untouched when sessions cannot be revoked", () => {
+  runFixture(`
+    const jsonPath = path.join(dataDir, "runtime.json");
+    fs.writeFileSync(jsonPath, "backup-json");
+    const backup = await backupService.createBackup({ createdBy: "fixture" });
+    fs.writeFileSync(jsonPath, "live-json");
+    await assert.rejects(restoreService.restoreBackup(backup.id, {
+      confirmation: "RESTORE",
+      revokeSessions: () => { throw new Error("cutoff write failed"); },
+    }), /cutoff write failed/);
+    assert.equal(fs.readFileSync(jsonPath, "utf8"), "live-json");
+  `, {}, 280_000, createManifestFixtureRuntime);
+});
+
+test("issue 392 F221 restore keeps the new session cutoff over an archived one", () => {
+  runFixture(`
+    const cutoffPath = path.join(dataDir, "session-cutoff.json");
+    fs.writeFileSync(cutoffPath, JSON.stringify({ issuedAtOrBefore: 1 }));
+    const backup = await backupService.createBackup({ createdBy: "fixture" });
+    const before = Math.floor(Date.now() / 1000);
+    await restoreService.restoreBackup(backup.id, { confirmation: "RESTORE" });
+    assert.ok(JSON.parse(fs.readFileSync(cutoffPath, "utf8")).issuedAtOrBefore >= before);
+  `, {}, 280_000, createManifestFixtureRuntime);
+});

@@ -24,8 +24,17 @@ function readSessionCutoff(file = CUTOFF_FILE) {
 function revokeIssuedSessions(file = CUTOFF_FILE, now = Date.now()) {
   const temporary = `${file}.${process.pid}.tmp`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(temporary, JSON.stringify({ issuedAtOrBefore: Math.floor(now / 1000) }), { mode: 0o600 });
+  const descriptor = fs.openSync(temporary, "w", 0o600);
+  try {
+    fs.writeFileSync(descriptor, JSON.stringify({ issuedAtOrBefore: Math.floor(now / 1000) }));
+    fs.fsyncSync(descriptor);
+  } finally {
+    fs.closeSync(descriptor);
+  }
   fs.renameSync(temporary, file);
+  if (process.platform === "win32") return;
+  const directory = fs.openSync(path.dirname(file), "r");
+  try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
 }
 
 module.exports = { readSessionCutoff, revokeIssuedSessions };

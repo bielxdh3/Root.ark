@@ -109,7 +109,6 @@ const registerAnalyticsRoutes = require("./src/routes/analytics");
 const registerAuditRoutes = require("./src/routes/audit");
 const registerBackupRoutes = require("./src/routes/backups");
 const { sanitizeAuditValue } = require("./src/services/auditSanitizer");
-const { revokeIssuedSessions } = require("./src/services/sessionCutoff");
 const registerTrashRoutes = require("./src/routes/trash");
 const { registerSyncRoutes } = require("./src/routes/sync");
 const { registerZk1ProtectedContentFromConfig } = require("./src/services/zk1ProtectedContentBootstrap");
@@ -13456,7 +13455,6 @@ registerBackupRoutes(app, {
   authenticate,
   backupService,
   backupCreateRequestBudget: backupCreateRateLimit,
-  revokeRestoredSessions: () => revokeIssuedSessions(),
   getAuditActor,
   requireBackupAccess,
   revalidateBackupAccess,

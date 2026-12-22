@@ -53,10 +53,6 @@ function registerBackupRoutes(app, context) {
     waitForRequestQuiescence,
   } = context;
   const backupCreationBudget = backupCreateRequestBudget || restoreRequestBudget;
-  const revokeRestoredSessions = () => {
-    try { context.revokeRestoredSessions?.(); }
-    catch (error) { logBackupFailure("restore-session-revocation", error); }
-  };
 
   // These are whole-instance archives: an authenticated manager is not an
   // externally attested owner of every account, object, or historic ZIP.
@@ -178,7 +174,6 @@ function registerBackupRoutes(app, context) {
           }
         },
       });
-      revokeRestoredSessions();
       // In strict SQLite the service has durably recorded the terminal event
       // in the private sidecar under its coordinator before returning. The
       // regular audit writer must stay blocked until all instances restart.
@@ -207,7 +202,6 @@ function registerBackupRoutes(app, context) {
         });
       }
       if (restorePhase === "restart_required") {
-        revokeRestoredSessions();
         logBackupFailure("restore", error);
         res.status(503).json({
           error: "Backup restaurado, mas a limpeza temporária falhou. Reinicie todas as instâncias; o serviço tentará remover a área temporária antes de aceitar novas solicitações.",
