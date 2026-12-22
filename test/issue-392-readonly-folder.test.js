@@ -41,6 +41,7 @@ test("F038 WebDAV uploads into a read-only folder are refused and F013 link pass
   }]));
   const folder = (id, name, edit) => ({ id, name, createdBy: "someone-else", users: { reader: { read: true, edit } }, allowedUsers: ["reader"], isRoot: false });
   fs.writeFileSync(path.join(directory, "data", "folders.json"), JSON.stringify([folder("folder-readonly", "locked", false), folder("folder-writable", "open", true)]));
+  fs.writeFileSync(path.join(directory, "data", "file-permissions.json"), JSON.stringify({ "root/mine.txt": { owner: "reader", public: false, users: {} } }));
   const port = await freePort();
   child = spawn(process.execPath, [SERVER], {
     cwd: directory,
