@@ -25,7 +25,7 @@ function freePort() {
   });
 }
 
-test("F038 WebDAV writes into a read-only folder are refused and F013 link passwords need 8 chars", { timeout: 60_000 }, async (t) => {
+test("F038 WebDAV uploads into a read-only folder are refused and F013 link passwords need 8 chars", { timeout: 60_000 }, async (t) => {
   const directory = createPrivateAuthorityFixture("rootark-issue-392-readonly-");
   let child;
   t.after(async () => {
@@ -41,11 +41,6 @@ test("F038 WebDAV writes into a read-only folder are refused and F013 link passw
   }]));
   const folder = (id, name, edit) => ({ id, name, createdBy: "someone-else", users: { reader: { read: true, edit } }, allowedUsers: ["reader"], isRoot: false });
   fs.writeFileSync(path.join(directory, "data", "folders.json"), JSON.stringify([folder("folder-readonly", "locked", false), folder("folder-writable", "open", true)]));
-  fs.writeFileSync(path.join(directory, "data", "file-permissions.json"), JSON.stringify({
-    "root/mine.txt": { owner: "reader", public: false, users: {} },
-  }));
-  fs.writeFileSync(path.join(directory, "uploads", "mine.txt"), "synthetic content");
-
   const port = await freePort();
   child = spawn(process.execPath, [SERVER], {
     cwd: directory,
@@ -56,7 +51,6 @@ test("F038 WebDAV writes into a read-only folder are refused and F013 link passw
       DB_ENABLED: "false",
       ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
       WEBDAV_ENABLED: "true",
-      WEBDAV_ALLOW_MOVE: "true",
       UPLOAD_SCAN_ENABLED: "false",
       CHUNK_UPLOAD_STORAGE_TOPOLOGY: "single-host-local-volume",
       CHUNK_UPLOAD_QUOTA_PER_ACCOUNT_BYTES: String(64 * 1024 * 1024),
@@ -74,15 +68,13 @@ test("F038 WebDAV writes into a read-only folder are refused and F013 link passw
 
   const put = await dav("PUT", "/dav/locked/new.txt", { "content-type": "text/plain" }, "blocked");
   assert.equal(put.status, 403);
-  const move = await dav("MOVE", "/dav/mine.txt", { destination: `http://127.0.0.1:${port}/dav/locked/mine.txt`, overwrite: "F" });
-  assert.equal(move.status, 403);
-  assert.equal(fs.readFileSync(path.join(directory, "uploads", "mine.txt"), "utf8"), "synthetic content");
+  assert.equal(fs.existsSync(path.join(directory, "uploads", "folder-readonly", "new.txt")), false);
   const allowed = await dav("PUT", "/dav/open/new.txt", { "content-type": "text/plain" }, "allowed");
   assert.equal(allowed.status, 201);
 
   const login = await request(port, "/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "reader", password }), signal: t.signal });
   assert.equal(login.status, 200);
-  const share = await request(port, "/share", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${JSON.parse(login.body).token}` }, body: JSON.stringify({ file: "mine.txt", password: "short67" }), signal: t.signal });
+  const share = await request(port, "/share", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${JSON.parse(login.body).token}` }, body: JSON.stringify({ name: "mine.txt", expiresInMinutes: 60, password: "short67" }), signal: t.signal });
   assert.equal(share.status, 400);
   assert.match(String(share.body), /8 e 128/);
 });

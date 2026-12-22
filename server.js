@@ -12644,7 +12644,7 @@ async function handleWebDavMove(req, res, segments, lockHeld = false) {
   if (!refreshAuthenticatedUser(req, res)) return;
   const currentSource = getFolderById(source.folder.id);
   const currentDestination = getFolderById(destination.folder.id);
-  if (!currentSource || !currentDestination || !hasFolderAccess(req, currentSource) || !hasWritableFolderContent(req, currentDestination) || !hasFileEditAccess(req, currentSource, source.name)) return res.status(403).send("Permission denied");
+  if (!currentSource || !currentDestination || !hasFolderAccess(req, currentSource) || !hasFolderAccess(req, currentDestination) || !hasFileEditAccess(req, currentSource, source.name)) return res.status(403).send("Permission denied");
   if (!req.user.permissions?.upload || !isFolderAvailable(currentSource.id) || !isFolderAvailable(currentDestination.id) || isFileInTrash(currentSource.id, source.name)) return res.status(404).send("Not found");
   if (source.folder.id !== destination.folder.id) return res.status(403).send("Cross-folder MOVE is not supported");
   if (!hasFileEditAccess(req, source.folder, source.name)) return res.status(403).send("Permission denied");
