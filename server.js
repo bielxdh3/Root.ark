@@ -872,13 +872,14 @@ function loadSeedUsers() {
   }
 }
 
-function loadPendingUploads() {
+function loadPendingUploads({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
       const entries = pendingUploadsRepository.loadPendingUploads();
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
       console.error("Falha ao ler uploads pendentes do SQLite:", error.message);
+      if (strict) throw error;
       if (!shouldReadJsonFallback()) return {};
     }
   }
@@ -926,7 +927,7 @@ function getDefaultFolders() {
   ];
 }
 
-function loadFolders() {
+function loadFolders({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
       const folders = foldersRepository.loadFolders();
@@ -934,6 +935,7 @@ function loadFolders() {
       if (folders.length > 1 || !jsonHasFolders) return folders;
     } catch (error) {
       console.error("Falha ao ler pastas do SQLite:", error.message);
+      if (strict) throw error;
       if (dbConfig.isStrictSyncModeObserved() || error?.code === "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE") {
         throw Object.assign(new Error("Strict SQLite folders unavailable", { cause: error }), {
           code: "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
@@ -953,13 +955,14 @@ function saveFolders(folders) {
   broadcastDataChanged("folders");
 }
 
-function loadFilePermissions() {
+function loadFilePermissions({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
       const entries = filePermissionsRepository.loadFilePermissions();
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
       console.error("Falha ao ler permissoes do SQLite:", error.message);
+      if (strict) throw error;
       if (!shouldReadJsonFallback()) return {};
     }
   }
@@ -970,6 +973,7 @@ function loadFilePermissions() {
     return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
   } catch (error) {
     console.error("Falha ao ler permissoes de arquivos:", error.message);
+    if (strict) throw error;
     return {};
   }
 }
@@ -1041,13 +1045,14 @@ function saveFileVersions(entries, { tolerateLegacyJsonMirrorFailure = false } =
   broadcastDataChanged("versions");
 }
 
-function loadEncryptedFiles() {
+function loadEncryptedFiles({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
       const entries = encryptedFilesRepository.loadEncryptedFiles();
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
       console.error("Falha ao ler criptografia do SQLite:", error.message);
+      if (strict) throw error;
       if (!shouldReadJsonFallback()) return {};
     }
   }
@@ -1058,6 +1063,7 @@ function loadEncryptedFiles() {
     return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
   } catch (error) {
     console.error("Falha ao ler metadados de criptografia:", error.message);
+    if (strict) throw error;
     return {};
   }
 }
@@ -1399,7 +1405,7 @@ function serializePublicLinks(entries) {
 function writePublicLinksJson(entries) {
   persistPublicLinksFile(PUBLIC_LINKS_FILE, entries);
 }
-function loadPublicLinks() {
+function loadPublicLinks({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
       const entries = publicLinksRepository.loadPublicLinks();
@@ -1410,6 +1416,7 @@ function loadPublicLinks() {
         fallbackEntries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
       } catch (error) {
         console.error("Falha ao ler links publicos JSON de fallback:", error.message);
+        if (strict) throw error;
         return entries;
       }
 
@@ -1421,6 +1428,7 @@ function loadPublicLinks() {
         revokedJsonKeys = publicLinksRepository.getRevokedPublicLinkJsonKeys();
       } catch (error) {
         console.error("Falha ao reconciliar links publicos JSON com SQLite:", error.message);
+        if (strict) throw error;
         return entries;
       }
       const recordedJsonKeys = new Set([
@@ -1444,6 +1452,7 @@ function loadPublicLinks() {
       return { ...unrecordedFallbackEntries, ...entries };
     } catch (error) {
       console.error("Falha ao ler links publicos do SQLite:", error.message);
+      if (strict) throw error;
       return {};
     }
   }
@@ -7674,13 +7683,25 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   }
   // Only deleted accounts: ownership seeded for a name never used stays claimable.
   // Trash is left out; its self-service restore is already bound to the account generation.
-  if (wasUsernameDeleted(username) && ownsRetainedResource([
-    loadFolders(),
-    loadFilePermissions(),
-    loadEncryptedFiles(),
-    loadPublicLinks(),
-    loadPendingUploads(),
-  ], username)) {
+  let nameStillOwns;
+  try {
+    // Strict reads: a store that failed to load must not look like one without owners.
+    const strict = { strict: true };
+    nameStillOwns = wasUsernameDeleted(username) && ownsRetainedResource([
+      loadFolders(strict),
+      loadFilePermissions(strict),
+      loadEncryptedFiles(strict),
+      loadPublicLinks(strict),
+      loadPendingUploads(strict),
+    ], username);
+  } catch (error) {
+    console.error("Falha ao confirmar recursos de conta excluida:", error.message);
+    auditLog("user.created", getAuditActor(req), { type: "user", id: username }, "attempted", "failure", {
+      reason: "retained_resources_unreadable",
+    });
+    return res.status(503).json({ error: "Nao foi possivel confirmar se o nome esta livre; tente novamente" });
+  }
+  if (nameStillOwns) {
     auditLog("user.created", getAuditActor(req), { type: "user", id: username }, "attempted", "failure", {
       reason: "username_owns_retained_resources",
     });
