@@ -1,0 +1,54 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+const express = require("express");
+const registerAuthRoutes = require("../src/routes/auth");
+const { registerSyncRoutes } = require("../src/routes/sync");
+
+const deny = (_req, res) => res.status(401).end();
+
+async function assertSecondRequestLimited(t, app, pathname, options) {
+  const server = await new Promise((resolve) => {
+    const value = app.listen(0, "127.0.0.1", () => resolve(value));
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}${pathname}`;
+  assert.notEqual((await fetch(url, options)).status, 429);
+  const limited = await fetch(url, options);
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers.get("retry-after")) > 0);
+}
+
+function withEnv(t, name, value) {
+  const previous = process.env[name];
+  process.env[name] = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+  });
+}
+
+test("auth routes carry their own rate limit with Retry-After", async (t) => {
+  withEnv(t, "AUTH_RATE_LIMIT_MAX", "1");
+  const app = express();
+  registerAuthRoutes(app, { authenticate: deny, requirePermission: () => deny });
+  await assertSecondRequestLimited(t, app, "/auth/logout", { method: "POST" });
+});
+
+test("sync routes carry their own rate limit with Retry-After", async (t) => {
+  withEnv(t, "API_RATE_LIMIT_MAX", "1");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-sync-limit-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const app = express();
+  const { ready } = registerSyncRoutes({ app, authenticate: deny, requirePermission: () => deny,
+    storagePath: path.join(directory, "objects.json") });
+  await ready;
+  await assertSecondRequestLimited(t, app, "/sync/v1/objects");
+});
+
+test("server.js mounts the global API limiter itself, before the restore gate", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
+  assert.match(source, /app\.use\(apiRequestRateLimit\);\r?\napp\.use\(restoreRequestGate\.middleware\);/);
+});

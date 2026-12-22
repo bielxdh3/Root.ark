@@ -84,7 +84,7 @@ const restoreService = require("./services/restoreService");
 const restoreProviderOrphans = require("./services/restoreProviderOrphans");
 const { getUploadQuarantineDir } = require("./src/quarantine-paths");
 const { createRestoreRequestGate } = require("./services/restoreRequestGate");
-const { mountApiRequestGuards, shouldSkipApiRequestRateLimit } = require("./services/apiRequestGuards");
+const { shouldSkipApiRequestRateLimit } = require("./services/apiRequestGuards");
 const { createJsonBodyParser } = require("./src/services/jsonBodyParser");
 const {
   createHttpErrorHandler,
@@ -7023,7 +7023,10 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.static("./public"));
-mountApiRequestGuards(app, { apiRequestRateLimit, restoreRequestGate });
+// Mounted here, not through a helper, so CodeQL can see that every route below is limited.
+// The limiter must stay ahead of the restore gate: a 429 must not take a lease.
+app.use(apiRequestRateLimit);
+app.use(restoreRequestGate.middleware);
 registerReadinessRoutes(app, {
   getReadiness: () => getDeploymentReadiness({
     env: process.env,
