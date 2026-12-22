@@ -1557,6 +1557,21 @@ async function verifyZipEntrySize(entry, expectedSize) {
   if (bytesRead !== expectedSize) throw invalidBackupArchive("ZIP payload inflated size does not match its declared size");
 }
 
+const MAX_RESTORE_ENTRIES = 1_000_000;
+
+function availableRestoreBytes() {
+  const stats = fs.statfsSync(process.cwd());
+  return stats.bavail * stats.bsize;
+}
+
+// Refuse an archive that cannot fit before inflating it (zip bomb).
+function assertRestoreCapacity(sizes, availableBytes, maxEntries = MAX_RESTORE_ENTRIES) {
+  if (sizes.length > maxEntries) throw invalidBackupArchive("Backup has too many entries");
+  if (sizes.reduce((total, size) => total + size, 0) > availableBytes) {
+    throw invalidBackupArchive("Backup exceeds the available restore capacity");
+  }
+}
+
 async function validateIncludedFiles(zip, manifest) {
   const hasIncludedFiles = Object.prototype.hasOwnProperty.call(manifest, "included_files");
   if (hasIncludedFiles && !Array.isArray(manifest.included_files)) throw invalidBackupArchive("Manifest included_files is invalid");
@@ -1599,6 +1614,7 @@ async function validateIncludedFiles(zip, manifest) {
     }
   }
 
+  assertRestoreCapacity(payloadEntries.map((item) => item.size), availableRestoreBytes());
   for (const { entry, key, size } of payloadEntries) {
     await verifyZipEntrySize(entry, expected.get(key)?.size ?? size);
   }
@@ -3538,6 +3554,7 @@ async function getBackupManifest(id) {
 }
 
 module.exports = {
+  assertRestoreCapacity,
   cancelRestoreSync,
   createRestoreSync,
   getBackupManifest,
