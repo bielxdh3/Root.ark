@@ -706,6 +706,11 @@ function rememberUserGenerations(users) {
   fs.writeFileSync(USER_GENERATIONS_FILE, JSON.stringify(Object.fromEntries(generations), null, 2));
 }
 
+function wasUsernameDeleted(username) {
+  return (shouldUseDatabase() && usersRepository.wasDeleted(username))
+    || Object.hasOwn(loadUserGenerations(), username);
+}
+
 function getCreatedUserSessionVersion(username) {
   if (shouldUseDatabase()) return 0;
   const generations = loadUserGenerations();
@@ -7667,14 +7672,14 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   if (users.find((u) => u.username === username)) {
     return res.status(409).json({ error: "Usuario ja existe" });
   }
-  if (ownsRetainedResource([
+  // Only deleted accounts: ownership seeded for a name never used stays claimable.
+  // Trash is left out; its self-service restore is already bound to the account generation.
+  if (wasUsernameDeleted(username) && ownsRetainedResource([
     loadFolders(),
     loadFilePermissions(),
     loadEncryptedFiles(),
     loadPublicLinks(),
     loadPendingUploads(),
-    trashRepository.listTrashItems({ status: "trashed" }),
-    trashRepository.listTrashItems({ status: "move_pending" }),
   ], username)) {
     auditLog("user.created", getAuditActor(req), { type: "user", id: username }, "attempted", "failure", {
       reason: "username_owns_retained_resources",

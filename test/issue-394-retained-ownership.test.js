@@ -56,13 +56,14 @@ const RETAINED = {
   "encrypted file key access": ["encrypted-files.json", (name) => ({ "root/secret.bin": { accessControl: { authorizedUsers: [name] } } })],
   "public link": ["public-links.json", (name) => ({ ["a".repeat(48)]: { folderId: "root", fileName: "private.txt", createdBy: name, expiresAt: "2999-01-01T00:00:00.000Z" } })],
   "pending upload": ["pending-uploads.json", (name) => ({ "root/waiting.txt": { folderId: "root", fileName: "waiting.txt", uploadedBy: name } })],
-  "restorable trash item": ["trash-items.json", (name) => [
-    { id: "item-1", itemType: "file", status: "trashed", deletedBy: "admin", metadata: { permissions: { owner: name } } },
-  ]],
 };
 
 test("a username that still owns retained resources cannot be recreated", { timeout: 600_000 }, async (t) => {
-  for (const [label, [fileName, build]] of Object.entries(RETAINED)) {
+  const cases = [
+    ...Object.entries(RETAINED).map(([label, store]) => [label, store, "false"]),
+    ["folder ownership with SQLite accounts", RETAINED["folder ownership"], "true"],
+  ];
+  for (const [label, [fileName, build], dbEnabled] of cases) {
     await t.test(label, { timeout: 120_000 }, async (subtest) => {
       const password = crypto.randomBytes(24).toString("base64url");
       const cwd = privateAuthorityDirectory("rootark-issue-394-retained-owner-");
@@ -92,7 +93,7 @@ test("a username that still owns retained resources cannot be recreated", { time
           PATH: path.dirname(process.execPath),
           HOME: cwd, USERPROFILE: cwd, LOCALAPPDATA: cwd, TEMP: cwd, TMP: cwd,
           PORT: String(port),
-          DB_ENABLED: "false",
+          DB_ENABLED: dbEnabled,
           ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
           JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
         },
@@ -124,8 +125,10 @@ test("a username that still owns retained resources cannot be recreated", { time
       const recreated = await createUser("agent");
       assert.equal(recreated.status, 409, `${label} must not pass to a new account: ${recreated.body}`);
       assert.match(JSON.parse(recreated.body).error, /recursos/i);
-      // Unrelated names stay creatable.
-      assert.equal((await createUser("someone-else")).status, 201);
+      // A name that was never deleted stays creatable, even with seeded ownership.
+      fs.writeFileSync(path.join(data, "file-permissions.json"),
+        JSON.stringify({ "root/seeded.txt": { public: false, owner: "newcomer", users: {} } }));
+      assert.equal((await createUser("newcomer")).status, 201);
     });
   }
 });
