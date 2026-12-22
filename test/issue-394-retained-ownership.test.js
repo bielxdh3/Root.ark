@@ -54,9 +54,9 @@ const RETAINED = {
   ]],
   "file ownership": ["file-permissions.json", (name) => ({ "root/private.txt": { public: false, owner: name, users: {} } })],
   "encrypted file key access": ["encrypted-files.json", (name) => ({ "root/secret.bin": { accessControl: { authorizedUsers: [name] } } })],
-  "public link": ["public-links.json", (name) => ({ ["a".repeat(48)]: { folderId: "root", fileName: "private.txt", createdBy: name } })],
+  "public link": ["public-links.json", (name) => ({ ["a".repeat(48)]: { folderId: "root", fileName: "private.txt", createdBy: name, expiresAt: "2999-01-01T00:00:00.000Z" } })],
   "pending upload": ["pending-uploads.json", (name) => ({ "root/waiting.txt": { folderId: "root", fileName: "waiting.txt", uploadedBy: name } })],
-  "restorable trash item": ["trash.json", (name) => [
+  "restorable trash item": ["trash-items.json", (name) => [
     { id: "item-1", itemType: "file", status: "trashed", deletedBy: "admin", metadata: { permissions: { owner: name } } },
   ]],
 };
@@ -102,7 +102,7 @@ test("a username that still owns retained resources cannot be recreated", { time
       await waitForServer(port);
 
       const loginBody = JSON.stringify({ username: "admin", password });
-      const login = await request(port, "/login", {
+      const login = await request(port, "/auth/login", {
         method: "POST",
         headers: { "content-type": "application/json", "content-length": Buffer.byteLength(loginBody) },
         body: loginBody,
