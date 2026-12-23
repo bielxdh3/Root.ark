@@ -861,6 +861,9 @@ test("public-share management requires a radio choice before dialog confirmation
   assert.match(dialogs[0].content, /<label class="checkbox-row" for="managed-share-0">/);
   assert.match(dialogs[0].content, /<\/strong><br><small>/);
   assert.match(dialogs[0].content, /<\/small><\/span><\/label>/, "the text wrapper must be closed inside the label");
+  // A flex item keeps its longest word as min width: unbroken file names overflowed the dialog.
+  assert.match(fs.readFileSync(path.join(__dirname, "..", "public", "styles", "app.css"), "utf8"),
+    /\.checkbox-row span \{ min-width: 0; overflow-wrap: anywhere; \}/);
   assert.match(dialogs[0].content, /<input id="managed-share-0" type="radio" name="shareId" value="opaque-id" required>/,
     "native form validation keeps the dialog open until a link is selected");
 });

@@ -1067,6 +1067,6 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 
 ## 2026-12-22 Issue #68 browser acceptance fixes
 
-- **[CONFIRMED / RED-GREEN]** Public download answered 403 in a real browser because `no-referrer` made the form POST carry `Origin: null`; the two share pages now use `strict-origin`. The share controls never reached browsers with the cached shell (cache bumped to v28, then v29 after merging the base, which had also shipped a v28). The link manager radio was stretched across the dialog.
+- **[CONFIRMED / RED-GREEN]** Public download answered 403 in a real browser because `no-referrer` made the form POST carry `Origin: null`; the two share pages now use `strict-origin`. The share controls never reached browsers with the cached shell (cache bumped to v28, then v29 after merging the base, which had also shipped a v28). The link manager radio was stretched across the dialog, and a long unbroken file name made it scroll sideways.
 - **[LOCAL VALIDATION]** Ubuntu (WSL) Node 22.22.1: issue-68 capability, permission and public-share files 125 passed, 0 failed, 9 skipped; `test/phase13-client-ux.test.js` 22/22. Headless Edge against a disposable server: create, download once, exhaustion, list, revoke, revoked link unavailable, at 1280 and 375 px.
 - **[LIMITS]** The same route tests stop at the Windows fixture ACL check on this host. No screen reader pass, production proxy, physical recipient device or custody evidence. Issue #68 stays open.
