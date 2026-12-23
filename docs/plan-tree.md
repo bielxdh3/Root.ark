@@ -1064,3 +1064,9 @@ The 13:02 UTC **30 Ready / 19 Draft** count above remains a dated historical obs
 - **[LIMITS]** Exact-head hosted CI, browser interaction/visual checks, and the requested OrcAuditor review remain pending. This candidate does not close Issue #68 or claim provider parity, anonymous protected-ZK sharing, recipient binding, or production proxy/log validation.
 
 **NEXT:** verify the pushed candidate with exact-head CI, request one `/orcauditor review` after CI is green, and resolve any findings before marking this plan item complete.
+
+## 2026-12-22 Issue #68 browser acceptance fixes
+
+- **[CONFIRMED / RED-GREEN]** Public download answered 403 in a real browser because `no-referrer` made the form POST carry `Origin: null`; the two share pages now use `strict-origin`. The share controls never reached browsers with the cached shell (cache bumped to v28). The link manager radio was stretched across the dialog.
+- **[LOCAL VALIDATION]** Ubuntu (WSL) Node 22.22.1: issue-68 capability, permission and public-share files 125 passed, 0 failed, 9 skipped; `test/phase13-client-ux.test.js` 22/22. Headless Edge against a disposable server: create, download once, exhaustion, list, revoke, revoked link unavailable, at 1280 and 375 px.
+- **[LIMITS]** The same route tests stop at the Windows fixture ACL check on this host. No screen reader pass, production proxy, physical recipient device or custody evidence. Issue #68 stays open.
