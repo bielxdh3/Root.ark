@@ -698,7 +698,7 @@ function loadUserGenerations() {
 function rememberUserGenerations(users) {
   const generations = new Map(Object.entries(loadUserGenerations()));
   for (const user of users) {
-    const username = String(user?.username || "").trim();
+    const username = String(user?.username || "");
     const version = user?.sessionVersion || 0;
     if (username && Number.isSafeInteger(version) && version >= 0) {
       generations.set(username, Math.max(generations.get(username) ?? 0, version));
@@ -707,15 +707,22 @@ function rememberUserGenerations(users) {
   fs.writeFileSync(USER_GENERATIONS_FILE, JSON.stringify(Object.fromEntries(generations), null, 2));
 }
 
+// JSON accounts keep surrounding spaces, but older histories recorded only the trimmed name.
+function getRememberedUserGeneration(username) {
+  const generations = loadUserGenerations();
+  const found = [username, username.trim()].filter((name) => Object.hasOwn(generations, name));
+  return found.length ? Math.max(...found.map((name) => generations[name])) : null;
+}
+
 function wasUsernameDeleted(username) {
   return (shouldUseDatabase() && usersRepository.wasDeleted(username))
-    || Object.hasOwn(loadUserGenerations(), username);
+    || getRememberedUserGeneration(username) !== null;
 }
 
 function getCreatedUserSessionVersion(username) {
   if (shouldUseDatabase()) return 0;
-  const generations = loadUserGenerations();
-  return Object.hasOwn(generations, username) ? generations[username] + 1 : 0;
+  const generation = getRememberedUserGeneration(username);
+  return generation === null ? 0 : generation + 1;
 }
 
 function saveUsers(users, options = {}) {
@@ -7700,13 +7707,15 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   try {
     // Strict reads: a store that failed to load must not look like one without owners.
     const strict = { strict: true };
-    nameStillOwns = wasUsernameDeleted(username) && ownsRetainedResource([
+    // Check the identity that will be persisted: SQLite trims account names, JSON does not.
+    const identity = shouldUseDatabase() ? username.trim() : username;
+    nameStillOwns = wasUsernameDeleted(identity) && ownsRetainedResource([
       loadFolders(strict),
       loadFilePermissions(strict),
       loadEncryptedFiles(strict),
       loadPublicLinks(strict),
       loadPendingUploads(strict),
-    ], username);
+    ], identity);
   } catch (error) {
     console.error("Falha ao confirmar recursos de conta excluida:", error.message);
     auditLog("user.created", getAuditActor(req), { type: "user", id: username }, "attempted", "failure", {

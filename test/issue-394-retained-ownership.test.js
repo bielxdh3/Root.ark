@@ -314,3 +314,51 @@ test("a deleted username is not recreated while a legacy SQLite row's owner cann
   const created = await server.createUser("agent");
   assert.equal(created.status, 201, created.body);
 });
+
+const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf-8"));
+const remove = ({ port, headers }, username) => request(port, `/users/${encodeURIComponent(username)}`, { method: "DELETE", headers });
+
+// JSON accounts keep surrounding spaces, and resources are owned by that exact name.
+test("a deleted JSON account with surrounding spaces keeps its identity in the deletion history", { timeout: 600_000 }, async (t) => {
+  const [fileName, build] = RETAINED["file ownership"];
+  for (const name of ["agent ", " agent"]) {
+    await t.test(JSON.stringify(name), { timeout: 300_000 }, async (subtest) => {
+      const server = await startServer(subtest, fileName, build, "false");
+      const store = path.join(server.data, fileName);
+      const history = path.join(server.data, "user-generations.local.json");
+      assert.equal((await server.createUser(name)).status, 201);
+      fs.writeFileSync(store, JSON.stringify(build(name)));
+      assert.equal((await remove(server, name)).status, 200);
+      assert.ok(Object.hasOwn(readJson(history), name), "history must record the persisted identity");
+      const recreated = await server.createUser(name);
+      assert.equal(recreated.status, 409, recreated.body);
+
+      // Older histories recorded only the trimmed name.
+      fs.writeFileSync(history, JSON.stringify({ agent: 3 }));
+      const legacy = await server.createUser(name);
+      assert.equal(legacy.status, 409, `legacy history: ${legacy.body}`);
+      // Sessions of the deleted account must not match the new one.
+      fs.writeFileSync(store, "{}");
+      assert.equal((await server.createUser(name)).status, 201);
+      const account = readJson(path.join(server.data, "users.local.json")).find((user) => user.username === name);
+      assert.equal(account.sessionVersion, 4);
+    });
+  }
+});
+
+// SQLite persists the trimmed name, so that is the identity a new account would receive.
+test("surrounding spaces do not hand a deleted name to a SQLite account", { timeout: 600_000 }, async (t) => {
+  const [fileName, build] = RETAINED["file ownership"];
+  await t.test("deleted in SQLite", { timeout: 300_000 }, async (subtest) => {
+    const server = await startServer(subtest, fileName, build, "true");
+    await createAndDelete(server);
+    const response = await server.createUser(" agent ");
+    assert.equal(response.status, 409, response.body);
+  });
+  await t.test("deleted only in the JSON history", { timeout: 300_000 }, async (subtest) => {
+    const server = await startServer(subtest, fileName, build, "true");
+    fs.writeFileSync(path.join(server.data, "user-generations.local.json"), JSON.stringify({ agent: 0 }));
+    const response = await server.createUser(" agent ");
+    assert.equal(response.status, 409, response.body);
+  });
+});
