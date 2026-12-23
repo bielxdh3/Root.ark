@@ -494,12 +494,8 @@ function pruneObjectHistory(history, times, cutoff, pausedDevices) {
     return { versions: history, times, capacityReached: false };
   }
   const recentStart = history.length - (MAX_HISTORY_PER_OBJECT - 1);
-  // Anchor: newest version older than the retention window; if every version is inside the window,
-  // the oldest version in history (so the earliest recovery point is never dropped).
-  let checkpoint = -1;
-  for (let index = recentStart - 1; index >= 0; index -= 1) {
-    if (isExpired(times[index], cutoff)) { checkpoint = index; break; }
-  }
+  // Anchor: newest version older than the retention window, wherever a wall-clock rollback placed it.
+  let checkpoint = history.findLastIndex((_, index) => isExpired(times[index], cutoff));
   if (checkpoint === -1) checkpoint = 0;
   const keep = history.map((record, index) => index >= recentStart || index === checkpoint
     || index === history.length - 1 || !mayDiscard(record, times[index], cutoff, pausedDevices));

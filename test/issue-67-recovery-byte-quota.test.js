@@ -274,7 +274,7 @@ test("issue 67 quota: account reclaim preserves versions with absent, partial, o
   }
 });
 
-test("issue 67 quota: at the version cap, an unknown legacy time does not block reclaiming another expired version", async (t) => {
+test("issue 67 quota: at the version cap, an unknown legacy time and latest expired checkpoint survive", async (t) => {
   const start = 1700000000000;
   const clock = { now: start };
   const store = await openStore(t, clock, { burstGuard: createSyncBurstGuard({ env: {}, maxPerObject: 100 }) });
@@ -298,7 +298,8 @@ test("issue 67 quota: at the version cap, an unknown legacy time does not block 
   const history = store.history("alice", "object-1").map((entry) => entry.versionId);
   assert.equal(history.length, 32);
   assert.ok(history.includes(versions[0].versionId), "the history with an unknown legacy time stays");
-  assert.ok(history.includes(versions[1].versionId), "the latest expired checkpoint stays");
+  assert.ok(history.includes(versions[31].versionId), "the latest expired checkpoint across the full history stays");
+  assert.ok(!history.includes(versions[1].versionId), "an older expired version can be reclaimed");
   assert.ok(history.includes(current.versionId), "the current version stays");
   const updated = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
   const retainedTimes = updated.users.alice.versionTimes["object-1"];
@@ -325,4 +326,36 @@ test("issue 67 quota: a later write keeps missing legacy times aligned as unknow
   assert.equal((await store.put("alice", v3)).kind, "stored");
   const updated = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
   assert.deepEqual(updated.users.alice.versionTimes["object-1"], [null, times[1], clock.now]);
+});
+
+test("issue 67 quota: at the version cap, a clock rollback cannot discard the only expired checkpoint", async (t) => {
+  const start = 1700000000000;
+  const clock = { now: start + 2 };
+  const store = await openStore(t, clock, { burstGuard: createSyncBurstGuard({ env: {}, maxPerObject: 100 }) });
+  store.maxBytes = Number.MAX_SAFE_INTEGER;
+  const versions = [];
+  for (let counter = 1; counter <= 10; counter += 1) {
+    const previous = versions.at(-1) || null;
+    const record = operation(1, counter, previous);
+    assert.equal((await store.put("alice", record)).kind, "stored");
+    versions.push(record);
+  }
+
+  clock.now = start; // This later sequence entry is the only timestamp that will be expired.
+  const checkpoint = operation(1, 11, versions.at(-1));
+  assert.equal((await store.put("alice", checkpoint)).kind, "stored");
+  versions.push(checkpoint);
+  clock.now = start + 2;
+  for (let counter = 12; counter <= 32; counter += 1) {
+    const previous = versions.at(-1);
+    const record = operation(1, counter, previous);
+    assert.equal((await store.put("alice", record)).kind, "stored");
+    versions.push(record);
+  }
+
+  clock.now = start + RETENTION_MS + 2; // All other old entries are exactly at the cutoff, so none are expired.
+  const current = operation(1, 33, versions.at(-1));
+  assert.equal((await store.put("alice", current)).kind, "retention_capacity");
+  assert.deepEqual(store.history("alice", "object-1").map((entry) => entry.versionId),
+    versions.map((entry) => entry.versionId));
 });
