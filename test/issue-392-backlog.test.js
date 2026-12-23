@@ -128,5 +128,5 @@ test("F013 the share dialog states and enforces the password length", () => {
   assert.match(workspace, /Senha opcional \(mínimo de 8 caracteres\)/);
   assert.match(workspace, /name="password" type="password" minlength="8" maxlength="128"/);
   // The shell is cache-first and ignores the query string: a new cache name ships the change.
-  assert.match(read("service-worker.js"), /rootark-public-shell-v28/);
+  assert.match(read("service-worker.js"), /rootark-public-shell-v29/);
 });

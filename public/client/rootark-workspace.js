@@ -861,7 +861,7 @@
             share.maxDownloads ? `${share.downloads || 0}/${share.maxDownloads} downloads` : "Downloads ilimitados",
           ].join(" · ");
           const referenceCode = String(share.id || "").slice(0, 16);
-          return '<label class="field-row" for="managed-share-' + index + '"><input id="managed-share-' + index + '" type="radio" name="shareId" value="' + esc(share.id) + '"' + (index === 0 ? " required" : "") + '><span><strong>' + esc(share.fileName || "Arquivo") + '</strong><small>' + esc((share.capability ? "Capacidade" : "Link compatível") + " · " + expiry + " · " + (permissions || "Sem permissões") + " · " + counts + (share.passwordProtected ? " · Protegido por senha" : "")) + (referenceCode ? ' · Código de identificação: <code>' + esc(referenceCode) + '</code>' : "") + '</small></label>';
+          return '<label class="checkbox-row" for="managed-share-' + index + '"><input id="managed-share-' + index + '" type="radio" name="shareId" value="' + esc(share.id) + '"' + (index === 0 ? " required" : "") + '><span><strong>' + esc(share.fileName || "Arquivo") + '</strong><br><small>' + esc((share.capability ? "Capacidade" : "Link compatível") + " · " + expiry + " · " + (permissions || "Sem permissões") + " · " + counts + (share.passwordProtected ? " · Protegido por senha" : "")) + (referenceCode ? ' · Código de identificação: <code>' + esc(referenceCode) + '</code>' : "") + '</small></span></label>';
         }).join("");
         const selection = await dialogConfirm({
           title: "Links públicos",
