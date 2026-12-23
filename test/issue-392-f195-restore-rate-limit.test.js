@@ -8,7 +8,7 @@ const test = require("node:test");
 const express = require("express");
 const { rateLimit } = require("express-rate-limit");
 const { createRestoreRequestGate } = require("../services/restoreRequestGate");
-const { mountApiRequestGuards, shouldSkipApiRequestRateLimit } = require("../services/apiRequestGuards");
+const { shouldSkipApiRequestRateLimit } = require("../services/apiRequestGuards");
 
 function listen(server) {
   return new Promise((resolve, reject) => {
@@ -52,10 +52,8 @@ test("issue 392 F195 applies API rate limits before creating restore request lea
   };
   const app = express();
   app.use(express.static(publicDirectory));
-  mountApiRequestGuards(app, {
-    apiRequestRateLimit: rateLimit({ windowMs: 60_000, limit: 1, standardHeaders: false, legacyHeaders: false }),
-    restoreRequestGate: observedGate,
-  });
+  app.use(rateLimit({ windowMs: 60_000, limit: 1, standardHeaders: false, legacyHeaders: false }));
+  app.use(observedGate.middleware);
   app.get("/api/test", (_req, res) => res.json({ ok: true }));
   const server = http.createServer(app);
   const port = await listen(server);

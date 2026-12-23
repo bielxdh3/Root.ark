@@ -1,11 +1,19 @@
 "use strict";
 
+const { rateLimit } = require("express-rate-limit");
 const { Zk1ProtectedCiphertextSharing } = require("../services/zk1ProtectedCiphertextSharing");
 
 function registerZk1ProtectedShareRoutes({ app, store, authenticate, requirePermission,
-  resolveTrustedScope, fenceHeaders, protectedRequestLimit, parseSealedContent,
+  resolveTrustedScope, fenceHeaders, parseSealedContent,
   exact, b64, authorizationWire, recheckSession }) {
   const sharing = new Zk1ProtectedCiphertextSharing(store);
+  const protectedRequestLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 240,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { error: "ZK_CONTENT_RATE_LIMITED" },
+  });
   const deny = (res, error) => {
     if (res.headersSent || res.destroyed) return;
     const status = ["ZK_CONTENT_REPLAY", "ZK_CONTENT_CONFLICT", "ZK_SHARE_CONFLICT"]

@@ -511,6 +511,14 @@ test(`an already-counted preview POST must recheck permission and revocation (${
 });
 }
 
+test("legacy share page sends a referrer policy that keeps Origin on the download form", { timeout: 60_000 }, async (t) => {
+  const { port, legacyToken } = await startFixture(t, "json");
+  const page = await request(port, `/share/${legacyToken}`);
+  assert.equal(page.status, 200);
+  // no-referrer makes browsers send "Origin: null" on the form POST (403).
+  assert.equal(page.headers["referrer-policy"], "strict-origin");
+});
+
 test("permissions null and malformed stored values fail closed, legacy absence stays all operations", { timeout: 60_000 }, async (t) => {
   const { publicPost, dataDir, legacyToken } = await startFixture(t, "json");
   const nullToken = crypto.randomBytes(24).toString("hex");

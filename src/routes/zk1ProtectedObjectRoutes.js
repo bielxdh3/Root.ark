@@ -226,7 +226,7 @@ function registerZk1ProtectedObjectRoutes({ app, store, authenticate,
     if (!(store instanceof Zk1ProtectedObjectStore)) invalid();
     const { registerZk1ProtectedShareRoutes } = require("./zk1ProtectedShareRoutes");
     registerZk1ProtectedShareRoutes({ app, store, authenticate, requirePermission,
-      resolveTrustedScope, fenceHeaders, protectedRequestLimit, parseSealedContent,
+      resolveTrustedScope, fenceHeaders, parseSealedContent,
       exact, b64, authorizationWire, recheckSession });
   }
   // Opt-in only: a separate pinned, independent signed CAS authority must

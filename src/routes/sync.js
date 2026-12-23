@@ -4,6 +4,7 @@ const fs = require("node:fs/promises");
 const fsSync = require("node:fs");
 const crypto = require("node:crypto");
 const path = require("node:path");
+const { rateLimit } = require("express-rate-limit");
 const { PROTOCOL_VERSION, compareRevisions, validateOperation,
   validateFreshSignedOperation } = require("../../sync-client/rootark-sync-protocol");
 const { verifyAuthorizationProof } = require("../../sync-client/rootark-sync-authorization");
@@ -1523,6 +1524,20 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       code: "SYNC_ATOMIC_DEVICE_CONFIGURATION",
     });
   }
+  // server.js counts every request in the global per-IP limiter first (it sets req.rateLimit), and that
+  // decision stands: a second window would roll over at another moment and refuse calls the global
+  // ceiling allows. This limiter only applies when these routes are mounted without the global one.
+  const syncRateLimit = rateLimit({
+    skip: (req) => req.rateLimit !== undefined,
+    windowMs: Number(process.env.ROUTE_RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000,
+    limit: Number(process.env.API_RATE_LIMIT_MAX)
+      || Math.min((Number(process.env.ROUTE_RATE_LIMIT_MAX) || 60) * 10, 10_000),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Muitas solicitações. Tente novamente mais tarde." },
+  });
+  // One mount covers every sync route and leaves the route declarations as they are.
+  app.use("/sync/v1", syncRateLimit);
   const persistUnderAccountFence = atomicDeviceRegistry ? createSyncSqliteAccountWriteFence() : null;
   // EXPERIMENTAL ROUTE CONTRACT, NOT A PRODUCTION ZK10 CUTOVER.
   // Default OFF because no immutable, externally witnessed account-wide

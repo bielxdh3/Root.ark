@@ -9,6 +9,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
 const { readPinnedFixtureFileSync } = require("./support/pinned-fixture-file");
+const { manualBackupEnv } = require("./support/manual-backup-env");
 const { createPrivateAuthorityFixture } =
   require("./support/issue-65-private-authority-fixture");
 const unzipper = require("unzipper");
@@ -108,7 +109,7 @@ test("backup and restore stay in the child runtime root", { timeout: 45_000 }, a
   fs.writeFileSync(path.join(sandbox, "data", "folders.json"), JSON.stringify([]));
 
   const port = await getUnusedPort();
-  const childEnv = { ...process.env, PORT: String(port), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", CLOUD_STORAGE_PROVIDER: "local", BACKUP_ENABLED: "true", BACKUP_INCLUDE_UPLOADS: "true", BACKUP_INCLUDE_TEMP: "false", BACKUP_RETENTION_COUNT: "20", JWT_SECRET: crypto.randomBytes(48).toString("base64url") };
+  const childEnv = manualBackupEnv({ ...process.env, PORT: String(port), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", CLOUD_STORAGE_PROVIDER: "local", BACKUP_ENABLED: "true", BACKUP_INCLUDE_UPLOADS: "true", BACKUP_INCLUDE_TEMP: "false", BACKUP_RETENTION_COUNT: "20", JWT_SECRET: crypto.randomBytes(48).toString("base64url") });
   let child = spawn(process.execPath, [SERVER], { cwd: sandbox, env: childEnv, stdio: "ignore", windowsHide: true });
   const stopChild = async () => {
     if (child.exitCode === null) await new Promise((resolve) => {

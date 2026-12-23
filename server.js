@@ -84,7 +84,7 @@ const restoreService = require("./services/restoreService");
 const restoreProviderOrphans = require("./services/restoreProviderOrphans");
 const { getUploadQuarantineDir } = require("./src/quarantine-paths");
 const { createRestoreRequestGate } = require("./services/restoreRequestGate");
-const { mountApiRequestGuards, shouldSkipApiRequestRateLimit } = require("./services/apiRequestGuards");
+const { shouldSkipApiRequestRateLimit } = require("./services/apiRequestGuards");
 const { createJsonBodyParser } = require("./src/services/jsonBodyParser");
 const {
   createHttpErrorHandler,
@@ -2447,6 +2447,10 @@ function setShareDownloadReceiptCookie(req, res, token) {
     path: req.capabilityAlias ? "/share/c" : `/share/${shareRouteId(req, token)}`,
   });
 }
+
+// The page submits a real <form> to download. Under no-referrer browsers send
+// "Origin: null" on it; strict-origin keeps the origin and never leaks a path.
+const PUBLIC_SHARE_PAGE_REFERRER_POLICY = "strict-origin";
 
 function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
   const safeToken = capabilityLanding ? "" : String(token).replace(/[^a-f0-9]/gi, "");
@@ -7093,7 +7097,10 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.static("./public"));
-mountApiRequestGuards(app, { apiRequestRateLimit, restoreRequestGate });
+// Mounted here, not through a helper, so CodeQL can see that every route below is limited.
+// The limiter must stay ahead of the restore gate: a 429 must not take a lease.
+app.use(apiRequestRateLimit);
+app.use(restoreRequestGate.middleware);
 registerReadinessRoutes(app, {
   getReadiness: () => getDeploymentReadiness({
     env: process.env,
@@ -13813,6 +13820,7 @@ app.get("/share/c", shareRateLimit, (req, res) => {
   const nonce = crypto.randomBytes(16).toString("base64");
   res.setHeader("Content-Security-Policy", APP_CONTENT_SECURITY_POLICY.replace(
     "script-src 'self'", `script-src 'self' 'nonce-${nonce}'`));
+  res.setHeader("Referrer-Policy", PUBLIC_SHARE_PAGE_REFERRER_POLICY);
   res.type("html").send(renderPublicSharePage("", nonce, true));
 });
 
@@ -14087,6 +14095,7 @@ app.get("/share/:token", shareRateLimit, (req, res) => {
 
   const scriptNonce = crypto.randomBytes(16).toString("base64");
   res.setHeader("Content-Security-Policy", APP_CONTENT_SECURITY_POLICY.replace("script-src 'self'", `script-src 'self' 'nonce-${scriptNonce}'`));
+  res.setHeader("Referrer-Policy", PUBLIC_SHARE_PAGE_REFERRER_POLICY);
   res.type("html").send(renderPublicSharePage(shareToken, scriptNonce));
 });
 
