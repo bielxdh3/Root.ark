@@ -27,6 +27,8 @@ const MAX_SEEN_OPERATIONS = 10000;
 const MAX_RECOVERY_AUDIT_OUTBOX = 4096;
 const MAX_REQUEST_BYTES = 9 * 1024 * 1024;
 const MAX_CIPHERTEXT_BYTES = 8 * 1024 * 1024;
+// Per account. Every account shares one JSON store, which cannot outgrow V8's maximum string (~512 MiB).
+const DEFAULT_RECOVERY_MAX_BYTES = 256 * 1024 * 1024;
 const WINDOWS_RENAME_MAX_ATTEMPTS = 3;
 const WINDOWS_RENAME_RETRY_DELAY_MS = 10;
 const SYNC_LOCK_WAIT_MS = 2000;
@@ -498,6 +500,44 @@ function pruneObjectHistory(history, times, cutoff, pausedDevices) {
   };
 }
 
+function payloadBytes(records) {
+  return records.reduce((total, record) => total + (record.ciphertext?.length || 0), 0);
+}
+
+// Aggregate limit on the retained ciphertext of one account, where `versions` is the history about to be written
+// for `objectId`. Returns the other objects' histories to shrink (possibly none) or null when the limit cannot be
+// met. Only versions superseded before the retention cutoff are reclaimed: each object keeps its newest pre-window
+// checkpoint and newer versions, and paused-device versions stay.
+function planByteReclaim(user, objectId, versions, cutoff, maxBytes) {
+  const added = versions.at(-1).ciphertext?.length || 0;
+  if (!added) return []; // Tombstones must stay possible at the limit.
+  const others = Object.entries(user.versions).filter(([id]) => id !== objectId);
+  let total = others.reduce((sum, [, history]) => sum + payloadBytes(history), payloadBytes(versions));
+  const pausedDevices = ownRecord(user, "pausedDevices") || {};
+  const plan = [];
+  for (const [id, history] of others) {
+    if (total <= maxBytes) break;
+    const stored = ownRecord(user.versionTimes, id) || [];
+    const times = [...Array(Math.max(0, history.length - stored.length)).fill(0), ...stored];
+    const checkpoint = times.findLastIndex((at) => at < cutoff);
+    const keep = (index) => index >= checkpoint
+      || Object.hasOwn(pausedDevices, pausedKey(history[index].deviceId));
+    const kept = history.filter((_, index) => keep(index));
+    if (kept.length === history.length) continue;
+    total -= payloadBytes(history) - payloadBytes(kept);
+    plan.push({ objectId: id, versions: kept, times: times.filter((_, index) => keep(index)),
+      versionCount: history.length - kept.length });
+  }
+  return total <= maxBytes ? plan : null;
+}
+
+function applyByteReclaim(user, plan) {
+  for (const { objectId, versions, times } of plan) {
+    setOwnRecord(user.versions, objectId, versions);
+    setOwnRecord(user.versionTimes, objectId, times);
+  }
+}
+
 function validRecoveryAuditEvent(id, event) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id || "")
     || !event || typeof event !== "object" || Array.isArray(event) || event.id !== id
@@ -569,7 +609,7 @@ function readRecoveryAuditOutbox(state) {
 
 class SyncObjectStore {
   constructor(filePath, { burstGuard = createSyncBurstGuard(), retentionMs = DEFAULT_RECOVERY_RETENTION_MS,
-    now = () => Date.now(), atomicDeviceRegistry = false } = {}) {
+    now = () => Date.now(), atomicDeviceRegistry = false, maxBytes = DEFAULT_RECOVERY_MAX_BYTES } = {}) {
     this.filePath = path.resolve(filePath);
     this.atomicDeviceRegistry = atomicDeviceRegistry === true;
     this.state = { version: STORE_VERSION, users: {},
@@ -578,6 +618,7 @@ class SyncObjectStore {
     this.commitIndeterminate = false;
     this.burstGuard = burstGuard;
     this.retentionMs = retentionMs;
+    this.maxBytes = maxBytes;
     this.now = now;
     // At most two positive metadata indexes (64 MiB of serialized entries
     // combined), never ciphertext; each read rechecks the durable file stamp.
@@ -962,6 +1003,9 @@ class SyncObjectStore {
       const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(0);
       const pruned = pruneObjectHistory([...previousVersions, record], [...padding, ...previousTimes, at], at - this.retentionMs, ownRecord(user, "pausedDevices") || {});
       if (pruned.capacityReached) return { kind: "retention_capacity" };
+      const reclaimed = planByteReclaim(user, input.objectId, pruned.versions, at - this.retentionMs, this.maxBytes);
+      if (!reclaimed) return { kind: "retention_capacity" };
+      applyByteReclaim(user, reclaimed);
       const historyPrunedCount = previousVersions.length + 1 - pruned.versions.length;
       setOwnRecord(user.objects, input.objectId, record);
       setOwnRecord(user.versions, input.objectId, pruned.versions);
@@ -977,11 +1021,13 @@ class SyncObjectStore {
         throw atomicDeviceAuthError();
       }
       protectedWritePrepared = this.atomicDeviceRegistry;
-      if (historyPrunedCount > 0) {
+      const expired = historyPrunedCount > 0
+        ? [{ objectId: input.objectId, versionCount: historyPrunedCount }, ...reclaimed] : reclaimed;
+      for (const { objectId, versionCount } of expired) {
         enqueueRecoveryAudit(next, {
           username, role: actorRole, sessionVersion, deviceId: input.deviceId,
           eventType: "sync.recovery.expired", action: "expire", at,
-          details: { objectId: input.objectId, versionCount: historyPrunedCount },
+          details: { objectId, versionCount },
         });
       }
       if (input.operation === "update" && input.operationId.startsWith("histrestore-")) {
@@ -1113,12 +1159,16 @@ class SyncObjectStore {
         const pruned = pruneObjectHistory([...previousVersions, record],
           [...padding, ...previousTimes, at], at - this.retentionMs,
           ownRecord(user, "pausedDevices") || {});
-        if (pruned.capacityReached) {
+        const reclaimed = pruned.capacityReached ? null : planByteReclaim(user, input.objectId,
+          pruned.versions, at - this.retentionMs, this.maxBytes);
+        if (!reclaimed) {
           // Keep only the attempt counters from the staged user. Neither
           // member of the atomic object batch may partially commit.
           setOwnRecord(committedUser, "burstCounters", user.burstCounters);
           return { kind: "retention_capacity" };
         }
+        applyByteReclaim(user, reclaimed);
+        for (const { objectId, versionCount } of reclaimed) historyPruned.push({ objectId, versionCount });
         const prunedCount = previousVersions.length + 1 - pruned.versions.length;
         if (prunedCount > 0) historyPruned.push({ objectId: input.objectId, versionCount: prunedCount });
         setOwnRecord(user.objects, input.objectId, record);
@@ -1655,7 +1705,8 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     });
   } : null));
   const retentionMs = positiveEnvInteger(process.env.SYNC_RECOVERY_RETENTION_MS, DEFAULT_RECOVERY_RETENTION_MS);
-  const store = new SyncObjectStore(storagePath, { burstGuard: burstGuard || createSyncBurstGuard(), retentionMs, atomicDeviceRegistry });
+  const maxBytes = positiveEnvInteger(process.env.SYNC_RECOVERY_MAX_BYTES, DEFAULT_RECOVERY_MAX_BYTES);
+  const store = new SyncObjectStore(storagePath, { burstGuard: burstGuard || createSyncBurstGuard(), retentionMs, atomicDeviceRegistry, maxBytes });
   const ready = store.open();
   // Keep the rejected startup promise observable to boot supervisors, but
   // allow HTTP to return a bounded 503 rather than an unhandled rejection.

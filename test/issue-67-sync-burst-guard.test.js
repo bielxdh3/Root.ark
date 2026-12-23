@@ -1912,3 +1912,21 @@ test("issue 65 resume: stale CAS cannot overwrite a newer durable intent or anot
   assert.deepEqual(restarted.pendingResume("alice"), newer);
   assert.deepEqual(restarted.pendingResume("bob"), old);
 });
+
+test("issue 67 route: SYNC_RECOVERY_MAX_BYTES caps an account's protected storage with 507", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-route-quota-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const previous = process.env.SYNC_RECOVERY_MAX_BYTES;
+  process.env.SYNC_RECOVERY_MAX_BYTES = "8"; // one 4-byte payload is 6 base64url characters
+  t.after(() => {
+    if (previous === undefined) delete process.env.SYNC_RECOVERY_MAX_BYTES;
+    else process.env.SYNC_RECOVERY_MAX_BYTES = previous;
+  });
+  const { port } = await startServer(t, { storagePath: path.join(dir, "objects.json") });
+  const key = crypto.randomBytes(32);
+
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", createFor(1, key))).status, 201);
+  const rejected = await jsonRequest(port, "/sync/v1/objects", "POST", createFor(2, key));
+  assert.equal(rejected.status, 507);
+  assert.equal(rejected.body.code, "SYNC_RECOVERY_CAPACITY");
+});
