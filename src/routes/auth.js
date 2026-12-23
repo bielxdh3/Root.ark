@@ -573,6 +573,8 @@ function registerAuthRoutes(app, context) {
     }
     try {
       auditLog("auth.logout", getAuditActor(req), { type: "user", id: req.user.username }, "logged_out", "success");
+    } catch (error) {
+      console.error("[auth.logout] audit persistence failed:", error?.code || "operation_failed");
     } finally {
       res.clearCookie("rootark_session", sessionCookieOptions);
       res.clearCookie("rootark_csrf", sessionCookieOptions);
