@@ -101,6 +101,21 @@ test("F002/F187/F193: user delegation, audit trail and audit filters", { timeout
   assert.equal((await admin("GET", "/audit/logs?startDate=2020-01-01&endDate=2099-01-01")).status, 200);
 });
 
+test("F002: delegated manager cannot grant a truthy legacy permission without holding it", { timeout: 60_000 }, async (t) => {
+  const password = crypto.randomBytes(24).toString("base64url");
+  const hash = bcrypt.hashSync(password, 10);
+  const server = await startServer(t, [
+    { username: "delegate", password: hash, role: "user", permissions: { manageUsers: true }, sessionVersion: 0 },
+    { username: "legacy", password: hash, role: "user", permissions: { manageBackups: "true" }, sessionVersion: 0 },
+  ]);
+  const delegate = await server.login("delegate", password);
+
+  const response = await delegate("PUT", "/users/legacy", { permissions: { manageBackups: true } });
+  assert.equal(response.status, 403, response.body);
+  const users = JSON.parse((await delegate("GET", "/users")).body);
+  assert.equal(users.find((entry) => entry.username === "legacy").permissions.manageBackups, false);
+});
+
 test("F187: logout stays available and revokes its session after the IP auth budget is exhausted", { timeout: 60_000 }, async (t) => {
   const password = crypto.randomBytes(24).toString("base64url");
   const hash = bcrypt.hashSync(password, 10);
@@ -226,4 +241,6 @@ test("F002/F187: the admin screen only offers grantable permissions", async () =
   assert.match(chip(1, "manageBackups"), /disabled/);
   assert.doesNotMatch(chip(1, "upload"), /disabled/, "revoking stays available");
   assert.doesNotMatch(chip(1, "viewAuditLogs"), /disabled/);
+  const visibleTableText = rows.replace(/<[^>]*>/g, " ");
+  assert.match(visibleTableText, /Você só pode conceder permissões que possui\./);
 });

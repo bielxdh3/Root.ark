@@ -136,6 +136,8 @@
         const username = String(account.username || "");
         const isSelf = username === user.username;
         const isAdmin = account.role === "admin";
+        const restrictionNote = PERMISSIONS.some(([key]) => !account.permissions?.[key] && !canGrant(key))
+          ? `<span class="muted">${esc(unheldTitle)}</span>` : "";
         const chips = PERMISSIONS.map(([key, label]) => {
           const enabled = Boolean(account.permissions && account.permissions[key]);
           const unheld = !enabled && !canGrant(key);
@@ -143,7 +145,7 @@
           const title = isAdmin ? "As permissões de administrador são definidas pelo servidor." : isSelf && key === "manageUsers" ? "Você não pode remover sua própria permissão de administração." : unheld ? unheldTitle : `${enabled ? "Remover" : "Conceder"} ${label}`;
           return `<button type="button" class="button button-small permission-chip ${enabled ? "button-primary" : "button-quiet"}" data-action="toggle-permission" data-user-index="${index}" data-permission="${key}" aria-pressed="${enabled}" title="${esc(title)}" ${disabled ? "disabled" : ""}>${esc(label)}</button>`;
         }).join("");
-        return `<tr><th scope="row">${esc(username)}${isSelf ? ' <span class="badge badge-primary">Você</span>' : ""}</th><td>${esc(ui.roleLabel(account.role))}${account.disabled ? ' <span class="badge badge-warning">Desativada</span>' : ""}</td><td><div class="row-actions permission-chip-list">${chips}</div></td><td>${isSelf ? '<span class="muted">Conta atual</span>' : isAdmin && user.role !== "admin" ? '<span class="muted">Somente administradores</span>' : `<button type="button" class="button button-danger button-small" data-action="delete-user" data-user-index="${index}">Excluir conta</button>`}</td></tr>`;
+        return `<tr><th scope="row">${esc(username)}${isSelf ? ' <span class="badge badge-primary">Você</span>' : ""}</th><td>${esc(ui.roleLabel(account.role))}${account.disabled ? ' <span class="badge badge-warning">Desativada</span>' : ""}</td><td><div class="row-actions permission-chip-list">${chips}${restrictionNote}</div></td><td>${isSelf ? '<span class="muted">Conta atual</span>' : isAdmin && user.role !== "admin" ? '<span class="muted">Somente administradores</span>' : `<button type="button" class="button button-danger button-small" data-action="delete-user" data-user-index="${index}">Excluir conta</button>`}</td></tr>`;
       }).join("");
     }
     function renderGroups() {

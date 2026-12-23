@@ -7853,7 +7853,7 @@ app.put("/users/:username", userChangeRateLimit, authenticate, requirePermission
   if (password && outranksActor(users.find((entry) => entry.username === req.user.username), users[idx], normalizeUserPermissions)) {
     return res.status(403).json({ error: "Voce nao pode trocar a senha de uma conta com permissoes que voce nao possui" });
   }
-  if (grantsUnheldPermission(users.find((entry) => entry.username === req.user.username), permissions, users[idx].permissions)) {
+  if (grantsUnheldPermission(users.find((entry) => entry.username === req.user.username), permissions, normalizeUserPermissions(users[idx]))) {
     return res.status(403).json({ error: "Voce so pode conceder permissoes que possui" });
   }
   const before = JSON.parse(JSON.stringify(users[idx]));
