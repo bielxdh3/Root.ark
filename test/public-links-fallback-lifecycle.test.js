@@ -21,6 +21,7 @@ function extractFunction(startMarker, endMarker) {
 }
 
 const lifecycleFunctions = [
+  extractFunction("function isStoreMissing(", "function loadPendingUploads("),
   extractFunction("function publicShareTokenDigest(", "function publicShareManagementId("),
   extractFunction("function publicShareManagementId(", "function publicShareAuditId("),
   extractFunction("function publicLinkJsonKey(", "function publicLinkEntryKey("),
@@ -108,6 +109,7 @@ function currentPublicShareHandlers(publicLinksFile) {
   assert.notEqual(getEnd, -1, "public share delivery route boundary exists");
 
   const functions = [
+    extractFunction("function isStoreMissing(", "\nfunction loadPendingUploads"),
     extractFunction("function publicShareTokenDigest(token) {", "\nfunction publicShareManagementId"),
     extractFunction("function publicShareManagementId(tokenOrDigest, link = null) {", "\nfunction publicShareAuditId"),
     extractFunction("function publicLinkJsonKey(tokenOrDigest) {", "\nfunction publicLinkEntryKey"),

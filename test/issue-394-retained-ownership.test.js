@@ -189,3 +189,94 @@ test("a deleted username is not recreated while a SQLite ownership store is unre
     });
   }
 });
+
+// Well-formed JSON with the wrong shape says nothing about ownership either.
+const WRONG_SHAPE = {
+  "folder ownership": ["null", "{}", "[null]", '[{"id":"kept","createdBy":["agent"]}]'],
+  "file ownership": ["null", "[]", '"agent"', '{"root/private.txt":null}', '{"root/private.txt":{"owner":["agent"]}}'],
+  "encrypted file key access": ["null", "[]", '{"root/secret.bin":[]}', '{"root/secret.bin":{"accessControl":{"authorizedUsers":"agent"}}}'],
+  "public link": ["null", "[]", `{"${"a".repeat(48)}":null}`],
+  "pending upload": ["null", "[]", '{"root/waiting.txt":"agent"}'],
+};
+
+test("a deleted username is not recreated while a JSON ownership store has the wrong shape", { timeout: 600_000 }, async (t) => {
+  for (const [label, [fileName, build]] of Object.entries(RETAINED)) {
+    await t.test(label, { timeout: 120_000 }, async (subtest) => {
+      const server = await startServer(subtest, fileName, build, "false");
+      await createAndDelete(server);
+      const file = path.join(server.data, fileName);
+      const intact = fs.readFileSync(file);
+      for (const content of WRONG_SHAPE[label]) {
+        fs.writeFileSync(file, content);
+        await assertRecreationUnconfirmed(server, `${label} ${content}`);
+      }
+      fs.writeFileSync(file, intact);
+      assert.equal((await server.createUser("agent")).status, 409);
+    });
+  }
+});
+
+// existsSync() answers false for any stat failure, not only for a missing file.
+test("a deleted username is not recreated while an ownership store cannot be inspected", { timeout: 300_000, skip: process.platform === "win32" }, async (t) => {
+  const [fileName, build] = RETAINED["file ownership"];
+  const server = await startServer(t, fileName, build, "false");
+  await createAndDelete(server);
+  const file = path.join(server.data, fileName);
+  fs.rmSync(file);
+  fs.symlinkSync(file, file);
+  await assertRecreationUnconfirmed(server, "self-referencing link");
+});
+
+test("a deleted username is not recreated while a SQLite ownership row is corrupt", { timeout: 600_000 }, async (t) => {
+  const [fileName, build] = RETAINED["file ownership"];
+  const server = await startServer(t, fileName, build, "true", "false");
+  await createAndDelete(server);
+  const Database = require("better-sqlite3");
+  const run = (sql, ...params) => {
+    const db = new Database(path.join(server.data, "rootark.sqlite"));
+    try { db.prepare(sql).run(...params); } finally { db.close(); }
+  };
+  run("INSERT OR IGNORE INTO folders (id, name, created_at, updated_at, is_root) VALUES ('root', 'Root', 'x', 'x', 1)");
+  for (const [table, columns, values] of [
+    ["file_permissions", "allowed_users_json", []],
+    ["encrypted_files", "encryption_level, metadata_json", ["server-key"]],
+  ]) {
+    for (const corrupt of ["{", "null", "[]"]) {
+      const row = ["root", "row.bin", ...values, corrupt, "x", "x"];
+      run(`INSERT INTO ${table} (folder_id, file_name, ${columns}, created_at, updated_at) VALUES (${row.map(() => "?").join(", ")})`, ...row);
+      await assertRecreationUnconfirmed(server, `${table} ${corrupt}`);
+      run(`DELETE FROM ${table}`);
+    }
+  }
+});
+
+// Grant maps are keyed by account name, so a name may equal an ownership field.
+test("accounts named like ownership fields do not make ownership unreadable", { timeout: 300_000 }, async (t) => {
+  const grants = () => ({ "root/shared.txt": { public: false, owner: "admin", users: { owner: { read: true }, authorizedUsers: { read: true } } } });
+  const server = await startServer(t, "file-permissions.json", grants, "false");
+  await createAndDelete(server);
+  fs.writeFileSync(path.join(server.data, "file-permissions.json"), JSON.stringify(grants()));
+  const recreated = await server.createUser("agent");
+  assert.equal(recreated.status, 201, recreated.body);
+});
+
+test("a deleted username is not recreated while the deletion history cannot be inspected", { timeout: 300_000, skip: process.platform === "win32" }, async (t) => {
+  const [fileName, build] = RETAINED["file ownership"];
+  const server = await startServer(t, fileName, build, "false");
+  await createAndDelete(server);
+  const history = path.join(server.data, "user-generations.local.json");
+  fs.rmSync(history);
+  fs.symlinkSync(history, history);
+  await assertRecreationUnconfirmed(server, "self-referencing history link");
+});
+
+// An array coerces to the same object key as the name inside it.
+test("a username that is not text is refused", { timeout: 300_000 }, async (t) => {
+  const [fileName, build] = RETAINED["file ownership"];
+  const server = await startServer(t, fileName, build, "false");
+  await createAndDelete(server);
+  for (const username of [["agent"], { name: "agent" }, 7]) {
+    const response = await server.createUser(username);
+    assert.equal(response.status, 400, `${JSON.stringify(username)}: ${response.body}`);
+  }
+});

@@ -95,7 +95,7 @@ const trashRepository = require("./repositories/trashRepository");
 const fileSearchIndexRepository = require("./repositories/fileSearchIndexRepository");
 const trashService = require("./services/trashService");
 const { isTrashOwner } = require("./services/trashOwnerBinding");
-const { ownsRetainedResource } = require("./services/retainedOwnership");
+const { assertStoreShape, ownsRetainedResource } = require("./services/retainedOwnership");
 const { createCloudStorage } = require("./services/cloudStorage");
 const { createFileLifecycleLock } = require("./services/fileLifecycleLock");
 const { cleanupOrphanPrivateShareSnapshots, cleanupReadHandle, openReadHandle,
@@ -679,7 +679,8 @@ function loadUsers({ failOnDatabaseError = false, allowJsonFallback = true } = {
 }
 
 function loadUserGenerations() {
-  if (!fs.existsSync(USER_GENERATIONS_FILE)) return Object.create(null);
+  // A history that cannot be inspected is not an empty one.
+  if (isStoreMissing(USER_GENERATIONS_FILE, true)) return Object.create(null);
 
   let generations;
   try {
@@ -872,6 +873,11 @@ function loadSeedUsers() {
   }
 }
 
+// existsSync() is also false when the file cannot be inspected; strict reads must fail instead.
+function isStoreMissing(file, strict) {
+  return strict ? !fs.statSync(file, { throwIfNoEntry: false }) : !fs.existsSync(file);
+}
+
 function loadPendingUploads({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
@@ -883,8 +889,9 @@ function loadPendingUploads({ strict = false } = {}) {
       if (!shouldReadJsonFallback()) return {};
     }
   }
-  if (!fs.existsSync(PENDING_UPLOADS_FILE)) return {};
-  return JSON.parse(fs.readFileSync(PENDING_UPLOADS_FILE, "utf-8"));
+  if (isStoreMissing(PENDING_UPLOADS_FILE, strict)) return {};
+  const entries = JSON.parse(fs.readFileSync(PENDING_UPLOADS_FILE, "utf-8"));
+  return strict ? assertStoreShape(entries) : entries;
 }
 
 function savePendingUploads(entries) {
@@ -931,7 +938,7 @@ function loadFolders({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
       const folders = foldersRepository.loadFolders();
-      const jsonHasFolders = fs.existsSync(FOLDERS_FILE) && shouldReadJsonFallback();
+      const jsonHasFolders = shouldReadJsonFallback() && !isStoreMissing(FOLDERS_FILE, strict);
       if (folders.length > 1 || !jsonHasFolders) return folders;
     } catch (error) {
       console.error("Falha ao ler pastas do SQLite:", error.message);
@@ -944,8 +951,9 @@ function loadFolders({ strict = false } = {}) {
       if (!shouldReadJsonFallback()) return getDefaultFolders();
     }
   }
-  if (!fs.existsSync(FOLDERS_FILE)) return getDefaultFolders();
+  if (isStoreMissing(FOLDERS_FILE, strict)) return getDefaultFolders();
   const folders = JSON.parse(fs.readFileSync(FOLDERS_FILE, "utf-8"));
+  if (strict) return assertStoreShape(folders, { list: true });
   return Array.isArray(folders) ? folders : getDefaultFolders();
 }
 
@@ -958,7 +966,7 @@ function saveFolders(folders) {
 function loadFilePermissions({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
-      const entries = filePermissionsRepository.loadFilePermissions();
+      const entries = filePermissionsRepository.loadFilePermissions({ strict });
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
       console.error("Falha ao ler permissoes do SQLite:", error.message);
@@ -966,10 +974,10 @@ function loadFilePermissions({ strict = false } = {}) {
       if (!shouldReadJsonFallback()) return {};
     }
   }
-  if (!fs.existsSync(FILE_PERMISSIONS_FILE)) return {};
-
   try {
+    if (isStoreMissing(FILE_PERMISSIONS_FILE, strict)) return {};
     const entries = JSON.parse(fs.readFileSync(FILE_PERMISSIONS_FILE, "utf-8"));
+    if (strict) return assertStoreShape(entries);
     return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
   } catch (error) {
     console.error("Falha ao ler permissoes de arquivos:", error.message);
@@ -1048,7 +1056,7 @@ function saveFileVersions(entries, { tolerateLegacyJsonMirrorFailure = false } =
 function loadEncryptedFiles({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
-      const entries = encryptedFilesRepository.loadEncryptedFiles();
+      const entries = encryptedFilesRepository.loadEncryptedFiles({ strict });
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
       console.error("Falha ao ler criptografia do SQLite:", error.message);
@@ -1056,10 +1064,10 @@ function loadEncryptedFiles({ strict = false } = {}) {
       if (!shouldReadJsonFallback()) return {};
     }
   }
-  if (!fs.existsSync(ENCRYPTED_FILES_FILE)) return {};
-
   try {
+    if (isStoreMissing(ENCRYPTED_FILES_FILE, strict)) return {};
     const entries = JSON.parse(fs.readFileSync(ENCRYPTED_FILES_FILE, "utf-8"));
+    if (strict) return assertStoreShape(entries);
     return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
   } catch (error) {
     console.error("Falha ao ler metadados de criptografia:", error.message);
@@ -1409,11 +1417,12 @@ function loadPublicLinks({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
       const entries = publicLinksRepository.loadPublicLinks();
-      if (!shouldReadJsonFallback() || !fs.existsSync(PUBLIC_LINKS_FILE)) return entries;
+      if (!shouldReadJsonFallback() || isStoreMissing(PUBLIC_LINKS_FILE, strict)) return entries;
 
       let fallbackEntries;
       try {
         fallbackEntries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
+        if (strict) assertStoreShape(fallbackEntries);
       } catch (error) {
         console.error("Falha ao ler links publicos JSON de fallback:", error.message);
         if (strict) throw error;
@@ -1456,8 +1465,9 @@ function loadPublicLinks({ strict = false } = {}) {
       return {};
     }
   }
-  if (!fs.existsSync(PUBLIC_LINKS_FILE)) return {};
-  return loadPublicLinksFile(PUBLIC_LINKS_FILE);
+  if (isStoreMissing(PUBLIC_LINKS_FILE, strict)) return {};
+  const entries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
+  return strict ? assertStoreShape(entries) : entries;
 }
 
 function loadPublicLinkByToken(token) {
@@ -7650,6 +7660,9 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   const { username, password, role, permissions } = req.body;
   if (!username || !password) {
     return res.status(400).json({ error: "username e password obrigatorios" });
+  }
+  if (typeof username !== "string") {
+    return res.status(400).json({ error: "username invalido" });
   }
   if (!isValidPermissionsInput(permissions)) {
     return res.status(400).json({ error: "Permissoes invalidas" });

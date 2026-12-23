@@ -3,14 +3,14 @@ const {
   loadKeyedObjectFromTable,
   runWrite,
   saveKeyedObjectToTable,
-  safeJsonParse,
+  parseRowObject,
   jsonStringify,
 } = require("./repositoryUtils");
 
-function loadEncryptedFiles() {
+function loadEncryptedFiles({ strict = false } = {}) {
   return loadKeyedObjectFromTable({
     selectSql: "SELECT folder_id, file_name, metadata_json FROM encrypted_files",
-    mapRow: (row) => safeJsonParse(row.metadata_json, {}),
+    mapRow: (row) => parseRowObject(row.metadata_json, { strict }),
   });
 }
 
