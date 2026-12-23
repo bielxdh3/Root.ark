@@ -178,7 +178,7 @@ function currentPublicShareRevokeHandler({ publicLinksRepository, publicLinksFil
     extractNextFunction(serverSource, "function publicLinkJsonKey(tokenOrDigest) {"),
     extractNextFunction(serverSource, "function publicLinkEntryKey(entries, token) {"),
     extractNextFunction(serverSource, "function loadPublicLinksFile(filePath) {"),
-    extractFunction(serverSource, "function loadPublicLinks() {", "\nfunction loadPublicLinkByToken"),
+    extractFunction(serverSource, "function loadPublicLinks(", "\nfunction loadPublicLinkByToken"),
     serverSource.slice(routeStart, routeEnd).trim(),
   ];
   const context = {
