@@ -108,6 +108,7 @@ const registerAuthRoutes = require("./src/routes/auth");
 const registerAnalyticsRoutes = require("./src/routes/analytics");
 const registerAuditRoutes = require("./src/routes/audit");
 const registerBackupRoutes = require("./src/routes/backups");
+const { sanitizeAuditValue } = require("./src/services/auditSanitizer");
 const registerTrashRoutes = require("./src/routes/trash");
 const { registerSyncRoutes } = require("./src/routes/sync");
 const { registerZk1ProtectedContentFromConfig } = require("./src/services/zk1ProtectedContentBootstrap");
@@ -1606,25 +1607,55 @@ const AUDIT_EVENTS = {
   "trash.emptied": { severity: "critical" },
   "trash.restore.failed": { severity: "error" },
   "trash.delete.failed": { severity: "error" },
+  "auth.2fa.disabled": { severity: "critical" },
+  "auth.2fa.admin_reset": { severity: "critical" },
+  "group.deleted": { severity: "critical" },
+  "group.member.added": { severity: "critical" },
+  "group.members.changed": { severity: "critical" },
+  "file.encryption.access.grant": { severity: "critical" },
+  "trash.delete.persistence_failed": { severity: "error" },
+  "trash.remote_delete.failed": { severity: "error" },
+  "trash.remote_delete.operational_failure": { severity: "error" },
+  "webdav.error": { severity: "error" },
+  "webdav.move.reconciliation.terminal": { severity: "error" },
+  "audit.exported": { severity: "warning" },
+  "auth.2fa.enrollment.failed": { severity: "warning" },
+  "auth.login.challenge.failed": { severity: "warning" },
+  "auth.login.origin_denied": { severity: "warning" },
+  "file.decrypt.failed": { severity: "warning" },
+  "file.encryption.access.revoke": { severity: "warning" },
+  "group.key_manifest.updated": { severity: "warning" },
+  "group.member.removed": { severity: "warning" },
+  "group.updated": { severity: "warning" },
+  "share.capability_revoked": { severity: "warning" },
+  "share.revoked": { severity: "warning" },
+  "trash.remote_delete.cancellation_pending": { severity: "warning" },
+  "trash.remote_delete.cancelled": { severity: "warning" },
+  "webdav.delete": { severity: "warning" },
+  "webdav.login.failed": { severity: "warning" },
+  "webdav.move.reconciliation.queued": { severity: "warning" },
+  "webdav.move.reconciliation.retry": { severity: "warning" },
+  "auth.2fa.enabled": { severity: "info" },
+  "auth.2fa.enrollment.started": { severity: "info" },
+  "auth.login.challenge": { severity: "info" },
+  "auth.login.challenge.success": { severity: "info" },
+  "file.decrypt": { severity: "info" },
+  "group.created": { severity: "info" },
+  "share.capability_created": { severity: "info" },
+  "trash.remote_delete.completed": { severity: "info" },
+  "trash.remote_delete.queued": { severity: "info" },
+  "upload.chunk_session.expired": { severity: "info" },
+  "webdav.download": { severity: "info" },
+  "webdav.list": { severity: "info" },
+  "webdav.mkdir": { severity: "info" },
+  "webdav.move": { severity: "info" },
+  "webdav.move.reconciliation.completed": { severity: "info" },
+  "webdav.upload": { severity: "info" },
+  "zk_dev.signed_history.append": { severity: "info" },
 };
 
 function getDefaultAuditLogs() {
   return { logs: [] };
-}
-
-function sanitizeAuditValue(value, maxLength = 500) {
-  if (value === null || value === undefined) return value;
-  if (typeof value === "string") return value.replace(/[\r\n\t]/g, " ").slice(0, maxLength);
-  if (typeof value === "number" || typeof value === "boolean") return value;
-  if (Array.isArray(value)) return value.slice(0, 50).map((item) => sanitizeAuditValue(item, maxLength));
-  if (typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter(([key]) => !/password|token|secret|authorization/i.test(key))
-        .map(([key, item]) => [sanitizeAuditValue(key, 100), sanitizeAuditValue(item, maxLength)])
-    );
-  }
-  return String(value).slice(0, maxLength);
 }
 
 function loadAuditLogs(file = AUDIT_LOGS_FILE, strictJson = false, options = {}) {
@@ -2170,7 +2201,7 @@ function getCapabilityShareLimit(body, key, maximum) {
 function getSharePassword(password) {
   const value = typeof password === "string" ? password.trim() : "";
   if (!value) return null;
-  if (value.length < 4 || value.length > 128) return undefined;
+  if (value.length < 8 || value.length > 128) return undefined;
   return value;
 }
 
@@ -5840,10 +5871,10 @@ async function repairCompressedTempUploads(directory = path.resolve("./temp"), o
         SINGLE_UPLOAD_MAX_BYTES
       );
       fs.renameSync(outputPath, fullPath);
-      console.log(`[upload-repair] Arquivo temporario descompactado: ${fullPath}`);
+      console.log(`[upload-repair] Arquivo temporario descompactado: ${path.basename(fullPath)}`);
     } catch (error) {
       fs.rmSync(outputPath, { force: true });
-      console.error(`[upload-repair] Falha ao recuperar ${fullPath}:`, error.message);
+      console.error(`[upload-repair] Falha ao recuperar ${path.basename(fullPath)} (${error.code || "UNKNOWN"})`);
     }
   }
 }
@@ -11840,7 +11871,7 @@ async function handleWebDavPut(req, res, segments) {
       if (!refreshAuthenticatedUser(req, res)) return;
       const currentFolder = getFolderById(target.folder.id);
       if (!currentFolder || !isFolderAvailable(currentFolder.id)) return res.status(404).send("Folder not found");
-      if (!hasFolderAccess(req, currentFolder) || !req.user.permissions?.upload) return res.status(403).send("Upload permission required");
+      if (!hasWritableFolderContent(req, currentFolder) || !req.user.permissions?.upload) return res.status(403).send("Upload permission required");
       req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(currentFolder.id) };
       finalFileName = getAvailableUploadFileName(target.fileName, target.folder.id, true);
       const scan = await scanUploadBeforePending(req, {
@@ -11857,7 +11888,7 @@ async function handleWebDavPut(req, res, segments) {
       if (!refreshAuthenticatedUser(req, res)) return;
       const publishFolder = getFolderById(target.folder.id);
       if (!publishFolder || !isFolderAvailable(publishFolder.id)) return res.status(404).send("Folder not found");
-      if (!hasFolderAccess(req, publishFolder) || !req.user.permissions?.upload) return res.status(403).send("Upload permission required");
+      if (!hasWritableFolderContent(req, publishFolder) || !req.user.permissions?.upload) return res.status(403).send("Upload permission required");
       req.uploadFolder = { ...publishFolder, ...ensureFolderDirectories(publishFolder.id) };
       finalPath = path.join(req.uploadFolder.tempDir, finalFileName);
       fs.mkdirSync(req.uploadFolder.tempDir, { recursive: true });
@@ -13522,7 +13553,7 @@ const createPublicShare = async (req, res) => {
   }
 
   if (sharePassword === undefined) {
-    return res.status(400).json({ error: "Senha do link deve ter entre 4 e 128 caracteres." });
+    return res.status(400).json({ error: "Senha do link deve ter entre 8 e 128 caracteres." });
   }
 
   if (!sharePermissions) {

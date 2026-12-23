@@ -751,7 +751,7 @@
         '<label class="field-row"><span>Expira em</span><select class="field" name="expiresInMinutes" required><option value="15">15 minutos</option><option value="60" selected>1 hora</option><option value="1440">24 horas</option><option value="10080">7 dias</option></select></label>' +
         '<label class="field-row"><span>Visualizações máximas (0 = ilimitadas)</span><input class="field" name="maxViews" type="number" min="0" max="1000" step="1" value="1" required></label>' +
         '<label class="field-row"><span>Downloads máximos (0 = ilimitados)</span><input class="field" name="maxDownloads" type="number" min="0" max="1000" step="1" value="1" required></label>' +
-        '<label class="field-row"><span>Senha opcional</span><input class="field" name="password" type="password" autocomplete="new-password"></label>',
+        '<label class="field-row"><span>Senha opcional (mínimo de 8 caracteres)</span><input class="field" name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password"></label>',
       validate: (formElement) => {
         const group = formElement.querySelector("#share-permissions-group");
         const errorRegion = formElement.querySelector("#share-permissions-error");
