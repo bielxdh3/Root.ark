@@ -213,3 +213,40 @@ test("issue 67 quota: a delete's stored record is measured and only a bounded re
   assert.equal((await store.put("alice", remove(2, second))).kind, "retention_capacity",
     "deletes cannot grow the account past the reserve");
 });
+
+test("issue 67 quota: after a clock rollback each version's own store time decides expiry", async (t) => {
+  const start = 1700000000000;
+  const clock = { now: start + RETENTION_MS };
+  const store = await openStore(t, clock);
+  const v1 = operation(1, 1);
+  const v2 = operation(1, 2, v1);
+  const v3 = operation(1, 3, v2);
+  store.maxBytes = Math.floor(5.5 * recordBytes(v1)); // room after reclaiming one version, not before.
+  assert.equal((await store.put("alice", v1)).kind, "stored");
+  clock.now = start; // the server clock is adjusted backwards.
+  assert.equal((await store.put("alice", v2)).kind, "stored");
+  assert.equal((await store.put("alice", v3)).kind, "stored");
+  clock.now = start + RETENTION_MS + 1; // v2 and v3 are past the window, v1 is still inside it.
+
+  assert.equal((await store.put("alice", operation(2, 1))).kind, "stored");
+  assert.deepEqual(store.history("alice", "object-1").map((entry) => entry.versionId), [v1.versionId, v3.versionId]);
+  const expired = store.pendingRecoveryAudits().filter((event) => event.eventType === "sync.recovery.expired");
+  assert.deepEqual(expired.map((event) => event.details), [{ objectId: "object-1", versionCount: 1 }]);
+});
+
+test("issue 67 quota: a version without a usable store time is never reclaimed as expired", async (t) => {
+  const clock = { now: 1700000000000 };
+  const store = await openStore(t, clock);
+  const v1 = operation(1, 1);
+  const v2 = operation(1, 2, v1);
+  assert.equal((await store.put("alice", v1)).kind, "stored");
+  assert.equal((await store.put("alice", v2)).kind, "stored");
+  const state = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
+  state.users.alice.versionTimes["object-1"][0] = null; // how JSON stores a non-finite time.
+  await fsp.writeFile(store.filePath, JSON.stringify(state));
+  clock.now += RETENTION_MS + 1;
+  store.maxBytes = Math.floor(4.5 * recordBytes(v1));
+
+  assert.equal((await store.put("alice", operation(2, 1))).kind, "retention_capacity");
+  assert.equal(store.history("alice", "object-1").length, 2);
+});

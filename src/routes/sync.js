@@ -474,6 +474,17 @@ function isPausedDevice(user, deviceId) {
   return Boolean(pausedDevices && Object.hasOwn(pausedDevices, pausedKey(deviceId)));
 }
 
+// The one rule for dropping a stored version, shared by the per-object cap and the account byte reclaim: its own
+// store time must prove it left the retention window. Store times come from the wall clock, which can move
+// backwards, so the position in history proves nothing.
+function isExpired(time, cutoff) {
+  return Number.isFinite(time) && time < cutoff;
+}
+
+function mayDiscard(record, time, cutoff, pausedDevices) {
+  return isExpired(time, cutoff) && !Object.hasOwn(pausedDevices, pausedKey(record.deviceId));
+}
+
 // Keeps the newest cap-1 versions plus the newest pre-window checkpoint (the last version whose store time is
 // older than the retention cutoff). Versions created by a currently paused device are never pruned. Callers must
 // reject a mutation if preserving every in-window or paused-device version would exceed the cap.
@@ -487,16 +498,14 @@ function pruneObjectHistory(history, times, cutoff, pausedDevices) {
   // the oldest version in history (so the earliest recovery point is never dropped).
   let checkpoint = -1;
   for (let index = recentStart - 1; index >= 0; index -= 1) {
-    if (times[index] < cutoff) { checkpoint = index; break; }
+    if (isExpired(times[index], cutoff)) { checkpoint = index; break; }
   }
   if (checkpoint === -1) checkpoint = 0;
   const keep = (index) => index >= recentStart || index === checkpoint || Object.hasOwn(pausedDevices, pausedKey(history[index].deviceId));
   const versions = history.filter((_, index) => keep(index));
   const nextTimes = times.filter((_, index) => keep(index));
   const wouldDiscardProtectedVersion = history.some((record, index) => !keep(index)
-    && (typeof times[index] !== "number" || !Number.isFinite(times[index])
-      || times[index] >= cutoff
-      || Object.hasOwn(pausedDevices, pausedKey(record.deviceId))));
+    && !mayDiscard(record, times[index], cutoff, pausedDevices));
   return {
     versions,
     times: nextTimes,
@@ -516,8 +525,8 @@ function storedBytes(history) {
 
 // Aggregate limit on the retained records of one account, where `versions` and `times` are the history about to be
 // written for `objectId`. Returns that history plus the other objects' histories to shrink, or null when the limit
-// cannot be met. Only versions superseded before the retention cutoff are reclaimed: each object keeps its newest
-// pre-window checkpoint and newer versions, and paused-device versions stay.
+// cannot be met. Only versions that mayDiscard allows are reclaimed, and each object also keeps its checkpoint (the
+// last version in history stored before the cutoff).
 function planByteReclaim(user, objectId, { versions, times }, cutoff, maxBytes, reserveBytes) {
   const unchanged = { versions, times, others: [] };
   const newest = versions.at(-1);
@@ -529,9 +538,10 @@ function planByteReclaim(user, objectId, { versions, times }, cutoff, maxBytes, 
   const pausedDevices = ownRecord(user, "pausedDevices") || {};
   const reclaim = (history, stored) => {
     const at = [...Array(Math.max(0, history.length - stored.length)).fill(0), ...stored];
-    const checkpoint = at.findLastIndex((time) => time < cutoff);
-    const keep = (index) => index >= checkpoint
-      || Object.hasOwn(pausedDevices, pausedKey(history[index].deviceId));
+    const checkpoint = at.findLastIndex((time) => isExpired(time, cutoff));
+    // The newest version is either unexpired or the checkpoint, so the current record always stays.
+    const keep = (index) => index === checkpoint
+      || !mayDiscard(history[index], at[index], cutoff, pausedDevices);
     const kept = history.filter((_, index) => keep(index));
     total -= payloadBytes(history) - payloadBytes(kept);
     return { versions: kept, times: at.filter((_, index) => keep(index)), versionCount: history.length - kept.length };
