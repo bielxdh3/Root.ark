@@ -15,7 +15,7 @@ The current `repositories/fileSearchIndexRepository.js` stores server-readable b
 ## Owner-approved v1 scope (2026-12-14)
 
 - Search only filenames for current, freshly verified, non-trashed files in the active compartment on the authorized device. Metadata-marked encrypted names are protected by default.
-- Keep the protected query, decrypted names, result identifiers, and keys on the client. Server-side SQLite FTS5 remains limited to server-readable filenames, and `/files/search` excludes protected names from both FTS and fallback results.
+- Keep the protected query, decrypted names, result identifiers, and keys on the client. Server-side SQLite FTS5 remains limited to server-readable filenames, and `/files/search` never matches them by name: a request with a query or an extension excludes them from both FTS and fallback results. A sort, scope, or other metadata filter compares no name and keeps them listed, as `/list` does.
 - Match literal text after NFC normalization and lowercase conversion, with a 120 UTF-16-code-unit query limit. Fuzzy matching, content fields, history, trash, quarantine, unsupported formats, offline search, and cross-device index transfer are outside v1.
 - Use the approved bounds: 128 signed revisions per batch, eight revisions per progress/cancellation window, at most 4 MiB of serialized index JSON before AES-GCM, and one source read and one plaintext/CEK at a time. The stored ciphertext can include the AEAD tag in addition to that payload. A failed verification or cancellation returns no partial results.
 - The accepted filename-query target is p95 below 500 ms on the minimum supported browser/device. That browser/device has not yet been specified, so its p95 remains unmeasured and is recorded as a validation limitation.
