@@ -51,6 +51,19 @@ test("an exhausted login budget does not block logout on the same IP", async (t)
   assert.equal((await fetch(new URL("/auth/logout", url), { method: "POST" })).status, 401);
 });
 
+test("requests rejected on an IP do not spend the budget of another session on that IP", async (t) => {
+  withEnv(t, "AUTH_RATE_LIMIT_MAX", "1");
+  const app = express();
+  registerAuthRoutes(app, { authenticate: deny, requirePermission: () => deny });
+  for (const [method, pathname] of [["GET", "/auth/me"], ["POST", "/auth/logout"]]) {
+    const { url } = await assertSecondRequestLimited(t, app, pathname, { method, headers: { authorization: "Bearer junk" } });
+    for (const headers of [{ cookie: "rootark_session=valid" }, { authorization: "Bearer other" }]) {
+      assert.equal((await fetch(url, { method, headers })).status, 401, `${pathname} ${Object.keys(headers)}`);
+      assert.equal((await fetch(url, { method, headers })).status, 429, "each session keeps a limit of its own");
+    }
+  }
+});
+
 test("sync routes carry their own rate limit with Retry-After", async (t) => {
   withEnv(t, "API_RATE_LIMIT_MAX", "1");
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-sync-limit-"));

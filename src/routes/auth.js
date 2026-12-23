@@ -1,6 +1,6 @@
 const crypto = require("node:crypto");
-const { rateLimit } = require("express-rate-limit");
-const { getClientIp: resolveClientIp } = require("../middlewares/auth");
+const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
+const { getClientIp: resolveClientIp, parseCookies } = require("../middlewares/auth");
 const {
   DEFAULT_WINDOW,
   PERIOD_SECONDS,
@@ -217,17 +217,25 @@ function registerAuthRoutes(app, context) {
   if (!Number.isSafeInteger(authLimit) || authLimit <= 0 || authLimit > 1_000_000) {
     throw new Error("AUTH_RATE_LIMIT_MAX deve ser um inteiro positivo menor ou igual a 1000000.");
   }
-  const createAuthRateLimit = () => rateLimit({
+  const createAuthRateLimit = (options) => rateLimit({
+    ...options,
     windowMs: Number(process.env.ROUTE_RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000,
     limit: authLimit,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: "Muitas solicitações. Tente novamente mais tarde." },
   });
+  // These run before authenticate, so the key includes the presented token: requests rejected on a
+  // shared network cannot spend another session's budget. The global ceiling still bounds token rotation.
+  const perSession = { keyGenerator: (req) => {
+    const bearer = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : "";
+    const token = bearer || parseCookies(req.headers.cookie).get("rootark_session") || "";
+    return `${ipKeyGenerator(req.ip || "unknown")}:${crypto.createHash("sha256").update(token).digest("base64url")}`;
+  } };
   // Separate budgets: a shared network that spent its logins can still use and revoke its sessions.
   const loginRateLimit = createAuthRateLimit();
-  const sessionRateLimit = createAuthRateLimit();
-  const logoutRateLimit = createAuthRateLimit();
+  const sessionRateLimit = createAuthRateLimit(perSession);
+  const logoutRateLimit = createAuthRateLimit(perSession);
   const challengeTtlMs = Math.max(60 * 1000, Math.min(10 * 60 * 1000, Number(process.env.TOTP_CHALLENGE_TTL_MS) || 5 * 60 * 1000));
   const rejectCrossOriginAuthRequest = (req, res) => {
     if (!isCrossOriginAuthRequest(req, getExpectedOrigin)) return false;
