@@ -630,3 +630,17 @@ test("issue 392: API request limits reject values above the supported ceiling", 
     /API_RATE_LIMIT_MAX/,
   );
 });
+
+test("user administration and quarantine routes are throttled before they authenticate", { timeout: 30_000 }, async (t) => {
+  const { port } = await startApiBoundaryServer(t, { env: { ROUTE_RATE_LIMIT_MAX: "2" } });
+  const statuses = async (calls) => {
+    const result = [];
+    for (const [method, route] of calls) result.push((await request(port, route, method)).status);
+    return result;
+  };
+
+  assert.deepEqual(await statuses([["GET", "/users"], ["GET", "/users"], ["GET", "/users"]]), [401, 401, 429]);
+  assert.deepEqual(await statuses([["POST", "/users"], ["PUT", "/users/someone"], ["DELETE", "/users/someone"]]), [401, 401, 429]);
+  assert.deepEqual(await statuses([["GET", "/quarantine"], ["GET", "/quarantine"], ["GET", "/quarantine"]]), [401, 401, 429]);
+  assert.deepEqual(await statuses([["DELETE", "/quarantine/x"], ["DELETE", "/quarantine/x"], ["DELETE", "/quarantine/x"]]), [401, 401, 429]);
+});

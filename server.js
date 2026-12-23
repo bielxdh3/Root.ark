@@ -6961,6 +6961,10 @@ const versionsRateLimit = createRouteRateLimit();
 const fileOpenTokenRateLimit = createRouteRateLimit();
 const openFileRedemptionRateLimit = createRouteRateLimit();
 const versionOpenTokenRateLimit = createRouteRateLimit();
+const userListRateLimit = createRouteRateLimit();
+const userChangeRateLimit = createRouteRateLimit();
+const quarantineListRateLimit = createRouteRateLimit();
+const quarantineDeleteRateLimit = createRouteRateLimit();
 function shareRateLimitOperation(req) {
   const routePath = String(req.route?.path || "");
   if (routePath === "/share/c") return "capability-page";
@@ -7622,7 +7626,7 @@ function requireQuarantineAccess(req, res, next) {
   next();
 }
 
-app.get("/quarantine", authenticate, requireQuarantineAccess, (req, res) => {
+app.get("/quarantine", quarantineListRateLimit, authenticate, requireQuarantineAccess, (req, res) => {
   const entries = loadQuarantine();
   res.json(entries.items.map((item) => ({
     id: item.id,
@@ -7636,7 +7640,7 @@ app.get("/quarantine", authenticate, requireQuarantineAccess, (req, res) => {
   })));
 });
 
-app.delete("/quarantine/:id", authenticate, requireQuarantineAccess, (req, res) => {
+app.delete("/quarantine/:id", quarantineDeleteRateLimit, authenticate, requireQuarantineAccess, (req, res) => {
   const id = String(req.params.id || "").trim();
   const entries = loadQuarantine();
   const item = entries.items.find((entry) => entry.id === id);
@@ -7676,7 +7680,7 @@ registerAuthRoutes(app, {
   requirePermission,
 });
 
-app.get("/users", authenticate, requirePermission("manageUsers"), (req, res) => {
+app.get("/users", userListRateLimit, authenticate, requirePermission("manageUsers"), (req, res) => {
   const users = loadUsers().map(({ password, totpSecret, totpPendingSecret, totpRecoveryHashes, totpLastUsedStep, ...rest }) => ({
     ...rest,
     permissions: normalizeUserPermissions(rest),
@@ -7705,7 +7709,7 @@ function grantsUnheldPermission(actor, permissions, current = {}) {
   return Object.entries(permissions || {}).some(([key, value]) => value && !current[key] && !base[key] && !held[key]);
 }
 
-app.post("/users", authenticate, requirePermission("manageUsers"), async (req, res) => {
+app.post("/users", userChangeRateLimit, authenticate, requirePermission("manageUsers"), async (req, res) => {
   const { username, password, role, permissions } = req.body;
   if (!username || !password) {
     return res.status(400).json({ error: "username e password obrigatorios" });
@@ -7801,7 +7805,7 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   res.status(201).json({ message: "Usuario criado" });
 });
 
-app.put("/users/:username", authenticate, requirePermission("manageUsers"), async (req, res) => {
+app.put("/users/:username", userChangeRateLimit, authenticate, requirePermission("manageUsers"), async (req, res) => {
   let users = loadUsers();
   let idx = users.findIndex((u) => u.username === req.params.username);
   if (idx === -1) return res.status(404).json({ error: "Usuario nao encontrado" });
@@ -7880,7 +7884,7 @@ app.put("/users/:username", authenticate, requirePermission("manageUsers"), asyn
   res.json({ message: "Usuario atualizado", user: updated });
 });
 
-app.delete("/users/:username", authenticate, requirePermission("manageUsers"), (req, res) => {
+app.delete("/users/:username", userChangeRateLimit, authenticate, requirePermission("manageUsers"), (req, res) => {
   if (req.params.username === req.user.username) {
     auditLog("user.deleted", getAuditActor(req), { type: "user", id: req.params.username }, "attempted", "failure", {
       reason: "cannot_delete_self",
