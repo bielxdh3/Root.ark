@@ -485,15 +485,15 @@ function mayDiscard(record, time, cutoff, pausedDevices) {
   return isExpired(time, cutoff) && !Object.hasOwn(pausedDevices, pausedKey(record.deviceId));
 }
 
-// Keeps the newest cap-1 versions plus the newest pre-window checkpoint (the last version whose store time is
-// older than the retention cutoff). Unknown-time, in-window and paused-device versions plus the current version are
+// Keeps the newest pre-window checkpoint (the last version whose store time is older than the retention cutoff),
+// the current version, and as many recent versions as fit. Unknown-time, in-window and paused-device versions are
 // never pruned; callers reject if preserving them and the checkpoint would exceed the cap.
 // `times` is a parallel array of store timestamps kept outside the records (records are attested strictly).
 function pruneObjectHistory(history, times, cutoff, pausedDevices) {
   if (history.length <= MAX_HISTORY_PER_OBJECT) {
     return { versions: history, times, capacityReached: false };
   }
-  const recentStart = history.length - (MAX_HISTORY_PER_OBJECT - 1);
+  const recentStart = history.length - MAX_HISTORY_PER_OBJECT;
   // Anchor: newest version older than the retention window, wherever a wall-clock rollback placed it.
   let checkpoint = history.findLastIndex((_, index) => isExpired(times[index], cutoff));
   if (checkpoint === -1) checkpoint = 0;
