@@ -5,6 +5,15 @@ Latest application-code snapshot for this closure: 2026-10-16 after PR #201 merg
 
 Repository: bielxdh3/root.ark
 
+## 2026-12-23 Android CodeQL alerts #627–#630 (related to Issue #400)
+
+- **[IMPLEMENTATION CANDIDATE]** The Android owner-package import now rejects non-content, app-owned, private-path, and traversal URIs before `ContentResolver` access. Picker results produce one login transition regardless of the returned status; the document result does not authenticate the account. The owner-floor process guard uses an explicitly closable single permit and its close is idempotent.
+- **[REGRESSION COVERAGE ADDED]** JVM tests cover unsafe URI forms, picker cancel/success/read-failure outcomes, and owner-floor permit release. Local Android execution is unavailable in this worker because the checkout has no Gradle wrapper or installed Gradle/Android SDK; no local test result is claimed.
+- **[HOSTED VALIDATION PENDING]** The Android focused JVM workflow and CodeQL analysis must confirm the exact PR head. Alerts #627–#630 remain open on `Root/main` until a verified fix reaches the default branch; none was dismissed or edited here.
+- Issue #400 was read as related security-audit context and was not edited or closed.
+
+**NEXT:** record exact-head Android JVM and CodeQL results after the PR checks complete; mark this candidate complete only after both are verified.
+
 ## 2026-12-16 Issue #63 owner-approved protected-search v1
 
 The owner approved the bounded filename-only v1 in the [2026-12-14 Issue #63 decision](https://github.com/bielxdh3/Root.ark/issues/63#issuecomment-7696130961). Its implementation is present on published `Root/main` at `2676775af084f62aac2b3aa17774e2a3c92b289c`, merged through [PR #425](https://github.com/bielxdh3/Root.ark/pull/425). This supersedes earlier historical entries that described v1 owner decisions or implementation authorization as pending.
