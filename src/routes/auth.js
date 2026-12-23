@@ -190,6 +190,13 @@ async function requireAdminReauthentication(actor, body, key, bcrypt) {
   return consumeTotpProof(actor, body?.code, key);
 }
 
+// Whoever sets an account's credentials inherits its permissions.
+function outranksActor(actor, target, normalizeUserPermissions) {
+  if (actor?.role === "admin") return false;
+  const held = normalizeUserPermissions(actor || {});
+  return Object.entries(normalizeUserPermissions(target) || {}).some(([key, value]) => value && key !== "listFiles" && !held[key]);
+}
+
 function registerAuthRoutes(app, context) {
   const {
     authenticate,
@@ -472,6 +479,8 @@ function registerAuthRoutes(app, context) {
     if (user.role === "admin" && req.user.role !== "admin") {
       return sensitiveAuthResponse(res).status(403).json({ error: "Somente administradores podem alterar administradores" });
     }
+    const outranked = { error: "Voce nao pode redefinir o 2FA de uma conta com permissoes que voce nao possui" };
+    if (outranksActor(actor, user, normalizeUserPermissions)) return sensitiveAuthResponse(res).status(403).json(outranked);
     const totpPolicy = getRuntimeTotpPolicy(res);
     if (!totpPolicy) return;
     if (!verificationRateLimit(req, actor?.username)) return genericTotpFailure(res, 429);
@@ -487,6 +496,9 @@ function registerAuthRoutes(app, context) {
     }
     if (proof && freshTarget && freshTarget.role === "admin" && freshActor.role !== "admin") {
       return sensitiveAuthResponse(res).status(403).json({ error: "Somente administradores podem alterar administradores" });
+    }
+    if (proof && freshTarget && outranksActor(freshActor, freshTarget, normalizeUserPermissions)) {
+      return sensitiveAuthResponse(res).status(403).json(outranked);
     }
     if (!proof || !freshActor || !freshTarget || !commitTotpProof(freshActor, proof)) {
       auditLog("auth.2fa.admin_reset", getAuditActor(req), { type: "user", id: user.username }, "reset", "failure", { reason: "reauthentication_failed" });
@@ -534,3 +546,4 @@ function registerAuthRoutes(app, context) {
 }
 
 module.exports = registerAuthRoutes;
+module.exports.outranksActor = outranksActor;

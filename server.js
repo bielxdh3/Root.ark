@@ -105,6 +105,7 @@ const { createCloudTempMutationQueue } = require("./services/cloudTempMutationQu
 const { resolveRuntimePath } = require("./src/runtime-paths");
 const { renameSyncWithWindowsEpermRetry } = require("./src/fs-atomic-rename");
 const registerAuthRoutes = require("./src/routes/auth");
+const { outranksActor } = registerAuthRoutes;
 const registerAnalyticsRoutes = require("./src/routes/analytics");
 const registerAuditRoutes = require("./src/routes/audit");
 const registerBackupRoutes = require("./src/routes/backups");
@@ -7743,6 +7744,9 @@ app.put("/users/:username", authenticate, requirePermission("manageUsers"), asyn
     if (freshActor.role !== "admin" && (req.body.role === "admin" || users[idx].role === "admin")) {
       return res.status(403).json({ error: "Somente administradores podem alterar administradores" });
     }
+  }
+  if (password && outranksActor(users.find((entry) => entry.username === req.user.username), users[idx], normalizeUserPermissions)) {
+    return res.status(403).json({ error: "Voce nao pode trocar a senha de uma conta com permissoes que voce nao possui" });
   }
   if (grantsUnheldPermission(users.find((entry) => entry.username === req.user.username), permissions, users[idx].permissions)) {
     return res.status(403).json({ error: "Voce so pode conceder permissoes que possui" });

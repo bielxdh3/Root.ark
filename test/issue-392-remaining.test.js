@@ -10,6 +10,7 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const vm = require("node:vm");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -97,6 +98,11 @@ test("F002/F187/F193: user delegation, audit trail and audit filters", { timeout
   // Re-sending what the account already holds is not a new grant.
   assert.equal((await delegate("PUT", "/users/plain", { permissions: { listFiles: true, viewAuditLogs: true } })).status, 200);
 
+  // Taking over a stronger account would hand the delegate its permissions.
+  assert.equal((await delegate("PUT", "/users/plain", { password: next() })).status, 403);
+  assert.equal((await delegate("POST", "/users/plain/2fa/reset", { password })).status, 403);
+  assert.equal((await delegate("PUT", "/users/peer", { password: next() })).status, 200);
+
   const session = await server.login("delegate", password);
   assert.equal((await session("POST", "/auth/logout")).status, 204);
 
@@ -182,4 +188,38 @@ test("F224: trash folder restore rejects a tampered folder id before touching th
       loaders: { loadFolders: () => [] },
     }), /Invalid trashed folder id/, JSON.stringify(id));
   }
+});
+
+test("F002/F187: the admin screen only offers grantable permissions", async () => {
+  const source = fs.readFileSync(path.join(ROOT, "public", "client", "rootark-management.js"), "utf8");
+  const delegate = { username: "delegate", role: "user", permissions: { manageUsers: true, listFiles: true, viewAuditLogs: true } };
+  const plain = { username: "plain", role: "user", permissions: { listFiles: true, upload: true } };
+  async function render(view, user) {
+    const elements = new Map();
+    const element = (id) => {
+      if (!elements.has(id)) elements.set(id, { id, innerHTML: "", value: id === "new-role" ? "user" : "", addEventListener() {}, setAttribute() {}, querySelector() { return null; } });
+      return elements.get(id);
+    };
+    const target = { innerHTML: "", addEventListener() {}, querySelector: () => element("any"), querySelectorAll: () => [] };
+    vm.runInNewContext(source, {
+      document: { body: { dataset: { rootarkView: view } }, getElementById: (id) => (id === "page-content" ? target : element(id)) },
+      window: {
+        setInterval: () => 0, addEventListener() {},
+        RootarkApi: { async get(route) { return route === "/users" ? [delegate, plain] : []; }, query: (route) => route },
+        RootarkUI: { async getSession() { return user; }, mount: () => target, escape: String, roleLabel: String, formatDate: () => "", formatBytes: () => "", toast() {}, redirectToLogin() {} },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return { target, element };
+  }
+
+  const admin = await render("admin", delegate);
+  const create = admin.element("create-permissions").innerHTML;
+  assert.match(create, /id="create-perm-manageBackups"[^>]*disabled/);
+  assert.doesNotMatch(create, /id="create-perm-viewAuditLogs"[^>]*disabled/);
+  const rows = admin.element("users-body").innerHTML;
+  const chip = (index, key) => rows.match(new RegExp(`<button[^>]*data-user-index="${index}" data-permission="${key}"[^>]*>`))[0];
+  assert.match(chip(1, "manageBackups"), /disabled/);
+  assert.doesNotMatch(chip(1, "upload"), /disabled/, "revoking stays available");
+  assert.doesNotMatch(chip(1, "viewAuditLogs"), /disabled/);
 });
