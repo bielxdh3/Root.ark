@@ -12946,12 +12946,16 @@ app.get("/list", fileListRateLimit, authenticate, requirePermission("listFiles")
 });
 
 // Issue #63: ordinary FTS contains only server-readable basenames. Protected
-// filenames are searched by the authorized client and never returned by this route.
+// filenames are searched by the authorized client and never matched by name here.
 // Any index failure or zero FTS hits falls back to the ordinary visibility scan.
-async function listSearchVisibleFiles(req, folder, caches, q) {
+async function listSearchVisibleFiles(req, folder, caches, filters) {
+  const q = filters.q;
+  // Only a name predicate (query or extension) excludes protected names; a sort or
+  // metadata filter compares no name, and /list already returns the same entries.
+  const matchesName = Boolean(q || filters.extension);
   if (!q || !shouldUseDatabase() || !fileSearchIndexRepository.buildMatchQuery(q)) {
-    return (await listVisibleFilesForFolder(req, folder, caches))
-      .filter((file) => file?.isEncrypted !== true);
+    const visible = await listVisibleFilesForFolder(req, folder, caches);
+    return matchesName ? visible.filter((file) => file?.isEncrypted !== true) : visible;
   }
 
   const files = await listFilesWithCloudDetails(folder.uploadDir, folder.id, "uploads");
@@ -12996,7 +13000,7 @@ async function handleFileSearch(req, res) {
 
   try {
     const caches = getFileListCaches();
-    const lists = await Promise.all(foldersToSearch.map((folder) => listSearchVisibleFiles(req, folder, caches, filters.q).catch(() => [])));
+    const lists = await Promise.all(foldersToSearch.map((folder) => listSearchVisibleFiles(req, folder, caches, filters).catch(() => [])));
     const results = sortSearchResults(filterSearchResults(lists.flat(), filters), sortBy, sortOrder);
     res.json(results);
   } catch (error) {

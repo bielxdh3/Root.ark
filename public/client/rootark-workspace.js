@@ -178,7 +178,7 @@
   function searchForm() {
     const values = state.search || {};
     return '<form class="workspace-search panel" id="search-form">' +
-      '<label class="field-row search-name"><span>Buscar arquivos</span><input class="field" name="q" type="search" maxlength="120" placeholder="Nome do arquivo" value="' + esc(values.q || "") + '"></label>' +
+      '<label class="field-row search-name"><span>Buscar arquivos</span><input class="field" name="q" type="search" maxlength="120" placeholder="Nome do arquivo" aria-describedby="search-protected-note" value="' + esc(values.q || "") + '"></label>' +
       '<label class="field-row"><span>Extensão</span><input class="field" name="extension" maxlength="20" placeholder=".pdf" value="' + esc(values.extension || "") + '"></label>' +
       '<label class="field-row"><span>Ordenar</span><select class="field" name="sortBy"><option value="name"' + (values.sortBy !== "size" && values.sortBy !== "date" ? " selected" : "") + '>Nome</option><option value="date"' + (values.sortBy === "date" ? " selected" : '') + '>Data</option><option value="size"' + (values.sortBy === "size" ? " selected" : '') + '>Tamanho</option></select></label>' +
       '<label class="field-row"><span>Ordem</span><select class="field" name="sortOrder"><option value="asc"' + (values.sortOrder !== "desc" ? " selected" : '') + '>Crescente</option><option value="desc"' + (values.sortOrder === "desc" ? " selected" : '') + '>Decrescente</option></select></label>' +
@@ -194,6 +194,7 @@
       '<label class="field-row"><span>Compartilhamento</span><select class="field" name="isShared"><option value="">Todos</option><option value="true"' + (values.isShared === "true" ? " selected" : "") + '>Compartilhados</option><option value="false"' + (values.isShared === "false" ? " selected" : "") + '>Não compartilhados</option></select></label>' +
       '<label class="field-row"><span>Criptografia</span><select class="field" name="isEncrypted"><option value="">Todas</option><option value="true"' + (values.isEncrypted === "true" ? " selected" : "") + '>Criptografados</option><option value="false"' + (values.isEncrypted === "false" ? " selected" : "") + '>Sem criptografia</option></select></label>' +
       '</div></details>' +
+      '<small class="search-protected-note" id="search-protected-note">Busca por nome ou extensão não inclui arquivos criptografados.</small>' +
       "</form>";
   }
 

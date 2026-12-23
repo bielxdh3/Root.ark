@@ -594,6 +594,7 @@ img { max-width: 100%; }
   .dialog-actions { flex-direction: column-reverse; }
   .dialog-actions .button { width: 100%; }
 }
+.search-protected-note { grid-column: 1 / -1; color: var(--text-muted); font-size: 12px; }
 .search-advanced { grid-column: 1 / -1; border-top: 1px solid var(--border); padding-top: 10px; }
 .search-advanced summary { color: var(--text-muted); font-size: 11px; font-weight: 650; cursor: pointer; }
 .search-advanced-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; padding-top: 13px; }
