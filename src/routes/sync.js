@@ -1524,8 +1524,11 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       code: "SYNC_ATOMIC_DEVICE_CONFIGURATION",
     });
   }
-  // Same default as the global per-IP API ceiling, so bulk sync gets no tighter budget than before.
+  // server.js counts every request in the global per-IP limiter first (it sets req.rateLimit), and that
+  // decision stands: a second window would roll over at another moment and refuse calls the global
+  // ceiling allows. This limiter only applies when these routes are mounted without the global one.
   const syncRateLimit = rateLimit({
+    skip: (req) => req.rateLimit !== undefined,
     windowMs: Number(process.env.ROUTE_RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000,
     limit: Number(process.env.API_RATE_LIMIT_MAX)
       || Math.min((Number(process.env.ROUTE_RATE_LIMIT_MAX) || 60) * 10, 10_000),

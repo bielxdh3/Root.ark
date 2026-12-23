@@ -213,9 +213,13 @@ function registerAuthRoutes(app, context) {
 
   const totpKey = () => getTotpKey();
   // Per client IP, on top of the global API ceiling and the failed-login protection.
+  const authLimit = process.env.AUTH_RATE_LIMIT_MAX === undefined ? 300 : Number(process.env.AUTH_RATE_LIMIT_MAX);
+  if (!Number.isSafeInteger(authLimit) || authLimit <= 0 || authLimit > 1_000_000) {
+    throw new Error("AUTH_RATE_LIMIT_MAX deve ser um inteiro positivo menor ou igual a 1000000.");
+  }
   const createAuthRateLimit = () => rateLimit({
     windowMs: Number(process.env.ROUTE_RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000,
-    limit: Number(process.env.AUTH_RATE_LIMIT_MAX) || 300,
+    limit: authLimit,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: "Muitas solicitações. Tente novamente mais tarde." },

@@ -4,6 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const express = require("express");
+const { rateLimit } = require("express-rate-limit");
 const registerAuthRoutes = require("../src/routes/auth");
 const { registerSyncRoutes } = require("../src/routes/sync");
 
@@ -59,6 +60,35 @@ test("sync routes carry their own rate limit with Retry-After", async (t) => {
     storagePath: path.join(directory, "objects.json") });
   await ready;
   await assertSecondRequestLimited(t, app, "/sync/v1/objects");
+});
+
+test("behind the global limiter, sync has no second window that outlives the global one", async (t) => {
+  withEnv(t, "API_RATE_LIMIT_MAX", "2");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-sync-window-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const app = express();
+  const globalLimit = rateLimit({ windowMs: 60_000, limit: 2 });
+  app.use(globalLimit);
+  const { ready } = registerSyncRoutes({ app, authenticate: deny, requirePermission: () => deny,
+    storagePath: path.join(directory, "objects.json") });
+  await ready;
+  const server = await new Promise((resolve) => {
+    const value = app.listen(0, "127.0.0.1", () => resolve(value));
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const status = async () => (await fetch(`http://127.0.0.1:${server.address().port}/sync/v1/objects`)).status;
+  assert.deepEqual([await status(), await status()], [401, 401]);
+  // The global window rolls over while a window opened by the first sync call would still be running.
+  globalLimit.resetKey("127.0.0.1");
+  assert.deepEqual([await status(), await status(), await status()], [401, 401, 429]);
+});
+
+test("an invalid AUTH_RATE_LIMIT_MAX fails startup instead of being guessed", (t) => {
+  for (const value of ["0", "-1", "1.5", "abc", ""]) {
+    withEnv(t, "AUTH_RATE_LIMIT_MAX", value);
+    assert.throws(() => registerAuthRoutes(express(), { authenticate: deny, requirePermission: () => deny }),
+      /AUTH_RATE_LIMIT_MAX/, `value ${JSON.stringify(value)}`);
+  }
 });
 
 test("server.js mounts the global API limiter itself, before the restore gate", () => {
