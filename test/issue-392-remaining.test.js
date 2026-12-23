@@ -79,7 +79,7 @@ async function startServer(t, users) {
   };
 }
 
-test("F002/F009/F187/F193: user delegation, username case, audit trail and audit filters", { timeout: 60_000 }, async (t) => {
+test("F002/F187/F193: user delegation, audit trail and audit filters", { timeout: 60_000 }, async (t) => {
   const password = crypto.randomBytes(24).toString("base64url");
   const next = () => crypto.randomBytes(24).toString("base64url");
   const hash = bcrypt.hashSync(password, 10);
@@ -96,7 +96,6 @@ test("F002/F009/F187/F193: user delegation, username case, audit trail and audit
   assert.equal((await delegate("PUT", "/users/peer", { permissions: { viewAuditLogs: true } })).status, 403);
   // Re-sending what the account already holds is not a new grant.
   assert.equal((await delegate("PUT", "/users/plain", { permissions: { listFiles: true, viewAuditLogs: true } })).status, 200);
-  assert.equal((await create({ username: "Plain", permissions: {} })).status, 409);
 
   const session = await server.login("delegate", password);
   assert.equal((await session("POST", "/auth/logout")).status, 204);

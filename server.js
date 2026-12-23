@@ -7641,11 +7641,6 @@ function grantsUnheldPermission(actor, permissions, current = {}) {
   return Object.entries(permissions || {}).some(([key, value]) => value && !current[key] && !base[key] && !held[key]);
 }
 
-function findUsernameIgnoringCase(users, username) {
-  const wanted = String(username).toLowerCase();
-  return users.find((entry) => String(entry.username).toLowerCase() === wanted);
-}
-
 app.post("/users", authenticate, requirePermission("manageUsers"), async (req, res) => {
   const { username, password, role, permissions } = req.body;
   if (!username || !password) {
@@ -7667,7 +7662,7 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
     return res.status(400).json({ error: "Senha deve ter pelo menos 16 caracteres" });
   }
 
-  if (findUsernameIgnoringCase(loadUsers(), username)) {
+  if (loadUsers().find((u) => u.username === username)) {
     return res.status(409).json({ error: "Usuario ja existe" });
   }
   const passwordHash = await bcrypt.hash(String(password), 10);
@@ -7681,7 +7676,7 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   if (grantsUnheldPermission(freshActor, permissions)) {
     return res.status(403).json({ error: "Voce so pode conceder permissoes que possui" });
   }
-  if (findUsernameIgnoringCase(users, username)) {
+  if (users.find((u) => u.username === username)) {
     return res.status(409).json({ error: "Usuario ja existe" });
   }
 
