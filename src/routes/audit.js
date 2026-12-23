@@ -11,13 +11,19 @@ function registerAuditRoutes(app, context) {
     requireAuditAccess,
   } = context;
 
-  // An unparseable date would silently match nothing; refuse it instead.
+  // Date.parse rolls impossible days forward (02-30 becomes 03-02), so compare the day round-trip.
+  function isCalendarDay(day) {
+    const time = Date.parse(`${day}T00:00:00.000Z`);
+    return !Number.isNaN(time) && new Date(time).toISOString().startsWith(day);
+  }
+
+  // startDate may carry a time; endDate is a day only, because the filter appends the end-of-day time.
   function rejectInvalidDates(req, res, next) {
     const { startDate, endDate } = req.query;
-    if ((startDate && Number.isNaN(Date.parse(startDate)))
-      || (endDate && Number.isNaN(Date.parse(`${endDate}T23:59:59.999Z`)))) {
-      return res.status(400).json({ error: "Data invalida" });
-    }
+    const validStart = !startDate || (typeof startDate === "string" && /^\d{4}-\d{2}-\d{2}(T|$)/.test(startDate)
+      && isCalendarDay(startDate.slice(0, 10)) && !Number.isNaN(Date.parse(startDate)));
+    const validEnd = !endDate || (typeof endDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(endDate) && isCalendarDay(endDate));
+    if (!validStart || !validEnd) return res.status(400).json({ error: "Data invalida" });
     next();
   }
 

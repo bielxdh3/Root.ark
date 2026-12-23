@@ -1,4 +1,5 @@
 const crypto = require("node:crypto");
+const { rateLimit } = require("express-rate-limit");
 const { getClientIp: resolveClientIp } = require("../middlewares/auth");
 const {
   DEFAULT_WINDOW,
@@ -217,6 +218,15 @@ function registerAuthRoutes(app, context) {
     sessionCookieOptions,
   } = context;
 
+  // Bounds every route here before it authenticates or touches storage; the stricter login/TOTP
+  // attempt limits still apply inside the handlers.
+  const authRouteRateLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 600,
+    standardHeaders: false,
+    legacyHeaders: false,
+    message: { error: "Muitas solicitações. Tente novamente mais tarde." },
+  });
   const totpKey = () => getTotpKey();
   const challengeTtlMs = Math.max(60 * 1000, Math.min(10 * 60 * 1000, Number(process.env.TOTP_CHALLENGE_TTL_MS) || 5 * 60 * 1000));
   const rejectCrossOriginAuthRequest = (req, res) => {
@@ -228,7 +238,7 @@ function registerAuthRoutes(app, context) {
     return true;
   };
 
-  app.post("/auth/login", async (req, res) => {
+  app.post("/auth/login", authRouteRateLimit, async (req, res) => {
     if (rejectCrossOriginAuthRequest(req, res)) return;
 
     const { username, password } = req.body;
@@ -312,7 +322,7 @@ function registerAuthRoutes(app, context) {
     sensitiveAuthResponse(res).json({ token, username: user.username, role: user.role, permissions: normalizeUserPermissions(user) });
   });
 
-  app.post("/auth/login/2fa", async (req, res) => {
+  app.post("/auth/login/2fa", authRouteRateLimit, async (req, res) => {
     if (rejectCrossOriginAuthRequest(req, res)) return;
     cleanupChallenges();
     const challengeId = typeof req.body?.challengeId === "string" ? req.body.challengeId : "";
@@ -363,20 +373,20 @@ function registerAuthRoutes(app, context) {
     sensitiveAuthResponse(res).json({ token, username: freshUser.username, role: freshUser.role, permissions: normalizeUserPermissions(freshUser) });
   });
 
-  app.get("/auth/2fa/policy", authenticate, (req, res) => {
+  app.get("/auth/2fa/policy", authRouteRateLimit, authenticate, (req, res) => {
     const policy = getRuntimeTotpPolicy(res);
     if (!policy) return;
     sensitiveAuthResponse(res).json({ mode: policy.mode, requiredRoles: [...policy.roles] });
   });
 
-  app.get("/auth/2fa/status", authenticate, (req, res) => {
+  app.get("/auth/2fa/status", authRouteRateLimit, authenticate, (req, res) => {
     const policy = getRuntimeTotpPolicy(res);
     if (!policy) return;
     const required = isTotpRequired(req.user, policy);
     sensitiveAuthResponse(res).json({ enabled: Boolean(req.user.totpEnabled), required, enrollmentRequired: required && !req.user.totpEnabled });
   });
 
-  app.post("/auth/2fa/enroll", authenticate, async (req, res) => {
+  app.post("/auth/2fa/enroll", authRouteRateLimit, authenticate, async (req, res) => {
     const users = loadUsers();
     const user = users.find((entry) => entry.username === req.user.username);
     if (!user || user.totpEnabled) return sensitiveAuthResponse(res).status(409).json({ error: "2FA ja configurado." });
@@ -395,7 +405,7 @@ function registerAuthRoutes(app, context) {
     }
   });
 
-  app.post("/auth/2fa/confirm", authenticate, async (req, res) => {
+  app.post("/auth/2fa/confirm", authRouteRateLimit, authenticate, async (req, res) => {
     const users = loadUsers();
     const user = users.find((entry) => entry.username === req.user.username);
     if (!verificationRateLimit(req, user?.username)) return genericTotpFailure(res, 429);
@@ -436,7 +446,7 @@ function registerAuthRoutes(app, context) {
     }
   });
 
-  app.post("/auth/2fa/disable", authenticate, async (req, res) => {
+  app.post("/auth/2fa/disable", authRouteRateLimit, authenticate, async (req, res) => {
     let users = loadUsers();
     let user = users.find((entry) => entry.username === req.user.username);
     if (!verificationRateLimit(req, user?.username)) return genericTotpFailure(res, 429);
@@ -471,7 +481,7 @@ function registerAuthRoutes(app, context) {
     }
   });
 
-  app.post("/users/:username/2fa/reset", authenticate, requirePermission("manageUsers"), async (req, res) => {
+  app.post("/users/:username/2fa/reset", authRouteRateLimit, authenticate, requirePermission("manageUsers"), async (req, res) => {
     const users = loadUsers();
     const actor = users.find((entry) => entry.username === req.user.username);
     const user = users.find((entry) => entry.username === req.params.username);
@@ -516,7 +526,7 @@ function registerAuthRoutes(app, context) {
     return sensitiveAuthResponse(res).json({ enabled: false, enrollmentRequired: isTotpRequired(freshTarget, totpPolicy), loginRequired: true });
   });
 
-  app.get("/auth/me", authenticate, (req, res) => {
+  app.get("/auth/me", authRouteRateLimit, authenticate, (req, res) => {
     res.json({
       username: req.user.username,
       role: req.user.role,
@@ -527,7 +537,7 @@ function registerAuthRoutes(app, context) {
     });
   });
 
-  app.post("/auth/logout", authenticate, (req, res) => {
+  app.post("/auth/logout", authRouteRateLimit, authenticate, (req, res) => {
     try {
       const users = loadUsers({ failOnDatabaseError: true, allowJsonFallback: false });
       const user = users.find((entry) => entry.username === req.user.username);
