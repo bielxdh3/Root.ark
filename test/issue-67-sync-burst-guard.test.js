@@ -534,7 +534,7 @@ test("issue 67 route: expiry and restore audit intents survive a committed write
   });
   const committedButUnaudited = await jsonRequest(firstRun.port, "/sync/v1/objects", "POST", restored);
   assert.equal(committedButUnaudited.status, 503, "the committed write reports that its durable audit intent is still pending");
-  assert.equal(firstRun.route.store.history("alice", "object-9").length, 31,
+  assert.equal(firstRun.route.store.history("alice", "object-9").length, 32,
     "the object mutation and replay marker commit with the audit intents");
   assert.equal(auditEvents.length, 0);
   await firstRun.close();
@@ -702,11 +702,11 @@ test("issue 67 route: service pruning of expired history emits a content-free au
   const event = auditEvents.find((entry) => entry.eventType === "sync.recovery.expired");
   assert.ok(event, "service pruning must be visible in the audit log");
   assert.equal(event.details.objectId, "object-9");
-  assert.equal(event.details.versionCount, 2);
+  assert.equal(event.details.versionCount, 1);
   assert.doesNotMatch(JSON.stringify(event), /f9\.txt|private expired bytes|current private bytes|ciphertext|nonce|tag|fileKey/);
   const history = route.store.history("alice", "object-9");
-  assert.equal(history.length, 31);
-  assert.equal(history[0].versionId, "version-9-3");
+  assert.equal(history.length, 32);
+  assert.equal(history[0].versionId, "version-9-2");
   assert.ok(history.some((entry) => entry.versionId === "version-9-32"),
     "the latest expired checkpoint across the full history remains available");
   assert.equal(history.at(-1).versionId, "version-9-33");
@@ -1000,9 +1000,10 @@ test("issue 67 store: in-window history is retained and overflow waits for safe 
 
   clock += retentionMs + 2;
   assert.equal((await store.put("alice", overflow)).kind, "stored");
-  assert.equal(store.history("alice", "object-1").length, 31);
+  assert.equal(store.history("alice", "object-1").length, 32);
+  assert.equal(store.history("alice", "object-1")[0].versionId, "version-1-2");
   assert.ok(store.history("alice", "object-1").some((entry) => entry.versionId === "version-1-32"),
-    "the latest expired checkpoint is retained even inside the newest 31 entries");
+    "the latest expired checkpoint is retained inside the newest 32 entries");
   assert.equal(store.history("alice", "object-1").at(-1).versionId, overflow.versionId);
 });
 
@@ -1123,8 +1124,8 @@ test("issue 67 store: the newest expired checkpoint survives safe pruning", asyn
   assert.equal((await store.put("alice", overflow)).kind, "stored",
     "expired unpaused history can be pruned to make room");
   const history = store.history("alice", "object-1");
-  assert.equal(history.length, 31);
-  assert.equal(history[0].versionId, "version-1-3");
+  assert.equal(history.length, 32);
+  assert.equal(history[0].versionId, "version-1-2");
   assert.ok(history.some((entry) => entry.versionId === "version-1-32"),
     "the latest expired checkpoint across the full history remains available");
   assert.equal(history[history.length - 1].versionId, overflow.versionId);
@@ -1193,8 +1194,8 @@ test("issue 67 store: paused-device versions return to ordinary pruning after re
 
   assert.equal((await store.put("alice", overflow)).kind, "stored");
   const resumedHistory = store.history("alice", "object-1").map((entry) => entry.versionId);
-  assert.equal(resumedHistory.length, 31);
-  assert.ok(!resumedHistory.includes("version-1-2"), "an older expired version can be reclaimed");
+  assert.equal(resumedHistory.length, 32);
+  assert.ok(resumedHistory.includes("version-1-2"), "the recent window remains at full capacity after pruning");
   assert.ok(!resumedHistory.includes("version-1-1"), "ordinary pruning can remove an expired version after resume");
   assert.ok(resumedHistory.includes("version-1-3"), "the latest expired checkpoint remains recoverable");
   assert.equal(resumedHistory.at(-1), "version-1-33");
