@@ -33,3 +33,13 @@ test("Windows canonical shards keep a bounded budget beyond the observed active 
   assert.equal(environment.NODE_OPTIONS, `--require="${preloadPath}"`,
     "keep the worker preload absolute in Node options after removing it from npm arguments");
 });
+
+test("Ubuntu full validation keeps a bounded budget beyond the suite's observed 15-minute run", () => {
+  const workflow = fs.readFileSync(path.join(ROOT, ".github", "workflows",
+    "security-regression.yml"), "utf8");
+  const job = /^  ubuntu-validation:\r?\n(?:.*\r?\n)*?    timeout-minutes: (\d+)\r?$/m.exec(workflow);
+  assert.ok(job, "the Ubuntu job limit remains explicit");
+  // A run with every step green was cancelled at 15m while the job was closing.
+  const minutes = Number(job[1]);
+  assert.ok(minutes >= 25 && minutes <= 45, "leave finite margin over the observed suite duration");
+});
