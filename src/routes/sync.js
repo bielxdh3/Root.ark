@@ -478,7 +478,7 @@ function isPausedDevice(user, deviceId) {
 // store time must prove it left the retention window. Store times come from the wall clock, which can move
 // backwards, so the position in history proves nothing.
 function isExpired(time, cutoff) {
-  return Number.isFinite(time) && time < cutoff;
+  return Number.isFinite(time) && time > 0 && time < cutoff;
 }
 
 function mayDiscard(record, time, cutoff, pausedDevices) {
@@ -537,7 +537,7 @@ function planByteReclaim(user, objectId, { versions, times }, cutoff, maxBytes, 
   let total = others.reduce((sum, [, history]) => sum + storedBytes(history), storedBytes(versions));
   const pausedDevices = ownRecord(user, "pausedDevices") || {};
   const reclaim = (history, stored) => {
-    const at = [...Array(Math.max(0, history.length - stored.length)).fill(0), ...stored];
+    const at = [...Array(Math.max(0, history.length - stored.length)).fill(null), ...stored];
     const checkpoint = at.findLastIndex((time) => isExpired(time, cutoff));
     // The newest version is either unexpired or the checkpoint, so the current record always stays.
     const keep = (index) => index === checkpoint
@@ -1025,9 +1025,9 @@ class SyncObjectStore {
         }
       }
       const record = publicRecord(input);
-      // Legacy history without timestamps is padded with 0 (treated as older than any retention cutoff).
+      // Keep timestamp alignment; a missing legacy time is unknown, not proof of expiry.
       const previousTimes = ownRecord(user.versionTimes, input.objectId) || [];
-      const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(0);
+      const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(null);
       const pruned = pruneObjectHistory([...previousVersions, record], [...padding, ...previousTimes, at], at - this.retentionMs, ownRecord(user, "pausedDevices") || {});
       if (pruned.capacityReached) return { kind: "retention_capacity" };
       const retained = planByteReclaim(user, input.objectId, pruned, at - this.retentionMs,
@@ -1184,7 +1184,7 @@ class SyncObjectStore {
         }
         const record = publicRecord(input);
         const previousTimes = ownRecord(user.versionTimes, input.objectId) || [];
-        const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(0);
+        const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(null);
         const pruned = pruneObjectHistory([...previousVersions, record],
           [...padding, ...previousTimes, at], at - this.retentionMs,
           ownRecord(user, "pausedDevices") || {});

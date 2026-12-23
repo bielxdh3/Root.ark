@@ -250,3 +250,44 @@ test("issue 67 quota: a version without a usable store time is never reclaimed a
   assert.equal((await store.put("alice", operation(2, 1))).kind, "retention_capacity");
   assert.equal(store.history("alice", "object-1").length, 2);
 });
+
+test("issue 67 quota: account reclaim preserves versions with absent, partial, or legacy-zero store times", async (t) => {
+  for (const shape of ["absent", "partial", "legacy zero"]) {
+    await t.test(shape, async (t) => {
+      const clock = { now: 1700000000000 };
+      const store = await openStore(t, clock);
+      const v1 = operation(1, 1);
+      const v2 = operation(1, 2, v1);
+      assert.equal((await store.put("alice", v1)).kind, "stored");
+      assert.equal((await store.put("alice", v2)).kind, "stored");
+      const state = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
+      if (shape === "absent") delete state.users.alice.versionTimes["object-1"];
+      else if (shape === "partial") state.users.alice.versionTimes["object-1"] = state.users.alice.versionTimes["object-1"].slice(1);
+      else state.users.alice.versionTimes["object-1"][0] = 0;
+      await fsp.writeFile(store.filePath, JSON.stringify(state));
+      clock.now += RETENTION_MS + 1;
+      store.maxBytes = Math.floor(4.5 * recordBytes(v1));
+
+      assert.equal((await store.put("alice", operation(2, 1))).kind, "retention_capacity");
+      assert.deepEqual(store.history("alice", "object-1").map((entry) => entry.versionId), [v1.versionId, v2.versionId]);
+    });
+  }
+});
+
+test("issue 67 quota: a later write keeps missing legacy times aligned as unknown", async (t) => {
+  const clock = { now: 1700000000000 };
+  const store = await openStore(t, clock);
+  const v1 = operation(1, 1);
+  const v2 = operation(1, 2, v1);
+  const v3 = operation(1, 3, v2);
+  assert.equal((await store.put("alice", v1)).kind, "stored");
+  assert.equal((await store.put("alice", v2)).kind, "stored");
+  const state = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
+  const times = state.users.alice.versionTimes["object-1"];
+  state.users.alice.versionTimes["object-1"] = times.slice(1);
+  await fsp.writeFile(store.filePath, JSON.stringify(state));
+
+  assert.equal((await store.put("alice", v3)).kind, "stored");
+  const updated = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
+  assert.deepEqual(updated.users.alice.versionTimes["object-1"], [null, times[1], clock.now]);
+});
