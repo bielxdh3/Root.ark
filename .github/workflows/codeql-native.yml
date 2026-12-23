@@ -71,6 +71,13 @@ jobs:
           languages: java-kotlin
           build-mode: manual
           queries: security-extended
+      # CodeQL extracts Kotlin below 2.4.30 only. Lower the compiler for this scan;
+      # drop this step once CodeQL supports the project version.
+      - name: Use a Kotlin version CodeQL supports
+        working-directory: android
+        run: |
+          sed -i -E 's/(kotlin\.jvm"\) version )"[^"]+"/\1"2.4.0"/' build.gradle.kts
+          grep -F 'kotlin.jvm") version "2.4.0"' build.gradle.kts
       # Kotlin is only extracted from a real compile, so bypass the build cache.
       - name: Compile
         working-directory: android
