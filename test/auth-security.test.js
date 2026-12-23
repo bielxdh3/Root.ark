@@ -885,6 +885,9 @@ async function runLogoutRevocationScenario(t, useDatabase) {
   assert.equal(foreignOrigin.headers["set-cookie"], undefined);
   assert.equal((await request(port, "/auth/me", { headers: { cookie: firstSession.cookie } })).status, 200);
 
+  // The logout audit broadcast may close revoked sockets immediately, so listen first.
+  const firstSocketClose = waitForWebSocketClose(firstSocket, 10_000);
+  const secondSocketClose = waitForWebSocketClose(secondSocket, 10_000);
   const logout = await request(port, "/auth/logout", {
     method: "POST",
     headers: { cookie: firstSession.cookie, origin, "x-csrf-token": firstSession.csrf },
@@ -895,8 +898,6 @@ async function runLogoutRevocationScenario(t, useDatabase) {
   assert.equal((await request(port, "/auth/me", { headers: { cookie: secondSession.cookie } })).status, 401);
   assert.equal((await request(port, "/auth/me", { headers: { authorization: `Bearer ${secondToken}` } })).status, 401);
 
-  const firstSocketClose = waitForWebSocketClose(firstSocket);
-  const secondSocketClose = waitForWebSocketClose(secondSocket);
   firstSocket.send(JSON.stringify({ event: "ping" }));
   secondSocket.send(JSON.stringify({ event: "ping" }));
   assert.deepEqual(await firstSocketClose, { code: 1008, reason: "Sessao revogada" });
