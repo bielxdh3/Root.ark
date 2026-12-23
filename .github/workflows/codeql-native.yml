@@ -1,0 +1,87 @@
+name: CodeQL native and Android
+
+# codeql.yml covers JavaScript only; this covers the Android client and the C++ addon.
+on:
+  push:
+    branches:
+      - Root/main
+  pull_request:
+    branches:
+      - Root/main
+    paths:
+      - '.github/workflows/codeql-native.yml'
+      - 'android/**'
+      - 'native/**'
+      - 'sync-client/*.cpp'
+      - 'sync-client/*.hpp'
+  schedule:
+    - cron: "52 11 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  analyze-cpp:
+    name: Analyze C / C++
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # build-mode none also reads the Windows CFAPI sources a Linux build would skip.
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: c-cpp
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: "/language:c-cpp"
+
+  analyze-android:
+    name: Analyze Kotlin (Android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          gradle-version: '9.6.0'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: 'platform-tools'
+          accept-android-sdk-licenses: true
+      - run: sdkmanager 'platforms;android-35' 'build-tools;36.0.0'
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: java-kotlin
+          build-mode: manual
+          queries: security-extended
+      # CodeQL extracts Kotlin below 2.4.30 only. Lower the compiler for this scan;
+      # drop this step once CodeQL supports the project version.
+      - name: Use a Kotlin version CodeQL supports
+        working-directory: android
+        run: |
+          sed -i -E 's/(kotlin\.jvm"\) version )"[^"]+"/\1"2.4.0"/' build.gradle.kts
+          grep -F 'kotlin.jvm") version "2.4.0"' build.gradle.kts
+      # Kotlin is only extracted from a real compile, so bypass the build cache.
+      - name: Compile
+        working-directory: android
+        run: gradle --no-daemon --no-build-cache :app:assembleDebug
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: "/language:java-kotlin"
