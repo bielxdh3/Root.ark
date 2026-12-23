@@ -486,8 +486,8 @@ function mayDiscard(record, time, cutoff, pausedDevices) {
 }
 
 // Keeps the newest cap-1 versions plus the newest pre-window checkpoint (the last version whose store time is
-// older than the retention cutoff). Versions created by a currently paused device are never pruned. Callers must
-// reject a mutation if preserving every in-window or paused-device version would exceed the cap.
+// older than the retention cutoff). Unknown-time, in-window and paused-device versions plus the current version are
+// never pruned; callers reject if preserving them and the checkpoint would exceed the cap.
 // `times` is a parallel array of store timestamps kept outside the records (records are attested strictly).
 function pruneObjectHistory(history, times, cutoff, pausedDevices) {
   if (history.length <= MAX_HISTORY_PER_OBJECT) {
@@ -501,10 +501,19 @@ function pruneObjectHistory(history, times, cutoff, pausedDevices) {
     if (isExpired(times[index], cutoff)) { checkpoint = index; break; }
   }
   if (checkpoint === -1) checkpoint = 0;
-  const keep = (index) => index >= recentStart || index === checkpoint || Object.hasOwn(pausedDevices, pausedKey(history[index].deviceId));
-  const versions = history.filter((_, index) => keep(index));
-  const nextTimes = times.filter((_, index) => keep(index));
-  const wouldDiscardProtectedVersion = history.some((record, index) => !keep(index)
+  const keep = history.map((record, index) => index >= recentStart || index === checkpoint
+    || index === history.length - 1 || !mayDiscard(record, times[index], cutoff, pausedDevices));
+  let keptCount = keep.filter(Boolean).length;
+  for (let index = 0; index < history.length && keptCount > MAX_HISTORY_PER_OBJECT; index += 1) {
+    if (keep[index] && index !== checkpoint && index !== history.length - 1
+      && mayDiscard(history[index], times[index], cutoff, pausedDevices)) {
+      keep[index] = false;
+      keptCount -= 1;
+    }
+  }
+  const versions = history.filter((_, index) => keep[index]);
+  const nextTimes = times.filter((_, index) => keep[index]);
+  const wouldDiscardProtectedVersion = history.some((record, index) => !keep[index]
     && !mayDiscard(record, times[index], cutoff, pausedDevices));
   return {
     versions,

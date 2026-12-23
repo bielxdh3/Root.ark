@@ -274,6 +274,41 @@ test("issue 67 quota: account reclaim preserves versions with absent, partial, o
   }
 });
 
+test("issue 67 quota: at the version cap, an unknown legacy time does not block reclaiming another expired version", async (t) => {
+  const start = 1700000000000;
+  const clock = { now: start };
+  const store = await openStore(t, clock, { burstGuard: createSyncBurstGuard({ env: {}, maxPerObject: 100 }) });
+  store.maxBytes = Number.MAX_SAFE_INTEGER;
+  const versions = [];
+  for (let counter = 1; counter <= 32; counter += 1) {
+    const previous = versions.at(-1) || null;
+    const record = operation(1, counter, previous);
+    assert.equal((await store.put("alice", record)).kind, "stored");
+    versions.push(record);
+  }
+
+  const state = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
+  const times = state.users.alice.versionTimes["object-1"];
+  state.users.alice.versionTimes["object-1"] = times.slice(1);
+  await fsp.writeFile(store.filePath, JSON.stringify(state));
+  clock.now = start + RETENTION_MS + 1;
+  const current = operation(1, 33, versions.at(-1));
+
+  assert.equal((await store.put("alice", current)).kind, "stored");
+  const history = store.history("alice", "object-1").map((entry) => entry.versionId);
+  assert.equal(history.length, 32);
+  assert.ok(history.includes(versions[0].versionId), "the history with an unknown legacy time stays");
+  assert.ok(history.includes(versions[1].versionId), "the latest expired checkpoint stays");
+  assert.ok(history.includes(current.versionId), "the current version stays");
+  const updated = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
+  const retainedTimes = updated.users.alice.versionTimes["object-1"];
+  assert.equal(retainedTimes.length, history.length);
+  assert.equal(retainedTimes[0], null);
+  assert.equal(retainedTimes.at(-1), clock.now);
+  const expired = store.pendingRecoveryAudits().filter((event) => event.eventType === "sync.recovery.expired");
+  assert.deepEqual(expired.map((event) => event.details), [{ objectId: "object-1", versionCount: 1 }]);
+});
+
 test("issue 67 quota: a later write keeps missing legacy times aligned as unknown", async (t) => {
   const clock = { now: 1700000000000 };
   const store = await openStore(t, clock);
