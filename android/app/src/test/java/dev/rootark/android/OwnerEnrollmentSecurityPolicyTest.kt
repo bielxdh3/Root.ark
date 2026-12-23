@@ -14,13 +14,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.channels.FileChannel
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.spec.SecretKeySpec
 
@@ -254,13 +256,13 @@ class OwnerEnrollmentSecurityPolicyTest {
         val root = Files.createTempDirectory("owner-floor-ui-lock").toFile()
         val gate = OwnerOfflineHardwareFloor::class.java.getDeclaredField("processIndexLock")
             .apply { isAccessible = true }
-            .get(OwnerOfflineHardwareFloor) as ReentrantLock
+            .get(OwnerOfflineHardwareFloor) as Semaphore
         val held = CountDownLatch(1)
         val release = CountDownLatch(1)
         val locker = Thread {
-            gate.lock()
+            gate.acquireUninterruptibly()
             try { held.countDown(); release.await(5, TimeUnit.SECONDS) }
-            finally { gate.unlock() }
+            finally { gate.release() }
         }
         val executor = Executors.newSingleThreadExecutor()
         try {
@@ -278,6 +280,29 @@ class OwnerEnrollmentSecurityPolicyTest {
             release.countDown()
             locker.join(3000)
             executor.shutdownNow()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ownerFloorIndexLeaseCloseIsIdempotent() {
+        val root = Files.createTempDirectory("owner-floor-lock-close").toFile()
+        val path = root.resolve("index.lock").toPath()
+        val channel = FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+        val fileLock = channel.lock()
+        val processLock = Semaphore(1)
+        assertTrue(processLock.tryAcquire())
+        try {
+            val lease = OwnerFloorIndexLock(channel, fileLock, processLock)
+            lease.close()
+            val secondCloseSucceeded = runCatching { lease.close() }.isSuccess
+            assertTrue("closing a released owner-floor lease must be harmless", secondCloseSucceeded)
+            assertTrue(processLock.tryAcquire())
+            assertFalse(processLock.tryAcquire())
+        } finally {
+            if (fileLock.isValid) fileLock.release()
+            channel.close()
+            if (processLock.availablePermits() == 0) processLock.release()
             root.deleteRecursively()
         }
     }

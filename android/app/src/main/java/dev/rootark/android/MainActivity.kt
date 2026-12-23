@@ -32,6 +32,7 @@ import dev.rootark.core.sync.IndependentOfflineOwnerPin
 import dev.rootark.core.sync.OwnerEnrollmentAdmission
 import java.io.File
 import java.io.ByteArrayOutputStream
+import java.nio.file.FileSystems
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
@@ -209,26 +210,39 @@ class MainActivity : Activity() {
                     showLogin("Enrollment protegido exige Android 13 ou superior.")
                     return
                 }
-                val origin = pendingOwnerImportOrigin
-                val username = pendingOwnerImportUsername
-                val uri = data?.data
-                if (resultCode != RESULT_OK || uri == null || origin == null || username == null) {
-                    clearPendingOwnerImport()
-                    showLogin("Importação do pacote cancelada.")
-                    return
-                }
-                try {
-                    // DocumentsUI normally stops our Activity and erases its
-                    // bearer. An old origin/username label is NOT authority to
-                    // import: store bounded signed bytes, then require login.
-                    pendingOwnerImportBytes = readOwnerPackage(uri)
-                    pendingOwnerDocumentAwaitingLogin = true
-                    pendingOwnerDocumentStartedAtElapsedMs = SystemClock.elapsedRealtime()
-                    showLogin("Documento selecionado. Entre novamente na mesma conta para validar o pacote.",
-                        origin, username, preservePendingReauthentication = true)
+                val loginRequest = OwnerPackageImportFlow.resolve(
+                    resultOk = resultCode == RESULT_OK,
+                    uri = data?.data?.toString(),
+                    origin = pendingOwnerImportOrigin,
+                    username = pendingOwnerImportUsername,
+                    readPackage = { uriText -> readOwnerPackage(Uri.parse(uriText)) },
+                    clearPending = ::clearPendingOwnerImport,
+                )
+                val screenRequest = try {
+                    if (loginRequest.packageBytes != null) {
+                        // The selected document is bounded signed input, not
+                        // authentication; the next step always returns to login.
+                        pendingOwnerImportBytes = loginRequest.packageBytes
+                        pendingOwnerDocumentAwaitingLogin = true
+                        pendingOwnerDocumentStartedAtElapsedMs = SystemClock.elapsedRealtime()
+                    }
+                    loginRequest
                 } catch (_: Exception) {
                     clearPendingOwnerImport()
-                    showLogin("Pacote inválido ou identidade de hardware indisponível. O acesso protegido continua bloqueado.")
+                    OwnerPackageLoginRequest(
+                        "Pacote inválido ou identidade de hardware indisponível. O acesso protegido continua bloqueado.",
+                    )
+                }
+                try {
+                    showLogin(
+                        screenRequest.message,
+                        screenRequest.origin,
+                        screenRequest.username,
+                        preservePendingReauthentication = screenRequest.preservePendingReauthentication,
+                    )
+                } catch (error: Exception) {
+                    clearPendingOwnerImport()
+                    throw error
                 }
             }
             REQUEST_DEVICE_CREDENTIAL -> {
@@ -850,6 +864,13 @@ class MainActivity : Activity() {
     }
 
     private fun readOwnerPackage(uri: Uri): ByteArray {
+        val path = uri.path ?: throw SecurityException("Package URI path is unavailable")
+        val normalizedPath = FileSystems.getDefault().getPath(path).normalize()
+        if (normalizedPath.startsWith("/data") ||
+            !OwnerPackageUriPolicy.isSafeExternalDocumentUri(uri.toString(), packageName)
+        ) {
+            throw SecurityException("Package URI is not an external document URI")
+        }
         val input = contentResolver.openInputStream(uri) ?: throw SecurityException("Package unavailable")
         input.use { stream ->
             val output = ByteArrayOutputStream()

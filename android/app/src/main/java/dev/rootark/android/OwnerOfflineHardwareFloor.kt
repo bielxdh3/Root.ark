@@ -21,8 +21,8 @@ import java.nio.file.LinkOption
 import java.nio.file.StandardOpenOption
 import java.security.KeyStore
 import java.util.Base64
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
@@ -60,13 +60,16 @@ internal enum class OwnerFloorRetirementPolicy {
 internal class OwnerFloorIndexLock(
     private val channel: FileChannel,
     private val lock: FileLock,
-    private val processLock: ReentrantLock,
+    private val processLock: Semaphore,
 ) : AutoCloseable {
+    private val closed = AtomicBoolean(false)
+
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
         try { if (lock.isValid) lock.release() }
         finally {
             try { channel.close() }
-            finally { processLock.unlock() }
+            finally { processLock.release() }
         }
     }
 }
@@ -76,15 +79,15 @@ internal class OwnerFloorIndexLock(
 internal object OwnerOfflineHardwareFloor {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val AUTH_WINDOW_SECONDS = 30
-    private val processIndexLock = ReentrantLock()
+    private val processIndexLock = Semaphore(1)
 
     private fun acquireIndexLock(noBackupRoot: File, availabilityOnly: Boolean = false): OwnerFloorIndexLock {
         // isAvailable runs on the Activity's UI thread. A protected fetch can
         // intentionally hold this lock for the duration of network I/O and
         // plaintext consumption; an availability hint must fail closed rather
         // than wait and freeze the UI. Real admissions keep the blocking lock.
-        if (availabilityOnly) check(processIndexLock.tryLock())
-        else processIndexLock.lock()
+        if (availabilityOnly) check(processIndexLock.tryAcquire())
+        else processIndexLock.acquireUninterruptibly()
         var channel: FileChannel? = null
         try {
             val stateRoot = File(noBackupRoot, "owner-pinned-v2")
@@ -103,7 +106,7 @@ internal object OwnerOfflineHardwareFloor {
             try { channel?.close() } catch (closeError: Throwable) {
                 if (closeError !== error) error.addSuppressed(closeError)
             }
-            processIndexLock.unlock()
+            processIndexLock.release()
             throw error
         }
     }
