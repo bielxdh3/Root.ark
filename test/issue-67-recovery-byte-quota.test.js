@@ -33,8 +33,9 @@ function operation(index, counter, previous = null, kind = previous ? "update" :
   });
 }
 
-// One 300-byte payload is 400 base64url characters, so three of them exceed this limit.
-const MAX_BYTES = 1000;
+// The limit is measured on the stored record, so two of these fit and three do not.
+const recordBytes = (record) => JSON.stringify(record).length;
+const MAX_BYTES = Math.floor(2.5 * recordBytes(operation(1, 1)));
 
 async function openStore(t, clock, options = {}) {
   // The atomic registry audits NTFS ACLs, so on Windows it needs a private directory outside tmp.
@@ -88,7 +89,8 @@ test("issue 67 quota: expired superseded versions are reclaimed, audited, and th
 });
 
 test("issue 67 quota: a signed batch past the limit commits neither member", async (t) => {
-  const store = await openStore(t, { now: 1700000000000 }, { atomicDeviceRegistry: true });
+  const options = { atomicDeviceRegistry: true };
+  const store = await openStore(t, { now: 1700000000000 }, options);
   const signer = crypto.generateKeyPairSync("ed25519");
   const publicKey = signer.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
   await store.enrollDevice({ username: "alice", deviceId: "device-a", publicKey, expectedEpoch: 0 });
@@ -96,7 +98,9 @@ test("issue 67 quota: a signed batch past the limit commits neither member", asy
     { username: "alice", publicKey, privateKey: signer.privateKey, expiresAt: Date.now() + 60000 }) });
   const destination = operation(1, 1);
   const source = operation(2, 1);
-  assert.equal((await store.put("alice", await sign(destination))).kind, "stored");
+  const signedDestination = await sign(destination);
+  store.maxBytes = Math.floor(2.5 * recordBytes(signedDestination));
+  assert.equal((await store.put("alice", signedDestination)).kind, "stored");
   assert.equal((await store.put("alice", await sign(source))).kind, "stored");
 
   const deleted = await sign(operation(1, 2, destination, "delete"));
@@ -109,4 +113,36 @@ test("issue 67 quota: a signed batch past the limit commits neither member", asy
   assert.equal((await store.putSignedBatch("alice", [deleted, moved])).kind, "retention_capacity");
   assert.equal(store.history("alice", "object-1").length, 1);
   assert.equal(store.history("alice", "object-2").length, 1);
+});
+
+test("issue 67 quota: the written object's own expired versions are reclaimed", async (t) => {
+  const clock = { now: 1700000000000 };
+  const store = await openStore(t, clock);
+  const v1 = operation(1, 1);
+  const v2 = operation(1, 2, v1);
+  const v3 = operation(1, 3, v2);
+  assert.equal((await store.put("alice", v1)).kind, "stored");
+  clock.now += 1;
+  assert.equal((await store.put("alice", v2)).kind, "stored");
+  clock.now += RETENTION_MS + 1;
+
+  assert.equal((await store.put("alice", v3)).kind, "stored");
+  assert.deepEqual(store.history("alice", "object-1").map((entry) => entry.versionId), [v2.versionId, v3.versionId]);
+  const expired = store.pendingRecoveryAudits().filter((event) => event.eventType === "sync.recovery.expired");
+  assert.deepEqual(expired.map((event) => event.details), [{ objectId: "object-1", versionCount: 1 }]);
+});
+
+test("issue 67 quota: empty files cannot grow the store past the limit", async (t) => {
+  const store = await openStore(t, { now: 1700000000000 });
+  const empty = (index) => protocol.createOperation({
+    operation: "create", objectId: `object-${index}`, fileId: `file-${index}`,
+    versionId: `version-${index}`, operationId: `op-${index}`, deviceId: "device-a",
+    keyEpoch: "epoch-1", compartmentId: "private", revision: { counter: 1, deviceId: "device-a" },
+    metadata: { path: `f${index}.txt`, name: "n".repeat(512), size: 0 }, plaintext: Buffer.alloc(0), fileKey: key,
+  });
+  store.maxBytes = Math.floor(2.5 * recordBytes(empty(1)));
+  assert.equal((await store.put("alice", empty(1))).kind, "stored");
+  assert.equal((await store.put("alice", empty(2))).kind, "stored");
+  assert.equal((await store.put("alice", empty(3))).kind, "retention_capacity",
+    "stored metadata counts even when the payload is empty");
 });

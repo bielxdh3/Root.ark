@@ -501,38 +501,41 @@ function pruneObjectHistory(history, times, cutoff, pausedDevices) {
 }
 
 function payloadBytes(records) {
-  return records.reduce((total, record) => total + (record.ciphertext?.length || 0), 0);
+  // Whole serialized records: metadata (repeated in aad and authorization) takes room even for empty files.
+  return records.reduce((total, record) => total + JSON.stringify(record).length, 0);
 }
 
-// Aggregate limit on the retained ciphertext of one account, where `versions` is the history about to be written
-// for `objectId`. Returns the other objects' histories to shrink (possibly none) or null when the limit cannot be
-// met. Only versions superseded before the retention cutoff are reclaimed: each object keeps its newest pre-window
-// checkpoint and newer versions, and paused-device versions stay.
-function planByteReclaim(user, objectId, versions, cutoff, maxBytes) {
-  const added = versions.at(-1).ciphertext?.length || 0;
-  if (!added) return []; // Tombstones must stay possible at the limit.
+// Aggregate limit on the retained records of one account, where `versions` and `times` are the history about to be
+// written for `objectId`. Returns that history plus the other objects' histories to shrink, or null when the limit
+// cannot be met. Only versions superseded before the retention cutoff are reclaimed: each object keeps its newest
+// pre-window checkpoint and newer versions, and paused-device versions stay.
+function planByteReclaim(user, objectId, { versions, times }, cutoff, maxBytes) {
+  const unchanged = { versions, times, others: [] };
+  if (versions.at(-1).tombstone) return unchanged; // Tombstones must stay possible at the limit.
   const others = Object.entries(user.versions).filter(([id]) => id !== objectId);
   let total = others.reduce((sum, [, history]) => sum + payloadBytes(history), payloadBytes(versions));
   const pausedDevices = ownRecord(user, "pausedDevices") || {};
-  const plan = [];
-  for (const [id, history] of others) {
-    if (total <= maxBytes) break;
-    const stored = ownRecord(user.versionTimes, id) || [];
-    const times = [...Array(Math.max(0, history.length - stored.length)).fill(0), ...stored];
-    const checkpoint = times.findLastIndex((at) => at < cutoff);
+  const reclaim = (history, stored) => {
+    const at = [...Array(Math.max(0, history.length - stored.length)).fill(0), ...stored];
+    const checkpoint = at.findLastIndex((time) => time < cutoff);
     const keep = (index) => index >= checkpoint
       || Object.hasOwn(pausedDevices, pausedKey(history[index].deviceId));
     const kept = history.filter((_, index) => keep(index));
-    if (kept.length === history.length) continue;
     total -= payloadBytes(history) - payloadBytes(kept);
-    plan.push({ objectId: id, versions: kept, times: times.filter((_, index) => keep(index)),
-      versionCount: history.length - kept.length });
+    return { versions: kept, times: at.filter((_, index) => keep(index)), versionCount: history.length - kept.length };
+  };
+  const own = total > maxBytes ? reclaim(versions, times) : unchanged;
+  const plan = { versions: own.versions, times: own.times, others: [] };
+  for (const [id, history] of others) {
+    if (total <= maxBytes) break;
+    const shrunk = reclaim(history, ownRecord(user.versionTimes, id) || []);
+    if (shrunk.versionCount) plan.others.push({ objectId: id, ...shrunk });
   }
   return total <= maxBytes ? plan : null;
 }
 
-function applyByteReclaim(user, plan) {
-  for (const { objectId, versions, times } of plan) {
+function applyByteReclaim(user, others) {
+  for (const { objectId, versions, times } of others) {
     setOwnRecord(user.versions, objectId, versions);
     setOwnRecord(user.versionTimes, objectId, times);
   }
@@ -1003,14 +1006,15 @@ class SyncObjectStore {
       const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(0);
       const pruned = pruneObjectHistory([...previousVersions, record], [...padding, ...previousTimes, at], at - this.retentionMs, ownRecord(user, "pausedDevices") || {});
       if (pruned.capacityReached) return { kind: "retention_capacity" };
-      const reclaimed = planByteReclaim(user, input.objectId, pruned.versions, at - this.retentionMs, this.maxBytes);
-      if (!reclaimed) return { kind: "retention_capacity" };
+      const retained = planByteReclaim(user, input.objectId, pruned, at - this.retentionMs, this.maxBytes);
+      if (!retained) return { kind: "retention_capacity" };
+      const reclaimed = retained.others;
       applyByteReclaim(user, reclaimed);
-      const historyPrunedCount = previousVersions.length + 1 - pruned.versions.length;
+      const historyPrunedCount = previousVersions.length + 1 - retained.versions.length;
       setOwnRecord(user.objects, input.objectId, record);
-      setOwnRecord(user.versions, input.objectId, pruned.versions);
+      setOwnRecord(user.versions, input.objectId, retained.versions);
       user.versionTimes ||= {};
-      setOwnRecord(user.versionTimes, input.objectId, pruned.times);
+      setOwnRecord(user.versionTimes, input.objectId, retained.times);
       setOwnRecord(user.revisions, input.objectId, input.revision);
       setOwnRecord(user.seen, input.operationId, true);
       const seenIds = Object.keys(user.seen);
@@ -1159,21 +1163,21 @@ class SyncObjectStore {
         const pruned = pruneObjectHistory([...previousVersions, record],
           [...padding, ...previousTimes, at], at - this.retentionMs,
           ownRecord(user, "pausedDevices") || {});
-        const reclaimed = pruned.capacityReached ? null : planByteReclaim(user, input.objectId,
-          pruned.versions, at - this.retentionMs, this.maxBytes);
-        if (!reclaimed) {
+        const retained = pruned.capacityReached ? null : planByteReclaim(user, input.objectId,
+          pruned, at - this.retentionMs, this.maxBytes);
+        if (!retained) {
           // Keep only the attempt counters from the staged user. Neither
           // member of the atomic object batch may partially commit.
           setOwnRecord(committedUser, "burstCounters", user.burstCounters);
           return { kind: "retention_capacity" };
         }
-        applyByteReclaim(user, reclaimed);
-        for (const { objectId, versionCount } of reclaimed) historyPruned.push({ objectId, versionCount });
-        const prunedCount = previousVersions.length + 1 - pruned.versions.length;
+        applyByteReclaim(user, retained.others);
+        for (const { objectId, versionCount } of retained.others) historyPruned.push({ objectId, versionCount });
+        const prunedCount = previousVersions.length + 1 - retained.versions.length;
         if (prunedCount > 0) historyPruned.push({ objectId: input.objectId, versionCount: prunedCount });
         setOwnRecord(user.objects, input.objectId, record);
-        setOwnRecord(user.versions, input.objectId, pruned.versions);
-        setOwnRecord(user.versionTimes, input.objectId, pruned.times);
+        setOwnRecord(user.versions, input.objectId, retained.versions);
+        setOwnRecord(user.versionTimes, input.objectId, retained.times);
         setOwnRecord(user.revisions, input.objectId, input.revision);
         setOwnRecord(user.seen, input.operationId, true);
         const seenIds = Object.keys(user.seen);

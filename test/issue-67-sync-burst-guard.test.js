@@ -1917,13 +1917,14 @@ test("issue 67 route: SYNC_RECOVERY_MAX_BYTES caps an account's protected storag
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-route-quota-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
   const previous = process.env.SYNC_RECOVERY_MAX_BYTES;
-  process.env.SYNC_RECOVERY_MAX_BYTES = "8"; // one 4-byte payload is 6 base64url characters
+  const key = crypto.randomBytes(32);
+  // One stored record fits, two do not.
+  process.env.SYNC_RECOVERY_MAX_BYTES = String(Math.floor(1.5 * JSON.stringify(createFor(1, key)).length));
   t.after(() => {
     if (previous === undefined) delete process.env.SYNC_RECOVERY_MAX_BYTES;
     else process.env.SYNC_RECOVERY_MAX_BYTES = previous;
   });
   const { port } = await startServer(t, { storagePath: path.join(dir, "objects.json") });
-  const key = crypto.randomBytes(32);
 
   assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", createFor(1, key))).status, 201);
   const rejected = await jsonRequest(port, "/sync/v1/objects", "POST", createFor(2, key));
