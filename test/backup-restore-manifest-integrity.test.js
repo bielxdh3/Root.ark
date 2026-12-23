@@ -768,3 +768,27 @@ test("issue 392 F221 restore keeps the new session cutoff over an archived one",
     assert.ok(JSON.parse(fs.readFileSync(cutoffPath, "utf8")).issuedAtOrBefore >= before);
   `, {}, 280_000, createManifestFixtureRuntime);
 });
+
+test("manifest inspection ignores free space that only a restore needs, measured on the staging volume", () => {
+  runFixture(`
+    const jsonPath = path.join(dataDir, "settings.json");
+    fs.writeFileSync(jsonPath, "backup-json");
+    const backup = await backupService.createBackup({ createdBy: "fixture" });
+    fs.writeFileSync(jsonPath, "live-json");
+    const measured = [];
+    const statfsSync = fs.statfsSync;
+    fs.statfsSync = (target) => { measured.push(path.resolve(target)); return { bavail: 0, bsize: 4096 }; };
+    try {
+      assert.equal((await restoreService.getBackupManifest(backup.id)).backup_id, backup.id);
+      await assert.rejects(
+        restoreService.restoreBackup(backup.id, { confirmation: "RESTORE" }),
+        { code: "BACKUP_ARCHIVE_INVALID", message: /restore capacity/ },
+      );
+    } finally {
+      fs.statfsSync = statfsSync;
+    }
+    assert.deepEqual(measured, [path.join(backupService.BACKUPS_DIR, ".restore-tmp")]);
+    assert.equal(fs.readFileSync(jsonPath, "utf8"), "live-json");
+    assert.ok(!restoreService.assertNoPendingWholeRestore().restartRequired);
+  `, {}, 280_000, createManifestFixtureRuntime);
+});

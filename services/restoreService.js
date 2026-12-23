@@ -1560,8 +1560,8 @@ async function verifyZipEntrySize(entry, expectedSize) {
 
 const MAX_RESTORE_ENTRIES = 1_000_000;
 
-function availableRestoreBytes() {
-  const stats = fs.statfsSync(process.cwd());
+function availableRestoreBytes(directory) {
+  const stats = fs.statfsSync(directory);
   return stats.bavail * stats.bsize;
 }
 
@@ -1615,7 +1615,8 @@ async function validateIncludedFiles(zip, manifest) {
     }
   }
 
-  assertRestoreCapacity(payloadEntries.map((item) => item.size), availableRestoreBytes());
+  // Entry count only: free space matters to a restore, not to reading the archive.
+  assertRestoreCapacity(payloadEntries.map((item) => item.size), Infinity);
   for (const { entry, key, size } of payloadEntries) {
     await verifyZipEntrySize(entry, expected.get(key)?.size ?? size);
   }
@@ -3334,6 +3335,8 @@ async function restoreBackup(id, options = {}) {
         .map(({ area, folderId, name }) => ({ area, folderId, name })));
     }
     const { zip, manifest, persistenceMode, archivePayloads } = await validateBackupArchive(backup, archivePath);
+    // Refuse before the pre-restore backup and before inflating anything (zip bomb).
+    assertRestoreCapacity(archivePayloads.map((item) => item.size), availableRestoreBytes(staging.restoreRoot));
     await options.revalidateAuthorization?.();
     const preRestoreBackupId = crypto.randomUUID();
     coordinator = updateWholeRestoreCoordinator(coordinator, { preRestoreBackupId, persistenceMode });
