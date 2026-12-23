@@ -118,3 +118,14 @@ test("realtime readiness HTTP request obeys abort after response headers", { tim
   controller.abort();
   await denied;
 });
+
+test("realtime readiness with PORT=0 resolves the port the owned child chose", async () => {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.exitCode = null;
+  child.signalCode = null;
+  const ready = waitForFixtureListen(child, 0, new AbortController().signal);
+  child.stdout.write("Servidor rodando em http://[::]:43217\n");
+  assert.equal(await ready, 43217);
+  child.stdout.end();
+});

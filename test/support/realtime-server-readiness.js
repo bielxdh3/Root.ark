@@ -55,7 +55,7 @@ function waitForFixtureListen(child, port, signal) {
   return new Promise((resolve, reject) => {
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     let settled = false;
-    function finish(error) {
+    function finish(error, announced) {
       if (settled) return;
       settled = true;
       lines.removeListener("line", onLine);
@@ -67,13 +67,15 @@ function waitForFixtureListen(child, port, signal) {
       lines.close();
       child.stdout.resume();
       if (error) reject(error);
-      else resolve();
+      else resolve(announced);
     }
     function onLine(line) {
       const match = /^Servidor rodando em http:\/\/(?:\[[^\]\r\n]+\]|[^:\s]+):(\d{1,5})$/.exec(line);
       if (!match) return;
-      if (Number(match[1]) !== port) finish(new Error("fixture announced unexpected port"));
-      else finish();
+      const announced = Number(match[1]);
+      // port 0: the child chose its own port, so whatever it announces is the one.
+      if (port !== 0 && announced !== port) finish(new Error("fixture announced unexpected port"));
+      else finish(undefined, announced);
     }
     function onExit() { finish(new Error("fixture exited before announcing readiness")); }
     function onError() { finish(new Error("fixture spawn failed")); }

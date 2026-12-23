@@ -7,7 +7,6 @@ const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
-const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
@@ -15,13 +14,12 @@ const test = require("node:test");
 const WebSocket = require("ws");
 const { EventEmitter } = require("node:events");
 const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
+const { waitForFixtureListen } = require("./support/realtime-server-readiness");
 
 const ROOT = path.resolve(__dirname, "..");
 const FIXTURE_BASE = process.platform === "win32" ? process.env.USERPROFILE : os.tmpdir();
-function port() { return new Promise((resolve, reject) => { const server = net.createServer(); server.once("error", reject); server.listen(0, "127.0.0.1", () => { const value = server.address().port; server.close(() => resolve(value)); }); }); }
 function stopChild(child) { if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(); const exited = new Promise((resolve) => child.once("exit", resolve)); child.kill(); return exited; }
 function request(portNumber, requestPath, options = {}) { return new Promise((resolve, reject) => { const req = http.request({ host: "127.0.0.1", port: portNumber, path: requestPath, ...options }, (res) => { let body = ""; res.on("data", (chunk) => { body += chunk; }); res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body })); }); req.once("error", reject); req.end(options.body); }); }
-async function ready(portNumber) { for (let index = 0; index < 100; index += 1) { try { await request(portNumber, "/login.html"); return; } catch { await new Promise((resolve) => setTimeout(resolve, 50)); } } throw new Error("server did not start"); }
 const websocketMessageStates = new WeakMap();
 function observeWebSocketMessages(socket) {
   const state = { messages: [], waiters: [] };
@@ -109,12 +107,12 @@ test("WebSocket HTTP upgrade enforces cookie, Origin, message, and binary bounda
     fs.mkdirSync(path.dirname(chunkRoot), { recursive: true });
     ensureWindowsChunkUploadRoot(chunkRoot);
   }
-  const portNumber = await port();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, PORT: String(portNumber), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: "ignore", windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, PORT: "0", DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
-  await ready(portNumber);
+  const portNumber = await waitForFixtureListen(child, 0, t.signal);
   const body = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_1 });
   const login = await request(portNumber, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, body });
+  assert.equal(login.status, 200, login.body);
   const cookie = login.headers["set-cookie"].map((item) => item.split(";", 1)[0]).join("; ");
   const origin = `http://127.0.0.1:${portNumber}`;
   const connect = (headers = {}, requestedOrigin = origin) => observeWebSocketMessages(new WebSocket(`ws://127.0.0.1:${portNumber}/ws`, { headers, origin: requestedOrigin }));
@@ -137,20 +135,20 @@ test("WebSocket rejects unauthorized upgrades before 101 and caps concurrent pee
     fs.mkdirSync(path.dirname(chunkRoot), { recursive: true });
     ensureWindowsChunkUploadRoot(chunkRoot);
   }
-  const portNumber = await port();
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: {
     ...process.env,
-    PORT: String(portNumber),
+    PORT: "0",
     DB_ENABLED: "false",
     ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
     REALTIME_UPGRADE_MAX_PER_WINDOW: "20",
     JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
-  }, stdio: "ignore", windowsHide: true });
+  }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   const sockets = [];
   t.after(async () => { for (const socket of sockets) socket.terminate(); await stopChild(child); fs.rmSync(dir, { recursive: true, force: true }); });
-  await ready(portNumber);
+  const portNumber = await waitForFixtureListen(child, 0, t.signal);
   const loginBody = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_1 });
   const login = await request(portNumber, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(loginBody) }, body: loginBody });
+  assert.equal(login.status, 200, login.body);
   const cookie = login.headers["set-cookie"].map((value) => value.split(";", 1)[0]).join("; ");
   const origin = `http://127.0.0.1:${portNumber}`;
   const missing = await websocketUpgrade(portNumber, "", origin); sockets.push(missing.socket); assert.equal(missing.status, 401);
@@ -177,19 +175,18 @@ test("WebSocket upgrade throttling uses the first untrusted client address acros
   fs.mkdirSync(path.join(dir, "data"));
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: {}, sessionVersion: 0 }]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
-  const portNumber = await port();
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: {
     ...process.env,
-    PORT: String(portNumber),
+    PORT: "0",
     DB_ENABLED: "false",
     ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
     REALTIME_UPGRADE_MAX_PER_WINDOW: "1",
     TRUSTED_PROXIES: "127.0.0.1,10.0.0.0/8",
     JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
-  }, stdio: "ignore", windowsHide: true });
+  }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   const sockets = [];
   t.after(async () => { for (const socket of sockets) socket.terminate(); await stopChild(child); fs.rmSync(dir, { recursive: true, force: true }); });
-  await ready(portNumber);
+  const portNumber = await waitForFixtureListen(child, 0, t.signal);
   const origin = `http://127.0.0.1:${portNumber}`;
   const first = await websocketUpgrade(portNumber, "", origin, { "x-forwarded-for": "203.0.113.77, 198.51.100.10, 10.1.2.3" }); sockets.push(first.socket); assert.equal(first.status, 401);
   const second = await websocketUpgrade(portNumber, "", origin, { "x-forwarded-for": "203.0.113.77, 203.0.113.20, 10.2.3.4" }); sockets.push(second.socket); assert.equal(second.status, 401, "a different untrusted client address behind the same trusted proxy chain has a distinct budget");
@@ -202,19 +199,18 @@ test("WebSocket upgrade throttling ignores spoofed forwarded IPs on direct origi
   fs.mkdirSync(path.join(dir, "data"));
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([{ username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: {}, sessionVersion: 0 }]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
-  const portNumber = await port();
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: {
     ...process.env,
-    PORT: String(portNumber),
+    PORT: "0",
     DB_ENABLED: "false",
     ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
     REALTIME_UPGRADE_MAX_PER_WINDOW: "1",
     TRUSTED_PROXIES: "",
     JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
-  }, stdio: "ignore", windowsHide: true });
+  }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   const sockets = [];
   t.after(async () => { for (const socket of sockets) socket.terminate(); await stopChild(child); fs.rmSync(dir, { recursive: true, force: true }); });
-  await ready(portNumber);
+  const portNumber = await waitForFixtureListen(child, 0, t.signal);
   const origin = `http://127.0.0.1:${portNumber}`;
   const first = await websocketUpgrade(portNumber, "", origin, { "x-forwarded-for": "198.51.100.10" }); sockets.push(first.socket); assert.equal(first.status, 401);
   const second = await websocketUpgrade(portNumber, "", origin, { "x-forwarded-for": "203.0.113.20" }); sockets.push(second.socket);
@@ -228,10 +224,9 @@ test("WebDAV HTTP boundary rejects unauthenticated, hostile, traversing, and inf
   fs.mkdirSync(path.join(dir, "uploads"));
   fs.writeFileSync(path.join(dir, "uploads", "source.txt"), "source");
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
-  const portNumber = await port();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, NODE_ENV: "test", PORT: String(portNumber), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", UPLOAD_SCAN_ENABLED: "false", TOTP_POLICY: "optional", LOGIN_RATE_LIMIT_MAX: "20", LOGIN_DELAY_BASE: "0", LOGIN_BLOCK_THRESHOLD: "50", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: "ignore", windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, NODE_ENV: "test", PORT: "0", DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", UPLOAD_SCAN_ENABLED: "false", TOTP_POLICY: "optional", LOGIN_RATE_LIMIT_MAX: "20", LOGIN_DELAY_BASE: "0", LOGIN_BLOCK_THRESHOLD: "50", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { await stopChild(child); fs.rmSync(dir, { recursive: true, force: true }); });
-  await ready(portNumber);
+  const portNumber = await waitForFixtureListen(child, 0, t.signal);
   const basic = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   assert.equal((await request(portNumber, "/dav", { method: "PROPFIND" })).status, 401);
   assert.equal((await request(portNumber, "/dav/%252e%252e/secret", { method: "PROPFIND", headers: { authorization: basic } })).status, 400);
@@ -262,10 +257,9 @@ test("WebDAV rejects disabled accounts for Basic-auth mutations", { timeout: 20_
     { username: "disabled", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", disabled: true, sessionVersion: 0 },
   ]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
-  const portNumber = await port();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, PORT: String(portNumber), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", TOTP_POLICY: "optional", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: "ignore", windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, PORT: "0", DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", TOTP_POLICY: "optional", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
-  await ready(portNumber);
+  const portNumber = await waitForFixtureListen(child, 0, t.signal);
   const basic = `Basic ${Buffer.from("disabled:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   const createFolder = await request(portNumber, "/dav/should-not-exist", { method: "MKCOL", headers: { authorization: basic } });
   assert.equal(createFolder.status, 401);
@@ -280,10 +274,9 @@ test("WebDAV Basic failures share normal login IP and username throttles", { tim
     { username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_2, 10), role: "admin", permissions: { listFiles: true }, sessionVersion: 0 },
   ]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
-  const portNumber = await port();
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: {
     ...process.env,
-    PORT: String(portNumber),
+    PORT: "0",
     DB_ENABLED: "false",
     ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
     WEBDAV_ENABLED: "true",
@@ -293,9 +286,9 @@ test("WebDAV Basic failures share normal login IP and username throttles", { tim
     LOGIN_DELAY_BASE: "10",
     LOGIN_BLOCK_THRESHOLD: "50",
     JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
-  }, stdio: "ignore", windowsHide: true });
+  }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
-  await ready(portNumber);
+  const portNumber = await waitForFixtureListen(child, 0, t.signal);
   const wrong = `Basic ${Buffer.from("agent:wrong-password").toString("base64")}`;
   assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: wrong, "x-forwarded-for": "198.51.100.10", "x-forwarded-proto": "https" } })).status, 401);
   assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: wrong, "x-forwarded-for": "198.51.100.10", "x-forwarded-proto": "https" } })).status, 429);
@@ -313,11 +306,10 @@ test("successful login and WebDAV requests preserve the shared IP failure limit"
     { username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_2, 10), role: "admin", permissions: { listFiles: true }, sessionVersion: 0 },
   ]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
-  const portNumber = await port();
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: {
     ...process.env,
     NODE_ENV: "test",
-    PORT: String(portNumber),
+    PORT: "0",
     DB_ENABLED: "false",
     ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
     WEBDAV_ENABLED: "true",
@@ -327,9 +319,9 @@ test("successful login and WebDAV requests preserve the shared IP failure limit"
     LOGIN_DELAY_BASE: "0",
     LOGIN_BLOCK_THRESHOLD: "50",
     JWT_SECRET: crypto.randomBytes(48).toString("base64url"),
-  }, stdio: "ignore", windowsHide: true });
+  }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
-  await ready(portNumber);
+  const portNumber = await waitForFixtureListen(child, 0, t.signal);
 
   async function failedLogin(username) {
     const body = JSON.stringify({ username, password: "wrong-password" });
@@ -362,10 +354,9 @@ test("WebDAV Basic auth cannot bypass a required TOTP policy", { timeout: 20_000
     { username: "user", password: bcrypt.hashSync("user-password", 10), role: "user", permissions: { listFiles: true }, sessionVersion: 0 },
   ]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
-  const portNumber = await port();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, PORT: String(portNumber), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", TOTP_POLICY: "role-required", TOTP_REQUIRED_ROLES: "admin", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: "ignore", windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, PORT: "0", DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", TOTP_POLICY: "role-required", TOTP_REQUIRED_ROLES: "admin", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
-  await ready(portNumber);
+  const portNumber = await waitForFixtureListen(child, 0, t.signal);
   const adminBasic = `Basic ${Buffer.from("admin:admin-password").toString("base64")}`;
   const userBasic = `Basic ${Buffer.from("user:user-password").toString("base64")}`;
   assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: adminBasic } })).status, 401);
@@ -382,10 +373,9 @@ test("WebDAV Basic auth rejects enrolled TOTP users under optional policy", { ti
     { username: "unenrolled", password: bcrypt.hashSync("unenrolled-password", 10), role: "user", permissions: { listFiles: true }, sessionVersion: 0 },
   ]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
-  const portNumber = await port();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, PORT: String(portNumber), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", TOTP_POLICY: "optional", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: "ignore", windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: { ...process.env, PORT: "0", DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", TOTP_POLICY: "optional", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
-  await ready(portNumber);
+  const portNumber = await waitForFixtureListen(child, 0, t.signal);
   const enrolledBasic = `Basic ${Buffer.from("enrolled:enrolled-password").toString("base64")}`;
   const unenrolledBasic = `Basic ${Buffer.from("unenrolled:unenrolled-password").toString("base64")}`;
   assert.equal((await request(portNumber, "/dav/source.txt", { headers: { authorization: enrolledBasic } })).status, 401);
@@ -401,22 +391,21 @@ test("WebDAV stops dispatch when the TOTP policy becomes invalid after startup",
     { username: "agent", password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 10), role: "admin", permissions: { listFiles: true }, sessionVersion: 0 },
   ]));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
-  const portNumber = await port();
   const childBootstrap = [
     `require(${JSON.stringify(path.join(ROOT, "server.js"))});`,
     'process.on("message", (message) => { if (message === "invalidate-totp-policy") { process.env.TOTP_POLICY = "invalid"; process.send("policy-invalidated"); } });',
   ].join("\n");
   const child = spawn(process.execPath, ["-e", childBootstrap], {
     cwd: dir,
-    env: { ...process.env, PORT: String(portNumber), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", TOTP_POLICY: "optional", JWT_SECRET: crypto.randomBytes(48).toString("base64url") },
-    stdio: ["ignore", "ignore", "pipe", "ipc"],
+    env: { ...process.env, PORT: "0", DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", TOTP_POLICY: "optional", JWT_SECRET: crypto.randomBytes(48).toString("base64url") },
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
     windowsHide: true,
   });
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => { stderr += chunk; });
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
-  await ready(portNumber);
+  const portNumber = await waitForFixtureListen(child, 0, t.signal);
   const policyChanged = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("child did not acknowledge the policy change")), 2_000);
     child.once("message", (message) => { clearTimeout(timer); resolve(message); });
@@ -449,7 +438,6 @@ test("WebDAV enabled MOVE preserves same-folder files and fails closed for hosti
     fs.mkdirSync(path.dirname(chunkRoot), { recursive: true });
     ensureWindowsChunkUploadRoot(chunkRoot);
   }
-  const portNumber = await port();
   const journalRenameRetryMarker = path.join(dir, "journal-rename-retry-injected.txt");
   const childBootstrap = `
     const fs = require("node:fs");
@@ -473,9 +461,9 @@ test("WebDAV enabled MOVE preserves same-folder files and fails closed for hosti
     };
     require(${JSON.stringify(path.join(ROOT, "server.js"))});
   `;
-  const child = spawn(process.execPath, ["-e", childBootstrap], { cwd: dir, env: { ...process.env, PORT: String(portNumber), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", WEBDAV_ALLOW_MOVE: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: "ignore", windowsHide: true });
+  const child = spawn(process.execPath, ["-e", childBootstrap], { cwd: dir, env: { ...process.env, PORT: "0", DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", WEBDAV_ALLOW_MOVE: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { if (child.exitCode === null) { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); } fs.rmSync(dir, { recursive: true, force: true }); });
-  await ready(portNumber);
+  const portNumber = await waitForFixtureListen(child, 0, t.signal);
   const basic = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   assert.equal((await request(portNumber, "/dav/source.txt", { method: "MOVE", headers: { authorization: basic, destination: "/dav/target.txt" } })).status, 201);
   if (process.platform === "win32") assert.equal(fs.readFileSync(journalRenameRetryMarker, "utf8"), "injected", "WebDAV retries a transient Windows EPERM while atomically replacing its journal");
@@ -487,4 +475,12 @@ test("WebDAV enabled MOVE preserves same-folder files and fails closed for hosti
   assert.equal(fs.readFileSync(path.join(dir, "uploads", "target.txt"), "utf8"), "replacement");
   assert.equal((await request(portNumber, "/dav/target.txt", { method: "MOVE", headers: { authorization: basic, destination: "https://evil.test/dav/x" } })).status, 409);
   assert.equal((await request(portNumber, "/dav/target.txt", { method: "MOVE", headers: { authorization: basic, destination: "/dav/private/x" } })).status, 409);
+});
+
+// A port picked by the parent can be taken by a parallel fixture before this
+// child binds it, and the test then talks to that other server.
+test("realtime fixtures let their own server choose the port", () => {
+  const source = fs.readFileSync(__filename, "utf8");
+  assert.doesNotMatch(source, /await port\(\)|await ready\(/);
+  assert.equal(source.match(/PORT: "0"(?=,)/g)?.length, source.match(/= spawn\(process\.execPath/g)?.length);
 });
