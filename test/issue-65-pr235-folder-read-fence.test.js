@@ -89,7 +89,7 @@ test("real SQLite folders remain readable during an awaited strict Sync account 
 
 test("strict SQLite folder errors cannot be converted into an apparently empty folder catalog", () => {
   const source = fs.readFileSync(path.join(project, "server.js"), "utf8");
-  const start = source.indexOf("function loadFolders() {");
+  const start = source.indexOf("function loadFolders(");
   const end = source.indexOf("function saveFolders(", start);
   assert.ok(start >= 0 && end > start);
   const busy = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });

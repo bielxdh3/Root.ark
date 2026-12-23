@@ -21,11 +21,12 @@ function extractFunction(startMarker, endMarker) {
 }
 
 const lifecycleFunctions = [
+  extractFunction("function isStoreMissing(", "function loadPendingUploads("),
   extractFunction("function publicShareTokenDigest(", "function publicShareManagementId("),
   extractFunction("function publicShareManagementId(", "function publicShareAuditId("),
   extractFunction("function publicLinkJsonKey(", "function publicLinkEntryKey("),
   extractFunction("function loadPublicLinksFile(filePath) {", "function publicShareTokenDigest("),
-  extractFunction("function loadPublicLinks() {", "function loadPublicLinkByToken("),
+  extractFunction("function loadPublicLinks(", "function loadPublicLinkByToken("),
   extractFunction("function savePublicLinks(", "function incrementPublicLinkViews("),
   extractFunction("function cleanupExpiredPublicLinks(", "function removePublicLinksForFile("),
   extractFunction("function removePublicLinksForFile(", "function renamePublicLinksForFile("),
@@ -108,11 +109,12 @@ function currentPublicShareHandlers(publicLinksFile) {
   assert.notEqual(getEnd, -1, "public share delivery route boundary exists");
 
   const functions = [
+    extractFunction("function isStoreMissing(", "\nfunction loadPendingUploads"),
     extractFunction("function publicShareTokenDigest(token) {", "\nfunction publicShareManagementId"),
     extractFunction("function publicShareManagementId(tokenOrDigest, link = null) {", "\nfunction publicShareAuditId"),
     extractFunction("function publicLinkJsonKey(tokenOrDigest) {", "\nfunction publicLinkEntryKey"),
     extractFunction("function publicLinkEntryKey(entries, token) {", "\nfunction loadPublicLinks"),
-    extractFunction("function loadPublicLinks() {", "\nfunction loadPublicLinkByToken"),
+    extractFunction("function loadPublicLinks(", "\nfunction loadPublicLinkByToken"),
     extractFunction("function loadPublicLinkByToken(token) {", "\nfunction savePublicLinks"),
     serverSource.slice(deleteStart, deleteEnd).trim(),
     serverSource.slice(getStart, getEnd).trim(),

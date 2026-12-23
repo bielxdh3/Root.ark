@@ -1,6 +1,6 @@
 const crypto = require("node:crypto");
 const { getDb } = require("../db");
-const { ensureFolderId, ensureRootFolder, jsonStringify, nowIso, safeJsonParse, basename } = require("./repositoryUtils");
+const { ensureFolderId, ensureRootFolder, jsonStringify, nowIso, parseRowObject, safeJsonParse, basename } = require("./repositoryUtils");
 const { CAPABILITY_STORAGE_KEY_PATTERN, isStoredCapabilityToken, publicLinkStorageKey } = require("../db/capabilityTokenStorage");
 
 function isPublicLinkViewerId(viewerId) {
@@ -61,8 +61,9 @@ function publicLinkRevocationIdentity(token, link = null) {
   return publicLinkManagementId(token, link) || publicLinkRepositoryStorageKey(token);
 }
 
-function rowToLink(row) {
-  const metadata = safeJsonParse(row.metadata_json, {});
+function rowToLink(row, { strict = false } = {}) {
+  // Legacy rows name their owner only in metadata; strict readers cannot lose it.
+  const metadata = parseRowObject(row.metadata_json, { strict: strict && !row.created_by });
   const permissions = rowPermissions(row, metadata);
   return {
     ...metadata,
@@ -78,7 +79,7 @@ function rowToLink(row) {
   };
 }
 
-function loadPublicLinks() {
+function loadPublicLinks({ strict = false } = {}) {
   const rows = getDb().prepare(`
     SELECT token, folder_id, file_name, created_by, created_at, expires_at, max_views, views, password_hash, metadata_json, permissions_json
     FROM public_links
@@ -86,7 +87,7 @@ function loadPublicLinks() {
   `).all();
   const revokedJsonKeys = getRevokedPublicLinkJsonKeys();
   return Object.fromEntries(rows.flatMap((row) => {
-    const link = rowToLink(row);
+    const link = rowToLink(row, { strict });
     const revocationIdentity = publicLinkRevocationIdentity(row.token, link);
     return revocationIdentity && revokedJsonKeys.has(revocationIdentity) ? [] : [[row.token, link]];
   }));

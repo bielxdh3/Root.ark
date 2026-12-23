@@ -95,6 +95,7 @@ const trashRepository = require("./repositories/trashRepository");
 const fileSearchIndexRepository = require("./repositories/fileSearchIndexRepository");
 const trashService = require("./services/trashService");
 const { isTrashOwner } = require("./services/trashOwnerBinding");
+const { assertStoreShape, ownsRetainedResource } = require("./services/retainedOwnership");
 const { createCloudStorage } = require("./services/cloudStorage");
 const { createFileLifecycleLock } = require("./services/fileLifecycleLock");
 const { cleanupOrphanPrivateShareSnapshots, cleanupReadHandle, openReadHandle,
@@ -679,7 +680,8 @@ function loadUsers({ failOnDatabaseError = false, allowJsonFallback = true } = {
 }
 
 function loadUserGenerations() {
-  if (!fs.existsSync(USER_GENERATIONS_FILE)) return Object.create(null);
+  // A history that cannot be inspected is not an empty one.
+  if (isStoreMissing(USER_GENERATIONS_FILE, true)) return Object.create(null);
 
   let generations;
   try {
@@ -697,7 +699,7 @@ function loadUserGenerations() {
 function rememberUserGenerations(users) {
   const generations = new Map(Object.entries(loadUserGenerations()));
   for (const user of users) {
-    const username = String(user?.username || "").trim();
+    const username = String(user?.username || "");
     const version = user?.sessionVersion || 0;
     if (username && Number.isSafeInteger(version) && version >= 0) {
       generations.set(username, Math.max(generations.get(username) ?? 0, version));
@@ -706,10 +708,22 @@ function rememberUserGenerations(users) {
   fs.writeFileSync(USER_GENERATIONS_FILE, JSON.stringify(Object.fromEntries(generations), null, 2));
 }
 
+// JSON accounts keep surrounding spaces, but older histories recorded only the trimmed name.
+function getRememberedUserGeneration(username) {
+  const generations = loadUserGenerations();
+  const found = [username, username.trim()].filter((name) => Object.hasOwn(generations, name));
+  return found.length ? Math.max(...found.map((name) => generations[name])) : null;
+}
+
+function wasUsernameDeleted(username) {
+  return (shouldUseDatabase() && usersRepository.wasDeleted(username))
+    || getRememberedUserGeneration(username) !== null;
+}
+
 function getCreatedUserSessionVersion(username) {
   if (shouldUseDatabase()) return 0;
-  const generations = loadUserGenerations();
-  return Object.hasOwn(generations, username) ? generations[username] + 1 : 0;
+  const generation = getRememberedUserGeneration(username);
+  return generation === null ? 0 : generation + 1;
 }
 
 function saveUsers(users, options = {}) {
@@ -867,18 +881,25 @@ function loadSeedUsers() {
   }
 }
 
-function loadPendingUploads() {
+// existsSync() is also false when the file cannot be inspected; strict reads must fail instead.
+function isStoreMissing(file, strict) {
+  return strict ? !fs.statSync(file, { throwIfNoEntry: false }) : !fs.existsSync(file);
+}
+
+function loadPendingUploads({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
-      const entries = pendingUploadsRepository.loadPendingUploads();
+      const entries = pendingUploadsRepository.loadPendingUploads({ strict });
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
       console.error("Falha ao ler uploads pendentes do SQLite:", error.message);
+      if (strict) throw error;
       if (!shouldReadJsonFallback()) return {};
     }
   }
-  if (!fs.existsSync(PENDING_UPLOADS_FILE)) return {};
-  return JSON.parse(fs.readFileSync(PENDING_UPLOADS_FILE, "utf-8"));
+  if (isStoreMissing(PENDING_UPLOADS_FILE, strict)) return {};
+  const entries = JSON.parse(fs.readFileSync(PENDING_UPLOADS_FILE, "utf-8"));
+  return strict ? assertStoreShape(entries) : entries;
 }
 
 function savePendingUploads(entries) {
@@ -921,14 +942,15 @@ function getDefaultFolders() {
   ];
 }
 
-function loadFolders() {
+function loadFolders({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
       const folders = foldersRepository.loadFolders();
-      const jsonHasFolders = fs.existsSync(FOLDERS_FILE) && shouldReadJsonFallback();
+      const jsonHasFolders = shouldReadJsonFallback() && !isStoreMissing(FOLDERS_FILE, strict);
       if (folders.length > 1 || !jsonHasFolders) return folders;
     } catch (error) {
       console.error("Falha ao ler pastas do SQLite:", error.message);
+      if (strict) throw error;
       if (dbConfig.isStrictSyncModeObserved() || error?.code === "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE") {
         throw Object.assign(new Error("Strict SQLite folders unavailable", { cause: error }), {
           code: "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
@@ -937,8 +959,9 @@ function loadFolders() {
       if (!shouldReadJsonFallback()) return getDefaultFolders();
     }
   }
-  if (!fs.existsSync(FOLDERS_FILE)) return getDefaultFolders();
+  if (isStoreMissing(FOLDERS_FILE, strict)) return getDefaultFolders();
   const folders = JSON.parse(fs.readFileSync(FOLDERS_FILE, "utf-8"));
+  if (strict) return assertStoreShape(folders, { list: true });
   return Array.isArray(folders) ? folders : getDefaultFolders();
 }
 
@@ -948,23 +971,25 @@ function saveFolders(folders) {
   broadcastDataChanged("folders");
 }
 
-function loadFilePermissions() {
+function loadFilePermissions({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
-      const entries = filePermissionsRepository.loadFilePermissions();
+      const entries = filePermissionsRepository.loadFilePermissions({ strict });
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
       console.error("Falha ao ler permissoes do SQLite:", error.message);
+      if (strict) throw error;
       if (!shouldReadJsonFallback()) return {};
     }
   }
-  if (!fs.existsSync(FILE_PERMISSIONS_FILE)) return {};
-
   try {
+    if (isStoreMissing(FILE_PERMISSIONS_FILE, strict)) return {};
     const entries = JSON.parse(fs.readFileSync(FILE_PERMISSIONS_FILE, "utf-8"));
+    if (strict) return assertStoreShape(entries);
     return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
   } catch (error) {
     console.error("Falha ao ler permissoes de arquivos:", error.message);
+    if (strict) throw error;
     return {};
   }
 }
@@ -1036,23 +1061,25 @@ function saveFileVersions(entries, { tolerateLegacyJsonMirrorFailure = false } =
   broadcastDataChanged("versions");
 }
 
-function loadEncryptedFiles() {
+function loadEncryptedFiles({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
-      const entries = encryptedFilesRepository.loadEncryptedFiles();
+      const entries = encryptedFilesRepository.loadEncryptedFiles({ strict });
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
       console.error("Falha ao ler criptografia do SQLite:", error.message);
+      if (strict) throw error;
       if (!shouldReadJsonFallback()) return {};
     }
   }
-  if (!fs.existsSync(ENCRYPTED_FILES_FILE)) return {};
-
   try {
+    if (isStoreMissing(ENCRYPTED_FILES_FILE, strict)) return {};
     const entries = JSON.parse(fs.readFileSync(ENCRYPTED_FILES_FILE, "utf-8"));
+    if (strict) return assertStoreShape(entries);
     return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
   } catch (error) {
     console.error("Falha ao ler metadados de criptografia:", error.message);
+    if (strict) throw error;
     return {};
   }
 }
@@ -1394,17 +1421,19 @@ function serializePublicLinks(entries) {
 function writePublicLinksJson(entries) {
   persistPublicLinksFile(PUBLIC_LINKS_FILE, entries);
 }
-function loadPublicLinks() {
+function loadPublicLinks({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
-      const entries = publicLinksRepository.loadPublicLinks();
-      if (!shouldReadJsonFallback() || !fs.existsSync(PUBLIC_LINKS_FILE)) return entries;
+      const entries = publicLinksRepository.loadPublicLinks({ strict });
+      if (!shouldReadJsonFallback() || isStoreMissing(PUBLIC_LINKS_FILE, strict)) return entries;
 
       let fallbackEntries;
       try {
         fallbackEntries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
+        if (strict) assertStoreShape(fallbackEntries);
       } catch (error) {
         console.error("Falha ao ler links publicos JSON de fallback:", error.message);
+        if (strict) throw error;
         return entries;
       }
 
@@ -1416,6 +1445,7 @@ function loadPublicLinks() {
         revokedJsonKeys = publicLinksRepository.getRevokedPublicLinkJsonKeys();
       } catch (error) {
         console.error("Falha ao reconciliar links publicos JSON com SQLite:", error.message);
+        if (strict) throw error;
         return entries;
       }
       const recordedJsonKeys = new Set([
@@ -1439,11 +1469,13 @@ function loadPublicLinks() {
       return { ...unrecordedFallbackEntries, ...entries };
     } catch (error) {
       console.error("Falha ao ler links publicos do SQLite:", error.message);
+      if (strict) throw error;
       return {};
     }
   }
-  if (!fs.existsSync(PUBLIC_LINKS_FILE)) return {};
-  return loadPublicLinksFile(PUBLIC_LINKS_FILE);
+  if (isStoreMissing(PUBLIC_LINKS_FILE, strict)) return {};
+  const entries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
+  return strict ? assertStoreShape(entries) : entries;
 }
 
 function loadPublicLinkByToken(token) {
@@ -7667,6 +7699,9 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   if (!username || !password) {
     return res.status(400).json({ error: "username e password obrigatorios" });
   }
+  if (typeof username !== "string") {
+    return res.status(400).json({ error: "username invalido" });
+  }
   if (!isValidPermissionsInput(permissions)) {
     return res.status(400).json({ error: "Permissoes invalidas" });
   }
@@ -7696,6 +7731,34 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   }
   if (users.find((u) => u.username === username)) {
     return res.status(409).json({ error: "Usuario ja existe" });
+  }
+  // Only deleted accounts: ownership seeded for a name never used stays claimable.
+  // Trash is left out; its self-service restore is already bound to the account generation.
+  let nameStillOwns;
+  try {
+    // Strict reads: a store that failed to load must not look like one without owners.
+    const strict = { strict: true };
+    // Check the identity that will be persisted: SQLite trims account names, JSON does not.
+    const identity = shouldUseDatabase() ? username.trim() : username;
+    nameStillOwns = wasUsernameDeleted(identity) && ownsRetainedResource([
+      loadFolders(strict),
+      loadFilePermissions(strict),
+      loadEncryptedFiles(strict),
+      loadPublicLinks(strict),
+      loadPendingUploads(strict),
+    ], identity);
+  } catch (error) {
+    console.error("Falha ao confirmar recursos de conta excluida:", error.message);
+    auditLog("user.created", getAuditActor(req), { type: "user", id: username }, "attempted", "failure", {
+      reason: "retained_resources_unreadable",
+    });
+    return res.status(503).json({ error: "Nao foi possivel confirmar se o nome esta livre; tente novamente" });
+  }
+  if (nameStillOwns) {
+    auditLog("user.created", getAuditActor(req), { type: "user", id: username }, "attempted", "failure", {
+      reason: "username_owns_retained_resources",
+    });
+    return res.status(409).json({ error: "Nome indisponivel: ainda ha recursos de uma conta excluida com este nome" });
   }
 
   const base = {

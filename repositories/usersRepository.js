@@ -28,6 +28,10 @@ function loadUsers() {
   }));
 }
 
+function wasDeleted(username) {
+  return Boolean(getDb().prepare("SELECT 1 FROM users WHERE username = ? AND deleted_at IS NOT NULL").get(username));
+}
+
 function saveUsers(users = [], { expectedDeletedUsers = [], allowRecreateUsernames = [] } = {}) {
   assertNoLocalStrictSyncWriter();
   const db = getDb();
@@ -178,4 +182,4 @@ function commitSyncResumeProof(claim) {
   }).immediate();
 }
 
-module.exports = { loadUsers, saveUsers, commitSyncResumeProof };
+module.exports = { loadUsers, saveUsers, wasDeleted, commitSyncResumeProof };
