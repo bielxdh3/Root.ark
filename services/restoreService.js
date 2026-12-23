@@ -29,6 +29,7 @@ const BACKUP_METADATA_LOCK_CLAIM_PREFIX = `${BACKUP_METADATA_LOCK_NAME}.claim-`;
 const BACKUP_METADATA_COORDINATION_DB_PREFIX = path.basename(backupRepository.MUTATION_COORDINATION_DB_FILE).toLowerCase();
 const JSON_AUDIT_COORDINATION_DB_PREFIX = path.basename(path.dirname(JSON_AUDIT_COORDINATION_FILE)).toLowerCase();
 const RESTORABLE_ROOTS = new Set(["data", "uploads"]);
+const { revokeIssuedSessions } = require("../src/services/sessionCutoff");
 const MAX_BACKUP_MANIFEST_BYTES = backupService.MAX_BACKUP_MANIFEST_BYTES;
 const MAX_LEGACY_BACKUP_MANIFEST_BYTES = 64 * 1024 * 1024;
 const RESTORABLE_JSON_STATE_FILES = new Set([
@@ -289,7 +290,7 @@ function restorableDataNames(extractedRoot) {
   if (!fs.existsSync(extractedData)) return [...names].sort();
   for (const name of fs.readdirSync(extractedData)) {
     const foldedName = name.toLowerCase();
-    if (foldedName === "backups" || foldedName === "quarantine.json" || foldedName === ".rootark-quarantine-restore-journal.json" || foldedName.startsWith(".rootark-quarantine-restore-metadata-") || foldedName.startsWith(".rootark-restore-coordinator.json") || foldedName === BACKUP_METADATA_LOCK_NAME || foldedName.startsWith(BACKUP_METADATA_LOCK_CLAIM_PREFIX) || foldedName.startsWith(BACKUP_METADATA_COORDINATION_DB_PREFIX) || foldedName.startsWith(JSON_AUDIT_COORDINATION_DB_PREFIX) || foldedName === path.basename(restoreProviderOrphans.POLICY_PATH) || foldedName === path.basename(restoreProviderOrphans.STATE_PATH) || foldedName === "server-master.key" || foldedName.endsWith(".key") || foldedName.startsWith("rootark.sqlite")) continue;
+    if (foldedName === "backups" || foldedName === "quarantine.json" || foldedName === ".rootark-quarantine-restore-journal.json" || foldedName.startsWith(".rootark-quarantine-restore-metadata-") || foldedName.startsWith(".rootark-restore-coordinator.json") || foldedName === BACKUP_METADATA_LOCK_NAME || foldedName.startsWith(BACKUP_METADATA_LOCK_CLAIM_PREFIX) || foldedName.startsWith(BACKUP_METADATA_COORDINATION_DB_PREFIX) || foldedName.startsWith(JSON_AUDIT_COORDINATION_DB_PREFIX) || foldedName === path.basename(restoreProviderOrphans.POLICY_PATH) || foldedName === path.basename(restoreProviderOrphans.STATE_PATH) || foldedName === "server-master.key" || foldedName === "session-cutoff.json" || foldedName.endsWith(".key") || foldedName.startsWith("rootark.sqlite")) continue;
     if (path.basename(name) !== name || name === "." || name === "..") throw new Error("Restore archive contains an unsafe data filename");
     const source = path.join(extractedData, name);
     const stat = fs.lstatSync(source);
@@ -1559,7 +1560,22 @@ async function verifyZipEntrySize(entry, expectedSize) {
   if (bytesRead !== expectedSize) throw invalidBackupArchive("ZIP payload inflated size does not match its declared size");
 }
 
-async function validateIncludedFiles(zip, manifest) {
+const MAX_RESTORE_ENTRIES = 1_000_000;
+
+function availableRestoreBytes(directory) {
+  const stats = fs.statfsSync(directory);
+  return stats.bavail * stats.bsize;
+}
+
+// Declared sizes only: refuses an archive that cannot fit before inflating it (zip bomb).
+function assertRestoreCapacity(sizes, availableBytes, maxEntries = MAX_RESTORE_ENTRIES) {
+  if (sizes.length > maxEntries) throw invalidBackupArchive("Backup has too many entries");
+  if (sizes.reduce((total, size) => total + size, 0) > availableBytes) {
+    throw Object.assign(new Error("Backup exceeds the available restore capacity"), { code: "RESTORE_CAPACITY_EXCEEDED" });
+  }
+}
+
+async function validateIncludedFiles(zip, manifest, availableBytes) {
   const hasIncludedFiles = Object.prototype.hasOwnProperty.call(manifest, "included_files");
   if (hasIncludedFiles && !Array.isArray(manifest.included_files)) throw invalidBackupArchive("Manifest included_files is invalid");
 
@@ -1601,6 +1617,8 @@ async function validateIncludedFiles(zip, manifest) {
     }
   }
 
+  // Only a restore passes a byte limit; reading the manifest must not depend on free space.
+  assertRestoreCapacity(payloadEntries.map((item) => item.size), availableBytes);
   for (const { entry, key, size } of payloadEntries) {
     await verifyZipEntrySize(entry, expected.get(key)?.size ?? size);
   }
@@ -1629,7 +1647,7 @@ function validatePersistenceMode(manifest, hasSqlitePrimary) {
   return archiveMode;
 }
 
-async function validateBackupArchive(backup, archivePath) {
+async function validateBackupArchive(backup, archivePath, { availableBytes = Infinity } = {}) {
   if (backup.checksum) {
     const checksum = await backupService.calculateFileHash(archivePath);
     if (checksum !== backup.checksum) {
@@ -1677,7 +1695,7 @@ async function validateBackupArchive(backup, archivePath) {
   } else if (manifest.strict_audit_sidecar === true || Object.hasOwn(manifest, "strict_audit_sha256")) {
     throw invalidBackupArchive("Strict audit backup is missing its mandatory sidecar");
   }
-  const archivePayloads = await validateIncludedFiles(zip, manifest);
+  const archivePayloads = await validateIncludedFiles(zip, manifest, availableBytes);
   await attestCiphertextOnlyArchive(zip);
   return { zip, manifest, persistenceMode, archivePayloads };
 }
@@ -1900,7 +1918,7 @@ function restoreDataFiles(extractedRoot, obsoleteJsonPreimages, onFile = null) {
   fs.mkdirSync(resolveRuntimePath("data"), { recursive: true });
   for (const name of fs.existsSync(extractedData) ? fs.readdirSync(extractedData) : []) {
     const foldedName = name.toLowerCase();
-    if (foldedName === "backups" || foldedName === "quarantine.json" || foldedName === ".rootark-quarantine-restore-journal.json" || foldedName.startsWith(".rootark-quarantine-restore-metadata-") || foldedName.startsWith(".rootark-restore-coordinator.json") || foldedName === BACKUP_METADATA_LOCK_NAME || foldedName.startsWith(BACKUP_METADATA_LOCK_CLAIM_PREFIX) || foldedName.startsWith(BACKUP_METADATA_COORDINATION_DB_PREFIX) || foldedName.startsWith(JSON_AUDIT_COORDINATION_DB_PREFIX) || foldedName === path.basename(restoreProviderOrphans.POLICY_PATH) || foldedName === path.basename(restoreProviderOrphans.STATE_PATH) || foldedName === "server-master.key" || foldedName.endsWith(".key") || foldedName.startsWith("rootark.sqlite")) continue;
+    if (foldedName === "backups" || foldedName === "quarantine.json" || foldedName === ".rootark-quarantine-restore-journal.json" || foldedName.startsWith(".rootark-quarantine-restore-metadata-") || foldedName.startsWith(".rootark-restore-coordinator.json") || foldedName === BACKUP_METADATA_LOCK_NAME || foldedName.startsWith(BACKUP_METADATA_LOCK_CLAIM_PREFIX) || foldedName.startsWith(BACKUP_METADATA_COORDINATION_DB_PREFIX) || foldedName.startsWith(JSON_AUDIT_COORDINATION_DB_PREFIX) || foldedName === path.basename(restoreProviderOrphans.POLICY_PATH) || foldedName === path.basename(restoreProviderOrphans.STATE_PATH) || foldedName === "server-master.key" || foldedName === "session-cutoff.json" || foldedName.endsWith(".key") || foldedName.startsWith("rootark.sqlite")) continue;
     const sourcePath = path.join(extractedData, name);
     const destinationPath = resolveRuntimePath("data", name);
     if (fs.statSync(sourcePath).isFile()) {
@@ -3321,7 +3339,8 @@ async function restoreBackup(id, options = {}) {
         .filter((entry) => ["uploads", "temp"].includes(entry.area))
         .map(({ area, folderId, name }) => ({ area, folderId, name })));
     }
-    const { zip, manifest, persistenceMode, archivePayloads } = await validateBackupArchive(backup, archivePath);
+    const { zip, manifest, persistenceMode, archivePayloads } = await validateBackupArchive(backup, archivePath,
+      { availableBytes: availableRestoreBytes(staging.restoreRoot) });
     await options.revalidateAuthorization?.();
     const preRestoreBackupId = crypto.randomUUID();
     coordinator = updateWholeRestoreCoordinator(coordinator, { preRestoreBackupId, persistenceMode });
@@ -3337,6 +3356,8 @@ async function restoreBackup(id, options = {}) {
       selectedBackup: backup,
       preRestoreBackup: preRestore,
     });
+    // The pre-restore backup may have used the space measured before validation.
+    assertRestoreCapacity(archivePayloads.map((item) => item.size), availableRestoreBytes(staging.restoreRoot));
     await extractArchive(zip, restoreDir);
     // Validate the restored primary's strict marker against the only allowed
     // audit sidecar member before preparing any destructive pre-image changes.
@@ -3410,6 +3431,9 @@ async function restoreBackup(id, options = {}) {
       });
       injectFailure("restore.audit.carry-forward.persisted");
     }
+    // Durable before the first mutation: restored sessionVersion values must never
+    // become live while older tokens are still accepted.
+    (options.revokeSessions || revokeIssuedSessions)();
     mutationStarted = true;
     restoreQuarantine(quarantinePlan, (step, details) => injectFailure(step, details));
     if (quarantinePlan) {
@@ -3543,6 +3567,7 @@ async function getBackupManifest(id) {
 }
 
 module.exports = {
+  assertRestoreCapacity,
   cancelRestoreSync,
   createRestoreSync,
   getBackupManifest,

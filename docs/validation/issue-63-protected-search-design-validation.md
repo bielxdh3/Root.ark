@@ -2,6 +2,14 @@
 
 Historical report started: 2026-12-07
 
+## 2026-12-22 ordinary search filter regression
+
+PR #425 excluded metadata-marked encrypted files from every `/files/search` response. The workspace calls that route for any sort or filter, so ordering a folder by date hid its encrypted files, and the "Criptografados" filter always returned nothing. The exclusion now applies only when the request carries a name predicate (query or extension), and the search form says so.
+
+- `test/issue-63-ordinary-search-http.test.js`: RED on `sortBy=date` before the change; GREEN after it, together with `test/issue-63-fts-search.test.js` (11/11, Node `v24.14.1`, Windows).
+- `test/issue-63-protected-local-search.test.js`: added one-above-the-limit coverage for the 4096-row catalog cap and the 4 MiB index cap (behavior already held).
+- The p95 target remains unmeasured because the minimum browser/device is not specified.
+
 ## 2026-12-16 owner-approved v1 reconciliation
 
 The owner approved the bounded first version in the [2026-12-14 decision](https://github.com/bielxdh3/Root.ark/issues/63#issuecomment-7696130961). Its implementation was merged in [PR #425](https://github.com/bielxdh3/Root.ark/pull/425), present at `Root/main` commit `2676775af084f62aac2b3aa17774e2a3c92b289c`. This section supersedes earlier statements below that the filename-only v1 decisions or implementation authorization were still pending; the dated records remain as history.

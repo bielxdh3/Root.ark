@@ -790,19 +790,14 @@ napi_value fn_create_exclusive(napi_env env, napi_callback_info info) {
   // Write into an unnamed O_TMPFILE inode so no other process can open the
   // payload by name while it is being written; it gets a name only after the
   // bytes are durable, via an atomic no-replace linkat.
-  // Filesystems without O_TMPFILE, or a runtime without /proc, keep the
-  // previous named O_EXCL stage instead of losing createExclusiveFile.
-  bool named_stage = faccessat(AT_FDCWD, "/proc/self/fd", X_OK, 0) != 0;
-  int ffd = -1;
-  if (!named_stage) {
-    ffd = sys_openat2(pfd, ".", O_WRONLY | O_TMPFILE, 0600,
-      RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV);
-    if (ffd < 0 && (errno == EOPNOTSUPP || errno == EISDIR || errno == EINVAL)) named_stage = true;
+  // Without O_TMPFILE or /proc there is no such stage: fail closed, never
+  // write into the destination name (contract: noPathnameFallback).
+  if (faccessat(AT_FDCWD, "/proc/self/fd", X_OK, 0) != 0) {
+    close(pfd);
+    return throw_err(env, "root_session_native_unavailable", "Exclusive create failed");
   }
-  if (named_stage) {
-    ffd = sys_openat2(pfd, leaf.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600,
-      RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV);
-  }
+  int ffd = sys_openat2(pfd, ".", O_WRONLY | O_TMPFILE, 0600,
+    RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV);
   if (ffd < 0) {
     int e = errno; close(pfd);
     return throw_err(env, e == EEXIST ? "root_session_no_replace_conflict" : "root_session_native_unavailable", "Exclusive create failed");
@@ -818,7 +813,7 @@ napi_value fn_create_exclusive(napi_env env, napi_callback_info info) {
   if (!ok) { close(ffd); close(pfd); return throw_err(env, "root_session_durability_indeterminate", "Write/fsync failed"); }
   char proc_fd[64];
   std::snprintf(proc_fd, sizeof(proc_fd), "/proc/self/fd/%d", ffd);
-  if (!named_stage && linkat(AT_FDCWD, proc_fd, pfd, leaf.c_str(), AT_SYMLINK_FOLLOW) != 0) {
+  if (linkat(AT_FDCWD, proc_fd, pfd, leaf.c_str(), AT_SYMLINK_FOLLOW) != 0) {
     int e = errno; close(ffd); close(pfd);
     return throw_err(env, e == EEXIST ? "root_session_no_replace_conflict" : "root_session_native_unavailable", "Exclusive create failed");
   }

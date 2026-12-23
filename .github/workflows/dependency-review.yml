@@ -56,6 +56,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Review dependency changes
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5
@@ -69,6 +71,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Review only this push interval (incremental, not complete PR delta)
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5
@@ -92,6 +96,7 @@ jobs:
       - name: Checkout complete Git history for an unambiguous merge-base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Validate official PR 300 base, head, and full dependency range
@@ -122,6 +127,7 @@ jobs:
       - name: Checkout full history for trustworthy PR merge-base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Resolve verified full issue68 PR 290 dependency range

@@ -1,9 +1,9 @@
-const { loadKeyedObjectFromTable, saveKeyedObjectToTable, safeJsonParse, jsonStringify } = require("./repositoryUtils");
+const { loadKeyedObjectFromTable, saveKeyedObjectToTable, parseRowObject, jsonStringify } = require("./repositoryUtils");
 
-function loadFilePermissions() {
+function loadFilePermissions({ strict = false } = {}) {
   return loadKeyedObjectFromTable({
     selectSql: "SELECT folder_id, file_name, allowed_users_json FROM file_permissions",
-    mapRow: (row) => safeJsonParse(row.allowed_users_json, {}),
+    mapRow: (row) => parseRowObject(row.allowed_users_json, { strict }),
   });
 }
 

@@ -293,6 +293,19 @@ test("full 4096-row signed catalog is indexed, returns a bounded 100-hit UI page
   assert.equal(f.opened, 1, "persistent cache covers maximum signed catalog size");
 });
 
+test("one row above the catalog cap and an index above 4 MiB publish nothing", async () => {
+  const database = indexedDBMemory();
+  const overRows = fixture(database, Array.from({ length: 4097 }, (_, i) => "r" + i));
+  await assert.rejects(search.search(overRows.input(crypto.randomBytes(32), "r")),
+    /ZK_LOCAL_SEARCH_DENIED/);
+  assert.equal(overRows.opened, 0, "an oversized catalog is rejected before the signed read");
+  // Control characters expand to six JSON bytes each, so valid names exceed the byte cap.
+  const overBytes = fixture(database, Array.from({ length: 4096 }, () => "\u0001".repeat(220)));
+  await assert.rejects(search.search(overBytes.input(crypto.randomBytes(32), "")),
+    /ZK_LOCAL_SEARCH_DENIED/);
+  assert.equal(database.rows.size, 0, "no partial or oversized index is persisted");
+});
+
 test("signed 4096-revision history pages locally without retaining the metadata key", async () => {
   const database = indexedDBMemory();
   const names = Array.from({ length: 4096 }, (_, i) => "history-" + String(i).padStart(4, "0"));

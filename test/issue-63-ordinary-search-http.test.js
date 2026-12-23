@@ -147,4 +147,19 @@ test("ordinary search HTTP returns a match, an empty miss, and rejects anonymous
   assert.equal(shortQueryFallback.status, 200, shortQueryFallback.body);
   assert.deepEqual(JSON.parse(shortQueryFallback.body).map((file) => file.name), [fileName],
     "short-query full scans must exclude protected filenames while preserving readable names");
+
+  // Regression: a filter or sort that never matches against a name must not hide
+  // encrypted files; only name predicates (q, extension) exclude them.
+  const names = async (query) => {
+    const response = await request(port, `/files/search?folderId=root&${query}`, { headers: { cookie } });
+    assert.equal(response.status, 200, response.body);
+    return JSON.parse(response.body).map((file) => file.name);
+  };
+  for (const query of ["sortBy=date", "minSize=1", "scope=current&sortOrder=desc"]) {
+    assert.deepEqual((await names(query)).sort(), [fileName, protectedName].sort(), query);
+  }
+  assert.deepEqual(await names("isEncrypted=true"), [protectedName]);
+  assert.deepEqual(await names("isEncrypted=false"), [fileName]);
+  assert.deepEqual(await names("extension=txt"), [fileName]);
+  assert.deepEqual(await names("q=confidential&isEncrypted=true"), []);
 });

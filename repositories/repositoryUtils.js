@@ -30,6 +30,14 @@ function ensureFolderId(db, folderId) {
   `).run(id, `Pasta ${id}`, now, now);
 }
 
+// A corrupt row reads as {} for serving; a strict caller must not mistake that for "no owner".
+function parseRowObject(value, { strict = false } = {}) {
+  if (!strict) return safeJsonParse(value, {});
+  const parsed = JSON.parse(value);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Ownership row has an invalid shape");
+  return parsed;
+}
+
 function loadKeyedObjectFromTable(options) {
   const db = getDb();
   const rows = db.prepare(options.selectSql).all();
@@ -75,6 +83,7 @@ module.exports = {
   ensureFolderId,
   ensureRootFolder,
   loadKeyedObjectFromTable,
+  parseRowObject,
   randomId,
   runWrite,
   safeJsonParse,
