@@ -77,7 +77,7 @@ test("F221 authentication honors the restore cutoff", (t) => {
 test("F220 restore refuses archives that cannot fit", () => {
   const { assertRestoreCapacity } = require("../services/restoreService");
   assert.doesNotThrow(() => assertRestoreCapacity([4, 6], 10));
-  assert.throws(() => assertRestoreCapacity([4, 7], 10), { code: "BACKUP_ARCHIVE_INVALID" });
+  assert.throws(() => assertRestoreCapacity([4, 7], 10), { code: "RESTORE_CAPACITY_EXCEEDED" });
   assert.throws(() => assertRestoreCapacity([1, 1, 1], 10, 2), { code: "BACKUP_ARCHIVE_INVALID" });
 });
 
@@ -97,4 +97,36 @@ test("F110 the S3 client has connection and idle timeouts", async () => {
   const handler = await client.config.requestHandler.configProvider;
   assert.equal(handler.connectionTimeout, 10_000);
   assert.equal(handler.socketTimeout, 120_000);
+});
+
+test("F185 scrubbing hostile text stays linear and still redacts glued JWTs", () => {
+  const { sanitizeAuditValue } = require("../src/services/auditSanitizer");
+  const started = Date.now();
+  sanitizeAuditValue("eyJ-".repeat(50_000));
+  assert.ok(Date.now() - started < 1_000, "quadratic scrub");
+  assert.equal(sanitizeAuditValue("id=x-eyJhbGciOi.eyJzdWIiOi.c2ln ok"), "id=x-[REDACTED] ok");
+});
+
+test("F221 a failed cutoff publication leaves no temporary file", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-392-cutoff-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, "session-cutoff.json");
+  fs.mkdirSync(path.join(file, "occupied"), { recursive: true });
+  const { revokeIssuedSessions } = require("../src/services/sessionCutoff");
+  assert.throws(() => revokeIssuedSessions(file));
+  assert.deepEqual(fs.readdirSync(directory), ["session-cutoff.json"]);
+});
+
+test("F220 the restore route names a full disk instead of a bad archive", () => {
+  const route = fs.readFileSync(path.join(ROOT, "src", "routes", "backups.js"), "utf8");
+  assert.match(route, /RESTORE_CAPACITY_EXCEEDED: 507/);
+});
+
+test("F013 the share dialog states and enforces the password length", () => {
+  const read = (...parts) => fs.readFileSync(path.join(ROOT, "public", ...parts), "utf8");
+  const workspace = read("client", "rootark-workspace.js");
+  assert.match(workspace, /Senha opcional \(mínimo de 8 caracteres\)/);
+  assert.match(workspace, /name="password" type="password" minlength="8" maxlength="128"/);
+  // The shell is cache-first and ignores the query string: a new cache name ships the change.
+  assert.match(read("service-worker.js"), /rootark-public-shell-v28/);
 });

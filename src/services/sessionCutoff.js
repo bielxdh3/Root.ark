@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { resolveRuntimePath } = require("../runtime-paths");
+const { renameSyncWithWindowsEpermRetry } = require("../fs-atomic-rename");
 
 // A restore brings back older sessionVersion values, so tokens issued before it
 // must be refused. The marker lives outside the restored file set.
@@ -24,14 +25,19 @@ function readSessionCutoff(file = CUTOFF_FILE) {
 function revokeIssuedSessions(file = CUTOFF_FILE, now = Date.now()) {
   const temporary = `${file}.${process.pid}.tmp`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const descriptor = fs.openSync(temporary, "w", 0o600);
   try {
-    fs.writeFileSync(descriptor, JSON.stringify({ issuedAtOrBefore: Math.floor(now / 1000) }));
-    fs.fsyncSync(descriptor);
-  } finally {
-    fs.closeSync(descriptor);
+    const descriptor = fs.openSync(temporary, "w", 0o600);
+    try {
+      fs.writeFileSync(descriptor, JSON.stringify({ issuedAtOrBefore: Math.floor(now / 1000) }));
+      fs.fsyncSync(descriptor);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    renameSyncWithWindowsEpermRetry(temporary, file);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
   }
-  fs.renameSync(temporary, file);
   if (process.platform === "win32") return;
   const directory = fs.openSync(path.dirname(file), "r");
   try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }

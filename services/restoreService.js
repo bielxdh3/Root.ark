@@ -1565,15 +1565,15 @@ function availableRestoreBytes(directory) {
   return stats.bavail * stats.bsize;
 }
 
-// Refuse an archive that cannot fit before inflating it (zip bomb).
+// Declared sizes only: refuses an archive that cannot fit before inflating it (zip bomb).
 function assertRestoreCapacity(sizes, availableBytes, maxEntries = MAX_RESTORE_ENTRIES) {
   if (sizes.length > maxEntries) throw invalidBackupArchive("Backup has too many entries");
   if (sizes.reduce((total, size) => total + size, 0) > availableBytes) {
-    throw invalidBackupArchive("Backup exceeds the available restore capacity");
+    throw Object.assign(new Error("Backup exceeds the available restore capacity"), { code: "RESTORE_CAPACITY_EXCEEDED" });
   }
 }
 
-async function validateIncludedFiles(zip, manifest) {
+async function validateIncludedFiles(zip, manifest, availableBytes) {
   const hasIncludedFiles = Object.prototype.hasOwnProperty.call(manifest, "included_files");
   if (hasIncludedFiles && !Array.isArray(manifest.included_files)) throw invalidBackupArchive("Manifest included_files is invalid");
 
@@ -1615,8 +1615,8 @@ async function validateIncludedFiles(zip, manifest) {
     }
   }
 
-  // Entry count only: free space matters to a restore, not to reading the archive.
-  assertRestoreCapacity(payloadEntries.map((item) => item.size), Infinity);
+  // Only a restore passes a byte limit; reading the manifest must not depend on free space.
+  assertRestoreCapacity(payloadEntries.map((item) => item.size), availableBytes);
   for (const { entry, key, size } of payloadEntries) {
     await verifyZipEntrySize(entry, expected.get(key)?.size ?? size);
   }
@@ -1645,7 +1645,7 @@ function validatePersistenceMode(manifest, hasSqlitePrimary) {
   return archiveMode;
 }
 
-async function validateBackupArchive(backup, archivePath) {
+async function validateBackupArchive(backup, archivePath, { availableBytes = Infinity } = {}) {
   if (backup.checksum) {
     const checksum = await backupService.calculateFileHash(archivePath);
     if (checksum !== backup.checksum) {
@@ -1693,7 +1693,7 @@ async function validateBackupArchive(backup, archivePath) {
   } else if (manifest.strict_audit_sidecar === true || Object.hasOwn(manifest, "strict_audit_sha256")) {
     throw invalidBackupArchive("Strict audit backup is missing its mandatory sidecar");
   }
-  const archivePayloads = await validateIncludedFiles(zip, manifest);
+  const archivePayloads = await validateIncludedFiles(zip, manifest, availableBytes);
   await attestCiphertextOnlyArchive(zip);
   return { zip, manifest, persistenceMode, archivePayloads };
 }
@@ -3334,9 +3334,8 @@ async function restoreBackup(id, options = {}) {
         .filter((entry) => ["uploads", "temp"].includes(entry.area))
         .map(({ area, folderId, name }) => ({ area, folderId, name })));
     }
-    const { zip, manifest, persistenceMode, archivePayloads } = await validateBackupArchive(backup, archivePath);
-    // Refuse before the pre-restore backup and before inflating anything (zip bomb).
-    assertRestoreCapacity(archivePayloads.map((item) => item.size), availableRestoreBytes(staging.restoreRoot));
+    const { zip, manifest, persistenceMode, archivePayloads } = await validateBackupArchive(backup, archivePath,
+      { availableBytes: availableRestoreBytes(staging.restoreRoot) });
     await options.revalidateAuthorization?.();
     const preRestoreBackupId = crypto.randomUUID();
     coordinator = updateWholeRestoreCoordinator(coordinator, { preRestoreBackupId, persistenceMode });
@@ -3352,6 +3351,8 @@ async function restoreBackup(id, options = {}) {
       selectedBackup: backup,
       preRestoreBackup: preRestore,
     });
+    // The pre-restore backup may have used the space measured before validation.
+    assertRestoreCapacity(archivePayloads.map((item) => item.size), availableRestoreBytes(staging.restoreRoot));
     await extractArchive(zip, restoreDir);
     // Validate the restored primary's strict marker against the only allowed
     // audit sidecar member before preparing any destructive pre-image changes.

@@ -782,12 +782,50 @@ test("manifest inspection ignores free space that only a restore needs, measured
       assert.equal((await restoreService.getBackupManifest(backup.id)).backup_id, backup.id);
       await assert.rejects(
         restoreService.restoreBackup(backup.id, { confirmation: "RESTORE" }),
-        { code: "BACKUP_ARCHIVE_INVALID", message: /restore capacity/ },
+        { code: "RESTORE_CAPACITY_EXCEEDED" },
       );
     } finally {
       fs.statfsSync = statfsSync;
     }
     assert.deepEqual(measured, [path.join(backupService.BACKUPS_DIR, ".restore-tmp")]);
+    assert.equal(fs.readFileSync(jsonPath, "utf8"), "live-json");
+    assert.ok(!restoreService.assertNoPendingWholeRestore().restartRequired);
+  `, {}, 280_000, createManifestFixtureRuntime);
+});
+
+test("issue 392 F220 restore rejects an oversized backup before inflating any payload", () => {
+  runFixture(`
+    const jsonPath = path.join(dataDir, "settings.json");
+    fs.writeFileSync(jsonPath, "backup-json");
+    const backup = await backupService.createBackup({ createdBy: "fixture" });
+    fs.writeFileSync(jsonPath, "live-json");
+    const opened = [];
+    const openFile = unzipper.Open.file;
+    unzipper.Open.file = async (...args) => {
+      const zip = await openFile.apply(unzipper.Open, args);
+      for (const entry of zip.files) {
+        const stream = entry.stream;
+        entry.stream = (...rest) => { opened.push(entry.path); return stream.apply(entry, rest); };
+      }
+      return zip;
+    };
+    fs.statfsSync = () => ({ bavail: 0, bsize: 4096 });
+    await assert.rejects(restoreService.restoreBackup(backup.id, { confirmation: "RESTORE" }), { code: "RESTORE_CAPACITY_EXCEEDED" });
+    assert.deepEqual(opened.filter((name) => name !== "backup-manifest.json"), []);
+    assert.equal(fs.readFileSync(jsonPath, "utf8"), "live-json");
+  `, {}, 280_000, createManifestFixtureRuntime);
+});
+
+test("issue 392 F220 restore measures capacity again after the pre-restore backup", () => {
+  runFixture(`
+    const jsonPath = path.join(dataDir, "settings.json");
+    fs.writeFileSync(jsonPath, "backup-json");
+    const backup = await backupService.createBackup({ createdBy: "fixture" });
+    fs.writeFileSync(jsonPath, "live-json");
+    let measurements = 0;
+    fs.statfsSync = () => ({ bavail: measurements++ ? 0 : 1e9, bsize: 4096 });
+    await assert.rejects(restoreService.restoreBackup(backup.id, { confirmation: "RESTORE" }), { code: "RESTORE_CAPACITY_EXCEEDED" });
+    assert.equal(measurements, 2);
     assert.equal(fs.readFileSync(jsonPath, "utf8"), "live-json");
     assert.ok(!restoreService.assertNoPendingWholeRestore().restartRequired);
   `, {}, 280_000, createManifestFixtureRuntime);
