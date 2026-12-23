@@ -2382,6 +2382,10 @@ function setShareDownloadReceiptCookie(req, res, token) {
   });
 }
 
+// The page submits a real <form> to download. Under no-referrer browsers send
+// "Origin: null" on it; strict-origin keeps the origin and never leaks a path.
+const PUBLIC_SHARE_PAGE_REFERRER_POLICY = "strict-origin";
+
 function renderPublicSharePage(token, scriptNonce, capabilityLanding = false) {
   const safeToken = capabilityLanding ? "" : String(token).replace(/[^a-f0-9]/gi, "");
   const safeCookieId = capabilityLanding ? "" : publicShareTokenDigest(safeToken);
@@ -13691,6 +13695,7 @@ app.get("/share/c", shareRateLimit, (req, res) => {
   const nonce = crypto.randomBytes(16).toString("base64");
   res.setHeader("Content-Security-Policy", APP_CONTENT_SECURITY_POLICY.replace(
     "script-src 'self'", `script-src 'self' 'nonce-${nonce}'`));
+  res.setHeader("Referrer-Policy", PUBLIC_SHARE_PAGE_REFERRER_POLICY);
   res.type("html").send(renderPublicSharePage("", nonce, true));
 });
 
@@ -13965,6 +13970,7 @@ app.get("/share/:token", shareRateLimit, (req, res) => {
 
   const scriptNonce = crypto.randomBytes(16).toString("base64");
   res.setHeader("Content-Security-Policy", APP_CONTENT_SECURITY_POLICY.replace("script-src 'self'", `script-src 'self' 'nonce-${scriptNonce}'`));
+  res.setHeader("Referrer-Policy", PUBLIC_SHARE_PAGE_REFERRER_POLICY);
   res.type("html").send(renderPublicSharePage(shareToken, scriptNonce));
 });
 

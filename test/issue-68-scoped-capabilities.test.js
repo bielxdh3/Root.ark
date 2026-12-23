@@ -1395,7 +1395,9 @@ for (const mode of ["json", "sqlite"]) {
       assert.match(inlineScript, /window\.history\.replaceState\(null, "", "\/share\/c"\)/,
         "landing JS must remove the bearer fragment before contacting the server");
       assert.equal(landing.headers["cache-control"], "no-store");
-      assert.equal(landing.headers["referrer-policy"], "no-referrer");
+      // no-referrer makes browsers send "Origin: null" on the download form POST,
+      // which the same-origin guard rejects. strict-origin never leaks a path.
+      assert.equal(landing.headers["referrer-policy"], "strict-origin");
       const oldCookiePage = await request(port, "/share/c", {
         headers: { cookie: `rootark_share_pwd_${capability.token}=legacyPwd; rootark_share_${capability.token}=legacyViewer` },
       });

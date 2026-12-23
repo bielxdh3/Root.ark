@@ -857,6 +857,9 @@ test("public-share management requires a radio choice before dialog confirmation
 
   assert.equal(dialogs.length, 1);
   assert.match(dialogs[0].content, /Escolha um link para revogar/);
+  // .field-row is a grid that stretches the radio into a full-width ellipse.
+  assert.match(dialogs[0].content, /<label class="checkbox-row" for="managed-share-0">/);
+  assert.match(dialogs[0].content, /<\/strong><br><small>/);
   assert.match(dialogs[0].content, /<input id="managed-share-0" type="radio" name="shareId" value="opaque-id" required>/,
     "native form validation keeps the dialog open until a link is selected");
 });
