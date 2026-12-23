@@ -185,3 +185,31 @@ test("issue 67 quota: a delete carrying a payload is not exempt from the limit",
   assert.equal((await store.put("alice", loaded)).kind, "retention_capacity");
   assert.equal(store.history("alice", "object-1").length, 1);
 });
+
+test("issue 67 quota: a delete's stored record is measured and only a bounded reserve goes past the limit", async (t) => {
+  const store = await openStore(t, { now: 1700000000000 });
+  const first = operation(1, 1);
+  const second = operation(2, 1);
+  assert.equal((await store.put("alice", first)).kind, "stored");
+  assert.equal((await store.put("alice", second)).kind, "stored");
+  // A delete without content whose metadata makes the record larger than the room left.
+  const remove = (index, previous) => protocol.createOperation({
+    operation: "delete", objectId: `object-${index}`, fileId: `file-${index}`, versionId: `version-${index}-2`,
+    operationId: `op-${index}-2`, deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 2, deviceId: "device-a" }, baseRevision: previous.revision,
+    metadata: { path: `${"n".repeat(200)}/${"m".repeat(200)}/f${index}.txt` }, fileKey: key,
+  });
+  const tombstone = remove(1, first);
+  // Stored afterwards: the first version, the tombstone twice, and both copies of the second object.
+  const after = recordBytes(first) + 2 * recordBytes(tombstone) + 2 * recordBytes(second);
+  assert.ok(after > store.maxBytes);
+
+  store.tombstoneReserveBytes = after - store.maxBytes - 1;
+  assert.equal((await store.put("alice", tombstone)).kind, "retention_capacity");
+  assert.equal(store.history("alice", "object-1").length, 1);
+
+  store.tombstoneReserveBytes = after - store.maxBytes;
+  assert.equal((await store.put("alice", tombstone)).kind, "stored", "a delete stays possible at the limit");
+  assert.equal((await store.put("alice", remove(2, second))).kind, "retention_capacity",
+    "deletes cannot grow the account past the reserve");
+});
