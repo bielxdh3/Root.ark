@@ -502,7 +502,12 @@ function pruneObjectHistory(history, times, cutoff, pausedDevices) {
 
 function payloadBytes(records) {
   // Whole serialized records: metadata (repeated in aad and authorization) takes room even for empty files.
-  return records.reduce((total, record) => total + JSON.stringify(record).length, 0);
+  return records.reduce((total, record) => total + Buffer.byteLength(JSON.stringify(record), "utf8"), 0);
+}
+
+function storedBytes(history) {
+  // The newest version is written twice: in `versions` and as the current record in `objects`.
+  return payloadBytes(history) + payloadBytes(history.slice(-1));
 }
 
 // Aggregate limit on the retained records of one account, where `versions` and `times` are the history about to be
@@ -513,7 +518,7 @@ function planByteReclaim(user, objectId, { versions, times }, cutoff, maxBytes) 
   const unchanged = { versions, times, others: [] };
   if (versions.at(-1).tombstone) return unchanged; // Tombstones must stay possible at the limit.
   const others = Object.entries(user.versions).filter(([id]) => id !== objectId);
-  let total = others.reduce((sum, [, history]) => sum + payloadBytes(history), payloadBytes(versions));
+  let total = others.reduce((sum, [, history]) => sum + storedBytes(history), storedBytes(versions));
   const pausedDevices = ownRecord(user, "pausedDevices") || {};
   const reclaim = (history, stored) => {
     const at = [...Array(Math.max(0, history.length - stored.length)).fill(0), ...stored];

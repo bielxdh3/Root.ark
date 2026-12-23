@@ -1919,7 +1919,7 @@ test("issue 67 route: SYNC_RECOVERY_MAX_BYTES caps an account's protected storag
   const previous = process.env.SYNC_RECOVERY_MAX_BYTES;
   const key = crypto.randomBytes(32);
   // One stored record fits, two do not.
-  process.env.SYNC_RECOVERY_MAX_BYTES = String(Math.floor(1.5 * JSON.stringify(createFor(1, key)).length));
+  process.env.SYNC_RECOVERY_MAX_BYTES = String(Math.floor(2.5 * Buffer.byteLength(JSON.stringify(createFor(1, key)), "utf8")));
   t.after(() => {
     if (previous === undefined) delete process.env.SYNC_RECOVERY_MAX_BYTES;
     else process.env.SYNC_RECOVERY_MAX_BYTES = previous;

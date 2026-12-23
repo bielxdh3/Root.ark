@@ -33,9 +33,9 @@ function operation(index, counter, previous = null, kind = previous ? "update" :
   });
 }
 
-// The limit is measured on the stored record, so two of these fit and three do not.
-const recordBytes = (record) => JSON.stringify(record).length;
-const MAX_BYTES = Math.floor(2.5 * recordBytes(operation(1, 1)));
+// The limit is measured on the stored bytes (each current record is kept twice), so two objects fit and three do not.
+const recordBytes = (record) => Buffer.byteLength(JSON.stringify(record), "utf8");
+const MAX_BYTES = Math.floor(4.5 * recordBytes(operation(1, 1)));
 
 async function openStore(t, clock, options = {}) {
   // The atomic registry audits NTFS ACLs, so on Windows it needs a private directory outside tmp.
@@ -99,7 +99,7 @@ test("issue 67 quota: a signed batch past the limit commits neither member", asy
   const destination = operation(1, 1);
   const source = operation(2, 1);
   const signedDestination = await sign(destination);
-  store.maxBytes = Math.floor(2.5 * recordBytes(signedDestination));
+  store.maxBytes = Math.floor(4.5 * recordBytes(signedDestination));
   assert.equal((await store.put("alice", signedDestination)).kind, "stored");
   assert.equal((await store.put("alice", await sign(source))).kind, "stored");
 
@@ -121,6 +121,7 @@ test("issue 67 quota: the written object's own expired versions are reclaimed", 
   const v1 = operation(1, 1);
   const v2 = operation(1, 2, v1);
   const v3 = operation(1, 3, v2);
+  store.maxBytes = Math.floor(3.5 * recordBytes(v1)); // v1, v2 and the current copy fit; v3 does not.
   assert.equal((await store.put("alice", v1)).kind, "stored");
   clock.now += 1;
   assert.equal((await store.put("alice", v2)).kind, "stored");
@@ -140,9 +141,33 @@ test("issue 67 quota: empty files cannot grow the store past the limit", async (
     keyEpoch: "epoch-1", compartmentId: "private", revision: { counter: 1, deviceId: "device-a" },
     metadata: { path: `f${index}.txt`, name: "n".repeat(512), size: 0 }, plaintext: Buffer.alloc(0), fileKey: key,
   });
-  store.maxBytes = Math.floor(2.5 * recordBytes(empty(1)));
+  store.maxBytes = Math.floor(4.5 * recordBytes(empty(1)));
   assert.equal((await store.put("alice", empty(1))).kind, "stored");
   assert.equal((await store.put("alice", empty(2))).kind, "stored");
   assert.equal((await store.put("alice", empty(3))).kind, "retention_capacity",
     "stored metadata counts even when the payload is empty");
+});
+
+const multibyte = () => protocol.createOperation({
+  operation: "create", objectId: "object-1", fileId: "file-1", versionId: "version-1", operationId: "op-1",
+  deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private", revision: { counter: 1, deviceId: "device-a" },
+  metadata: { path: `${"漢".repeat(300)}.txt`, name: `${"漢".repeat(300)}.txt`, size: 0 },
+  plaintext: Buffer.alloc(0), fileKey: key,
+});
+
+test("issue 67 quota: multibyte metadata is measured in the UTF-8 bytes written to disk", async (t) => {
+  const store = await openStore(t, { now: 1700000000000 });
+  const record = multibyte();
+  // Above both stored copies counted in UTF-16 units, below them counted in UTF-8 bytes.
+  store.maxBytes = 2 * JSON.stringify(record).length + 100;
+  assert.ok(store.maxBytes < 2 * Buffer.byteLength(JSON.stringify(record), "utf8"));
+  assert.equal((await store.put("alice", record)).kind, "retention_capacity");
+});
+
+test("issue 67 quota: the stored current copy of an object counts too", async (t) => {
+  const store = await openStore(t, { now: 1700000000000 });
+  const record = operation(1, 1);
+  // Each record is written under both `objects` and `versions`.
+  store.maxBytes = Math.floor(1.5 * recordBytes(record));
+  assert.equal((await store.put("alice", record)).kind, "retention_capacity");
 });
