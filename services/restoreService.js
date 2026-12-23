@@ -1486,7 +1486,9 @@ function assertSafeZipPath(entryPath) {
     throw invalidBackupArchive(`Entrada de controle bloqueada no backup: ${entryPath}`);
   }
   const sensitiveName = path.posix.basename(normalized).toLowerCase();
+  // Backup creation never archives key material under data/, so restore must not plant it.
   if (normalized.includes("data/backups/") || sensitiveName === "server-master.key"
+    || (normalizedFolded.startsWith("data/") && /\.(key|pem|p12)(\/|$)/.test(normalizedFolded))
     || sensitiveName === ".env" || sensitiveName.startsWith(".env.")) {
     throw invalidBackupArchive(`Entrada sensivel bloqueada no backup: ${entryPath}`);
   }
@@ -3299,6 +3301,9 @@ async function restoreBackup(id, options = {}) {
   let mutationStarted = false;
   try {
     const { backup, archivePath } = backupService.getBackupOrThrow(id);
+    if (backup.status && backup.status !== "success") {
+      throw invalidBackupArchive("Backup nao concluido com sucesso nao pode ser restaurado");
+    }
     const staging = restoreExtractionPaths(backup.id, { createRoot: true });
     restoreDir = staging.restoreDir;
     coordinator = persistWholeRestoreCoordinator({ backupId: backup.id, requiredRestartInstances,
@@ -3549,6 +3554,7 @@ module.exports = {
   restoreBackup,
   setCloudStorage,
   validateBackupArchive,
+  assertSafeZipPath,
   validateDatabase,
   recoverDatabaseRollback,
   recoverDatabaseRestore,

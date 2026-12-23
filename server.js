@@ -1550,6 +1550,7 @@ function saveActionHistory(entries) {
 
 const AUDIT_EVENTS = {
   "auth.login.success": { severity: "info" },
+  "auth.logout": { severity: "info" },
   "auth.login.failed": { severity: "warning" },
   "auth.login.blocked": { severity: "warning" },
   "auth.login.rate_limited": { severity: "warning" },
@@ -1594,6 +1595,7 @@ const AUDIT_EVENTS = {
   "backup.failed": { severity: "error" },
   "backup.deleted": { severity: "warning" },
   "backup.downloaded": { severity: "info" },
+  "backup.manifest.viewed": { severity: "info" },
   "backup.restore.started": { severity: "critical" },
   "backup.restore.completed": { severity: "critical" },
   "backup.restore.failed": { severity: "error" },
@@ -7631,6 +7633,19 @@ function getFreshUserManager(req, users) {
   return normalizeUserPermissions(actor).manageUsers ? actor : null;
 }
 
+// A delegated user manager may only hand out permissions they hold themselves.
+function grantsUnheldPermission(actor, permissions, current = {}) {
+  if (actor?.role === "admin") return false;
+  const held = normalizeUserPermissions(actor);
+  const base = getBasePermissions();
+  return Object.entries(permissions || {}).some(([key, value]) => value && !current[key] && !base[key] && !held[key]);
+}
+
+function findUsernameIgnoringCase(users, username) {
+  const wanted = String(username).toLowerCase();
+  return users.find((entry) => String(entry.username).toLowerCase() === wanted);
+}
+
 app.post("/users", authenticate, requirePermission("manageUsers"), async (req, res) => {
   const { username, password, role, permissions } = req.body;
   if (!username || !password) {
@@ -7652,7 +7667,7 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
     return res.status(400).json({ error: "Senha deve ter pelo menos 16 caracteres" });
   }
 
-  if (loadUsers().find((u) => u.username === username)) {
+  if (findUsernameIgnoringCase(loadUsers(), username)) {
     return res.status(409).json({ error: "Usuario ja existe" });
   }
   const passwordHash = await bcrypt.hash(String(password), 10);
@@ -7663,7 +7678,10 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   if (freshActor.role !== "admin" && role === "admin") {
     return res.status(403).json({ error: "Somente administradores podem criar administradores" });
   }
-  if (users.find((u) => u.username === username)) {
+  if (grantsUnheldPermission(freshActor, permissions)) {
+    return res.status(403).json({ error: "Voce so pode conceder permissoes que possui" });
+  }
+  if (findUsernameIgnoringCase(users, username)) {
     return res.status(409).json({ error: "Usuario ja existe" });
   }
 
@@ -7730,6 +7748,9 @@ app.put("/users/:username", authenticate, requirePermission("manageUsers"), asyn
     if (freshActor.role !== "admin" && (req.body.role === "admin" || users[idx].role === "admin")) {
       return res.status(403).json({ error: "Somente administradores podem alterar administradores" });
     }
+  }
+  if (grantsUnheldPermission(users.find((entry) => entry.username === req.user.username), permissions, users[idx].permissions)) {
+    return res.status(403).json({ error: "Voce so pode conceder permissoes que possui" });
   }
   const before = JSON.parse(JSON.stringify(users[idx]));
   const demotedFromAdmin = before.role === "admin" && role && role !== "admin";

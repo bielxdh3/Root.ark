@@ -101,6 +101,8 @@ function hasAuditSidecar(databasePath = getDatabasePath()) {
 
 function getDatabasePath() {
   const configured = process.env.DATABASE_URL || DEFAULT_DATABASE_PATH;
+  // A server connection string would otherwise become a junk local file name.
+  if (/^[a-z][a-z0-9+.-]+:\/\//i.test(configured)) throw new Error("DATABASE_URL must be a SQLite file path");
   return path.resolve(ROOT_DIR, configured);
 }
 
