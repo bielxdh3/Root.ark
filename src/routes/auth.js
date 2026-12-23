@@ -571,9 +571,12 @@ function registerAuthRoutes(app, context) {
     } catch {
       return sensitiveAuthResponse(res).status(503).json({ error: "Sessao nao pode ser revogada agora." });
     }
-    auditLog("auth.logout", getAuditActor(req), { type: "user", id: req.user.username }, "logged_out", "success");
-    res.clearCookie("rootark_session", sessionCookieOptions);
-    res.clearCookie("rootark_csrf", sessionCookieOptions);
+    try {
+      auditLog("auth.logout", getAuditActor(req), { type: "user", id: req.user.username }, "logged_out", "success");
+    } finally {
+      res.clearCookie("rootark_session", sessionCookieOptions);
+      res.clearCookie("rootark_csrf", sessionCookieOptions);
+    }
     res.status(204).end();
   });
 }
