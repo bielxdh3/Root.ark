@@ -525,7 +525,7 @@ O historico retido por conta e limitado por `SYNC_RECOVERY_MAX_BYTES`
 (padrao 268435456 bytes UTF-8 dos registros armazenados,
 incluindo a copia atual de cada objeto). Acima do limite, so versoes
 substituidas antes da janela de retencao sao liberadas; se nao bastar, a escrita
-recebe HTTP 507 `SYNC_RECOVERY_CAPACITY` e nada muda. DELETE continua possivel.
+recebe HTTP 507 `SYNC_RECOVERY_CAPACITY` e nada muda. DELETE sem conteudo continua possivel.
 DELETE grava um tombstone validado com revisao base, rejeitando replay, stale e
 conflitos.
 Ele nao e uma substituicao das rotas existentes de upload.

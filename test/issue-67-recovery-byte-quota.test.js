@@ -171,3 +171,17 @@ test("issue 67 quota: the stored current copy of an object counts too", async (t
   store.maxBytes = Math.floor(1.5 * recordBytes(record));
   assert.equal((await store.put("alice", record)).kind, "retention_capacity");
 });
+
+test("issue 67 quota: a delete carrying a payload is not exempt from the limit", async (t) => {
+  const store = await openStore(t, { now: 1700000000000 });
+  const first = operation(1, 1);
+  assert.equal((await store.put("alice", first)).kind, "stored");
+  const loaded = protocol.createOperation({
+    operation: "delete", objectId: "object-1", fileId: "file-1", versionId: "version-1-2", operationId: "op-1-2",
+    deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 2, deviceId: "device-a" }, baseRevision: first.revision,
+    metadata: { path: "f1.txt" }, plaintext: Buffer.alloc(64 * 1024, 7), fileKey: key,
+  });
+  assert.equal((await store.put("alice", loaded)).kind, "retention_capacity");
+  assert.equal(store.history("alice", "object-1").length, 1);
+});

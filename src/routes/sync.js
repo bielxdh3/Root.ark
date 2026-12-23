@@ -29,6 +29,8 @@ const MAX_REQUEST_BYTES = 9 * 1024 * 1024;
 const MAX_CIPHERTEXT_BYTES = 8 * 1024 * 1024;
 // Per account. Every account shares one JSON store, which cannot outgrow V8's maximum string (~512 MiB).
 const DEFAULT_RECOVERY_MAX_BYTES = 256 * 1024 * 1024;
+// Clients send `{}` with a delete; a larger payload is content and counts like any write.
+const MAX_EXEMPT_TOMBSTONE_CHARS = 64;
 const WINDOWS_RENAME_MAX_ATTEMPTS = 3;
 const WINDOWS_RENAME_RETRY_DELAY_MS = 10;
 const SYNC_LOCK_WAIT_MS = 2000;
@@ -516,7 +518,9 @@ function storedBytes(history) {
 // pre-window checkpoint and newer versions, and paused-device versions stay.
 function planByteReclaim(user, objectId, { versions, times }, cutoff, maxBytes) {
   const unchanged = { versions, times, others: [] };
-  if (versions.at(-1).tombstone) return unchanged; // Tombstones must stay possible at the limit.
+  const newest = versions.at(-1);
+  // Tombstones must stay possible at the limit.
+  if (newest.tombstone && (newest.ciphertext?.length || 0) <= MAX_EXEMPT_TOMBSTONE_CHARS) return unchanged;
   const others = Object.entries(user.versions).filter(([id]) => id !== objectId);
   let total = others.reduce((sum, [, history]) => sum + storedBytes(history), storedBytes(versions));
   const pausedDevices = ownRecord(user, "pausedDevices") || {};
