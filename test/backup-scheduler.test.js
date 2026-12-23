@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { parseBackupTime, scheduleAutomaticBackups } = require("../services/backupScheduler");
+const { manualBackupEnv } = require("./support/manual-backup-env");
 
 test("scheduler validates time and preserves explicit UTC scheduling", async (t) => {
   for (const [value, expected] of [["03:00", { hour: 3, minute: 0 }], ["23:59", { hour: 23, minute: 59 }], ["24:00", null], ["03:60", null], ["3:00", null], ["bad", null]]) {
@@ -54,4 +55,17 @@ test("scheduler validates time and preserves explicit UTC scheduling", async (t)
     assert.equal(scheduleAutomaticBackups({ env: { BACKUP_TIMEZONE: "America/Cuiaba" }, cron: { schedule: (_expr, _callback, received) => { options = received; return task; } }, createBackup: async () => {} }), task);
     task.stop(); assert.equal(options.timezone, "America/Cuiaba"); assert.equal(stopped, true);
   });
+});
+
+// A spawned server inherits the 03:00 UTC default, so a test running across that minute got a second
+// archive in its sandbox. Fixtures that count archives must not register the schedule at all.
+test("manual-backup fixtures never register the automatic schedule", () => {
+  const expressions = [];
+  const cron = { schedule: (expression) => { expressions.push(expression); return { stop() {} }; } };
+  const task = scheduleAutomaticBackups({ env: {}, cron, createBackup: async () => {} });
+  assert.deepEqual(expressions, ["0 3 * * *"]);
+  task.stop();
+  const env = manualBackupEnv({ BACKUP_AUTO_ENABLED: "true", BACKUP_TIME: "03:00" });
+  assert.equal(scheduleAutomaticBackups({ env, cron, createBackup: async () => {} }), null);
+  assert.equal(expressions.length, 1);
 });
