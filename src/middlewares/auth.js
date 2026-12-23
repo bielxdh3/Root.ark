@@ -1,3 +1,4 @@
+const { readSessionCutoff } = require("../services/sessionCutoff");
 const MAX_TOKEN_LENGTH = 4096;
 const MAX_FUTURE_IAT_SECONDS = 300;
 const JWT_VERIFY_OPTIONS = { algorithms: ["HS256"] };
@@ -24,6 +25,8 @@ function verifyClaims(jwt, token, jwtSecret) {
   const claims = jwt.verify(token, jwtSecret, JWT_VERIFY_OPTIONS);
   if (!claims || typeof claims.username !== "string" || !claims.username.trim() || !Number.isInteger(claims.sessionVersion) || claims.sessionVersion < 0) throw new Error("invalid claims");
   if (Number.isFinite(claims.iat) && claims.iat > Math.floor(Date.now() / 1000) + MAX_FUTURE_IAT_SECONDS) throw new Error("future token");
+  const cutoff = readSessionCutoff();
+  if (cutoff && !(claims.iat > cutoff)) throw new Error("revoked by restore");
   return claims;
 }
 
