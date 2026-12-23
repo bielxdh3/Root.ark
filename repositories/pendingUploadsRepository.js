@@ -1,11 +1,12 @@
 const { getDb } = require("../db");
-const { ensureFolderId, ensureRootFolder, jsonStringify, nowIso, runWrite, safeJsonParse, splitStorageKey, basename } = require("./repositoryUtils");
+const { ensureFolderId, ensureRootFolder, jsonStringify, nowIso, runWrite, parseRowObject, splitStorageKey, basename } = require("./repositoryUtils");
 
-function loadPendingUploads() {
+function loadPendingUploads({ strict = false } = {}) {
   const rows = getDb().prepare("SELECT id, file_name, original_name, folder_id, uploaded_by, uploaded_at, size, metadata_json FROM pending_uploads").all();
   const entries = {};
   for (const row of rows) {
-    const metadata = safeJsonParse(row.metadata_json, {});
+    // Legacy rows name their uploader only in metadata; strict readers cannot lose it.
+    const metadata = parseRowObject(row.metadata_json, { strict: strict && !row.uploaded_by });
     entries[row.id] = {
       ...metadata,
       fileName: row.file_name,

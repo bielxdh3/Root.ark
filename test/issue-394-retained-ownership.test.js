@@ -280,3 +280,37 @@ test("a username that is not text is refused", { timeout: 300_000 }, async (t) =
     assert.equal(response.status, 400, `${JSON.stringify(username)}: ${response.body}`);
   }
 });
+
+// Legacy rows keep the owner only in metadata_json, with the ownership column empty.
+test("a deleted username is not recreated while a legacy SQLite row's owner cannot be parsed", { timeout: 600_000 }, async (t) => {
+  const [fileName, build] = RETAINED["file ownership"];
+  const server = await startServer(t, fileName, build, "true", "false");
+  await createAndDelete(server);
+  const Database = require("better-sqlite3");
+  const run = (sql, ...params) => {
+    const db = new Database(path.join(server.data, "rootark.sqlite"));
+    try { db.prepare(sql).run(...params); } finally { db.close(); }
+  };
+  run("INSERT OR IGNORE INTO folders (id, name, created_at, updated_at, is_root) VALUES ('root', 'Root', 'x', 'x', 1)");
+  for (const [table, field, insert] of [
+    ["public_links", "createdBy", `INSERT INTO public_links (token, folder_id, file_name, created_at, expires_at, metadata_json)
+      VALUES ('${"b".repeat(48)}', 'root', 'row.bin', 'x', '2999-01-01T00:00:00.000Z', ?)`],
+    ["pending_uploads", "uploadedBy", `INSERT INTO pending_uploads (id, file_name, folder_id, uploaded_at, metadata_json)
+      VALUES ('root/row.bin', 'row.bin', 'root', 'x', ?)`],
+  ]) {
+    for (const corrupt of ["{", "null", "[]"]) {
+      run(insert, corrupt);
+      await assertRecreationUnconfirmed(server, `${table} ${corrupt}`);
+      run(`DELETE FROM ${table}`);
+    }
+    run(insert, JSON.stringify({ [field]: "agent" }));
+    const refused = await server.createUser("agent");
+    assert.equal(refused.status, 409, `${table} metadata owner: ${refused.body}`);
+    run(`DELETE FROM ${table}`);
+  }
+  // With the owner in its column, unrelated corrupt metadata leaves ownership known.
+  run(`INSERT INTO pending_uploads (id, file_name, folder_id, uploaded_by, uploaded_at, metadata_json)
+    VALUES ('root/row.bin', 'row.bin', 'root', 'admin', 'x', '{')`);
+  const created = await server.createUser("agent");
+  assert.equal(created.status, 201, created.body);
+});

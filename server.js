@@ -881,7 +881,7 @@ function isStoreMissing(file, strict) {
 function loadPendingUploads({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
-      const entries = pendingUploadsRepository.loadPendingUploads();
+      const entries = pendingUploadsRepository.loadPendingUploads({ strict });
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
       console.error("Falha ao ler uploads pendentes do SQLite:", error.message);
@@ -1416,7 +1416,7 @@ function writePublicLinksJson(entries) {
 function loadPublicLinks({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
-      const entries = publicLinksRepository.loadPublicLinks();
+      const entries = publicLinksRepository.loadPublicLinks({ strict });
       if (!shouldReadJsonFallback() || isStoreMissing(PUBLIC_LINKS_FILE, strict)) return entries;
 
       let fallbackEntries;
