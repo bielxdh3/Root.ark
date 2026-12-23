@@ -7,6 +7,7 @@ const SAFE_BACKUP_CLIENT_MESSAGES = Object.freeze({
   BACKUP_LOCKED: "Ja existe uma operacao de backup ou restauracao em andamento. Tente novamente.",
   RESTORE_CONFIRMATION_INVALID: "Confirmacao invalida. Digite RESTORE para restaurar.",
   RESTORE_RESTART_REQUIRED: "Reinicie todas as instancias do servidor antes de iniciar outro restore",
+  RESTORE_CAPACITY_EXCEEDED: "Espaco livre insuficiente para restaurar este backup.",
   PROVIDER_INVENTORY_UNKNOWN: "Cloud provider inventory is unknown after restore; reconciliation is required",
   BACKUP_PROVIDER_BASELINE_UNRESOLVED: "Backup is the unresolved provider inventory baseline and cannot be deleted",
 });
@@ -232,6 +233,7 @@ function registerBackupRoutes(app, context) {
           PROVIDER_INVENTORY_UNKNOWN: 400,
           RESTORE_CONFIRMATION_INVALID: 400,
           RESTORE_RESTART_REQUIRED: 400,
+          RESTORE_CAPACITY_EXCEEDED: 507,
         }, {
           BACKUP_ARCHIVE_INVALID: "Nao foi possivel validar o arquivo do backup.",
           SYNC_ATTESTATION_FAILED: "Nao foi possivel validar o arquivo do backup.",

@@ -735,7 +735,7 @@ test("backup recovery stays blocked after an in-flight action returns a structur
     const html = fs.readFileSync(path.join(__dirname, "..", "public", page), "utf8");
     assert.match(html, new RegExp(`rootark-management\\.js\\?v=20`));
   }
-  assert.match(fs.readFileSync(path.join(__dirname, "..", "public", "service-worker.js"), "utf8"), /rootark-public-shell-v28/);
+  assert.match(fs.readFileSync(path.join(__dirname, "..", "public", "service-worker.js"), "utf8"), /rootark-public-shell-v29/);
   const listeners = new Map();
   const buttons = [{ disabled: false }, { disabled: false }, { disabled: false }];
   const target = {
@@ -882,6 +882,8 @@ test("service worker caches only the public shell and bypasses protected paths",
   caches.get("rootark-public-shell-v26").set("https://rootark.test/index.html", cacheValue("stale workspace entry point"));
   caches.get("rootark-public-shell-v26").set("https://rootark.test/client/rootark-workspace.js", cacheValue("stale upload session protocol"));
   caches.get("rootark-public-shell-v27").set("https://rootark.test/client/rootark-workspace.js", cacheValue("stale share dialog"));
+  caches.get("rootark-public-shell-v27").set("https://rootark.test/index.html", cacheValue("stale index html v27"));
+  caches.set("rootark-public-shell-v28", new Map([["https://rootark.test/client/rootark-workspace.js", cacheValue("v28 without the share link fix")]]));
   let skippedWaiting = 0;
   let claimedClients = 0;
   let online = true;
@@ -923,9 +925,9 @@ test("service worker caches only the public shell and bypasses protected paths",
       return cacheValue("network:" + pathname);
     },
   };
-  assert.match(source, /const CACHE_NAME = "rootark-public-shell-v28";/, "the capability share controls evict the previously cached shell");
+  assert.match(source, /const CACHE_NAME = "rootark-public-shell-v29";/, "the capability share controls evict the previously cached shell");
   const pageAssets = {
-    "index.html": [["rootark-api.js", 17], ["rootark-workspace.js", 21], ["rootark-ui.js", 17]],
+    "index.html": [["rootark-api.js", 17], ["rootark-workspace.js", 22], ["rootark-ui.js", 17]],
     "admin.html": [["rootark-api.js", 17], ["rootark-management.js", 20], ["rootark-ui.js", 17]],
     "audit.html": [["rootark-api.js", 17], ["rootark-management.js", 20], ["rootark-ui.js", 17]],
     "backups.html": [["rootark-api.js", 17], ["rootark-management.js", 20], ["rootark-ui.js", 17]],
@@ -945,22 +947,22 @@ test("service worker caches only the public shell and bypasses protected paths",
   handlers.install({ waitUntil: (promise) => { installWait = promise; } });
   await installWait;
   assert.equal(skippedWaiting, 1, "a new worker must activate without waiting for old tabs to close");
-  assert.ok(caches.get("rootark-public-shell-v28").has("https://rootark.test/"));
-  assert.ok(caches.get("rootark-public-shell-v28").has("https://rootark.test/client/rootark-api.js"));
-  assert.equal(caches.get("rootark-public-shell-v28").has("https://rootark.test/login.html"), false);
-  assert.equal(caches.get("rootark-public-shell-v28").has("https://rootark.test/client/rootark-login.js"), false);
-  assert.ok(caches.get("rootark-public-shell-v28").has("https://rootark.test/client/rootark-workspace.js"));
-  assert.ok(caches.get("rootark-public-shell-v28").has("https://rootark.test/client/rootark-bootstrap.js"));
-  assert.ok(caches.get("rootark-public-shell-v28").has("https://rootark.test/client/rootark-protected-index.js"));
-  assert.ok(caches.get("rootark-public-shell-v28").has("https://rootark.test/client/rootark-offline-queue.js"));
-  assert.ok(caches.get("rootark-public-shell-v28").has("https://rootark.test/client/rootark-protected-session.js"));
-  assert.ok(caches.get("rootark-public-shell-v28").has("https://rootark.test/client/rootark-ui.js"));
-  assert.equal([...caches.get("rootark-public-shell-v28").keys()].some((asset) => /^https:\/\/rootark\.test\/(?:auth|api|files|preview|sync|encrypted|groups|folders)(?:\/|$)/i.test(new URL(asset).pathname)), false);
+  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/"));
+  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-api.js"));
+  assert.equal(caches.get("rootark-public-shell-v29").has("https://rootark.test/login.html"), false);
+  assert.equal(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-login.js"), false);
+  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-workspace.js"));
+  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-bootstrap.js"));
+  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-protected-index.js"));
+  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-offline-queue.js"));
+  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-protected-session.js"));
+  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-ui.js"));
+  assert.equal([...caches.get("rootark-public-shell-v29").keys()].some((asset) => /^https:\/\/rootark\.test\/(?:auth|api|files|preview|sync|encrypted|groups|folders)(?:\/|$)/i.test(new URL(asset).pathname)), false);
   for (const requestPath of ["/login.html?returnTo=%2Ffiles", "/client/rootark-login.js?v=17"]) {
     let fetchResponse;
     handlers.fetch({ request: { method: "GET", url: "https://rootark.test" + requestPath }, respondWith: (promise) => { fetchResponse = promise; } });
     assert.ok(fetchResponse, requestPath + " must not fall through to an old cached version");
-    assert.equal((await fetchResponse).asset, "network:" + new URL(requestPath, "https://rootark.test").pathname, "v27 must not read stale login content from older caches");
+    assert.equal((await fetchResponse).asset, "network:" + new URL(requestPath, "https://rootark.test").pathname, "v28 must not read stale login content from older caches");
     online = false;
     let offlineResponse;
     handlers.fetch({ request: { method: "GET", url: "https://rootark.test" + requestPath }, respondWith: (promise) => { offlineResponse = promise; } });
@@ -972,7 +974,7 @@ test("service worker caches only the public shell and bypasses protected paths",
   let activateWait;
   handlers.activate({ waitUntil: (promise) => { activateWait = promise; } });
   await activateWait;
-  assert.deepEqual([...caches.keys()], ["rootark-public-shell-v28"], "activation must evict old v26 workspace upload protocol and prior shell caches");
+  assert.deepEqual([...caches.keys()], ["rootark-public-shell-v29"], "activation must evict the v28 and older shell caches");
   assert.equal(claimedClients, 1, "new worker must claim already open pages");
   const shellPages = ["index.html", "login.html", "dashboard.html", "audit.html", "admin.html", "backups.html"];
   const versionedAssets = [...new Set(shellPages.flatMap((page) => {
@@ -983,7 +985,7 @@ test("service worker caches only the public shell and bypasses protected paths",
     let response;
     handlers.fetch({ request: { method: "GET", url: "https://rootark.test" + asset }, respondWith: (promise) => { response = promise; } });
     const canonicalUrl = new URL(asset, "https://rootark.test");
-    const publicShellCache = caches.get("rootark-public-shell-v28");
+    const publicShellCache = caches.get("rootark-public-shell-v29");
     if (!publicShellCache.has(canonicalUrl.origin + canonicalUrl.pathname)) {
       // A script or stylesheet referenced by a page is not automatically
       // public-shell material. In particular, the opt-in authenticated ZK
