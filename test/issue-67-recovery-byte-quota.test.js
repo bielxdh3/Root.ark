@@ -51,6 +51,57 @@ async function openStore(t, clock, options = {}) {
   }).open();
 }
 
+async function reopenStore(store) {
+  return new SyncObjectStore(store.filePath, {
+    burstGuard: store.burstGuard,
+    retentionMs: store.retentionMs,
+    now: store.now,
+    atomicDeviceRegistry: store.atomicDeviceRegistry,
+    maxBytes: store.maxBytes,
+    tombstoneReserveBytes: store.tombstoneReserveBytes,
+  }).open();
+}
+
+async function seedExpiredAccountHistories(store, clock, count, pendingAuditCount = 0) {
+  const state = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
+  const user = { objects: {}, versions: {}, revisions: {}, seen: {}, versionTimes: {} };
+  const targets = new Map();
+  const recoveryAuditOutbox = {};
+  let bytesBefore = 0;
+  let reclaimableBytes = 0;
+  for (let index = 1; index <= count; index += 1) {
+    const first = operation(index, 1);
+    const second = operation(index, 2, first);
+    user.objects[first.objectId] = second;
+    user.versions[first.objectId] = [first, second];
+    user.revisions[first.objectId] = second.revision;
+    user.seen[first.operationId] = true;
+    user.seen[second.operationId] = true;
+    user.versionTimes[first.objectId] = [clock.now - 2, clock.now - 1];
+    bytesBefore += recordBytes(first) + 2 * recordBytes(second);
+    reclaimableBytes += recordBytes(first);
+    if (index <= 2) targets.set(index, { first, second });
+  }
+  for (let index = 1; index <= pendingAuditCount; index += 1) {
+    const id = crypto.randomUUID();
+    recoveryAuditOutbox[id] = {
+      id,
+      timestamp: new Date(clock.now).toISOString(),
+      eventType: "sync.recovery.expired",
+      username: "prior-account",
+      role: null,
+      deviceId: "device-a",
+      action: "expire",
+      result: "success",
+      details: { objectId: `prior-object-${index}`, versionCount: 1 },
+    };
+  }
+  state.users.alice = user;
+  state.recoveryAuditOutbox = recoveryAuditOutbox;
+  await fsp.writeFile(store.filePath, JSON.stringify(state));
+  return { bytesBefore, reclaimableBytes, targets };
+}
+
 test("issue 67 quota: a write past the account byte limit is refused and keeps every version", async (t) => {
   const clock = { now: 1700000000000 };
   const store = await openStore(t, clock);
@@ -70,6 +121,104 @@ test("issue 67 quota: a write past the account byte limit is refused and keeps e
     "a tombstone adds no payload and stays possible at the limit");
   assert.equal(store.history("alice", "object-1")[0].versionId, first.versionId);
   assert.equal((await store.put("bob", operation(3, 1))).kind, "stored", "the limit is per account");
+});
+
+test("issue 67 quota: reduced-account cleanup continues when the recovery-audit outbox has one slot", async (t) => {
+  const clock = { now: 1700000000000 };
+  let store = await openStore(t, clock, { maxBytes: Number.MAX_SAFE_INTEGER });
+  const objectCount = 3;
+  const pendingAuditCount = 4095;
+  const seeded = await seedExpiredAccountHistories(store, clock, objectCount, pendingAuditCount);
+  store = await reopenStore(store);
+  assert.equal(store.pendingRecoveryAudits().length, pendingAuditCount);
+  clock.now += RETENTION_MS + 1;
+  const input = operation(objectCount + 1, 1);
+  store.maxBytes = seeded.bytesBefore - seeded.reclaimableBytes + 2 * recordBytes(input);
+
+  const delivered = [];
+  const auditLog = (_eventType, _actor, _target, _action, _result, details, { id }) => {
+    delivered.push({ id, objectId: details.objectId });
+    return id;
+  };
+  const result = await store.put("alice", input, { auditLog });
+  assert.equal(result.kind, "stored");
+  await store.deliverRecoveryAudits(auditLog);
+
+  const state = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
+  assert.equal(Object.values(state.users.alice.versions).every((history) => history.length === 1), true,
+    "each expired first version may be reclaimed while its latest pre-window checkpoint stays");
+  assert.equal(store.history("alice", input.objectId)[0].versionId, input.versionId);
+  assert.equal(delivered.length, pendingAuditCount + objectCount);
+  assert.equal(new Set(delivered.map((event) => event.objectId)).size, pendingAuditCount + objectCount);
+  assert.equal((await store.pendingRecoveryAudits()).length, 0);
+});
+
+test("issue 67 quota: signed batch recovery drains audit batches before its atomic client commit", async (t) => {
+  const clock = { now: 1700000000000 };
+  let store = await openStore(t, clock, {
+    atomicDeviceRegistry: true,
+    maxBytes: Number.MAX_SAFE_INTEGER,
+  });
+  const signer = crypto.generateKeyPairSync("ed25519");
+  const publicKey = signer.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
+  await store.enrollDevice({ username: "alice", deviceId: "device-a", publicKey, expectedEpoch: 0 });
+  const objectCount = 3;
+  const pendingAuditCount = 4095;
+  const seeded = await seedExpiredAccountHistories(store, clock, objectCount, pendingAuditCount);
+  store = await reopenStore(store);
+  assert.equal(store.pendingRecoveryAudits().length, pendingAuditCount);
+  const first = seeded.targets.get(1).second;
+  const second = seeded.targets.get(2).second;
+  clock.now += RETENTION_MS + 1;
+  const deletedInput = protocol.createOperation({
+    operation: "delete", objectId: first.objectId, fileId: first.fileId,
+    versionId: "version-1-3", operationId: "op-delete-1-3", deviceId: "device-a",
+    keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 3, deviceId: "device-a" }, baseRevision: first.revision,
+    metadata: { path: first.metadata.path }, fileKey: key,
+  });
+  const movedInput = protocol.createOperation({
+    operation: "move", objectId: second.objectId, fileId: second.fileId,
+    versionId: "version-2-3", operationId: "op-move-2-3", deviceId: "device-a",
+    keyEpoch: "epoch-1", compartmentId: "private",
+    revision: { counter: 3, deviceId: "device-a" }, baseRevision: second.revision,
+    metadata: { path: first.metadata.path, sourcePath: second.metadata.path },
+    plaintext: Buffer.from("disposable replacement"), fileKey: key,
+  });
+  const sign = async (input) => ({ ...input, authorization: await createAuthorizationProof(input, {
+    username: "alice", publicKey, privateKey: signer.privateKey, expiresAt: Date.now() + 60000,
+  }) });
+  const inputs = await Promise.all([sign(deletedInput), sign(movedInput)]);
+  store.maxBytes = seeded.bytesBefore - seeded.reclaimableBytes
+    + 2 * recordBytes(inputs[0]) - recordBytes(first)
+    + 2 * recordBytes(inputs[1]) - recordBytes(second);
+
+  await assert.rejects(store.putSignedBatch("alice", inputs, {
+    auditLog: () => false,
+  }), { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
+  const afterAuditFailure = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
+  assert.equal(afterAuditFailure.users.alice.objects[first.objectId].versionId, first.versionId);
+  assert.equal(afterAuditFailure.users.alice.objects[second.objectId].versionId, second.versionId);
+  assert.equal(afterAuditFailure.users.alice.seen[inputs[0].operationId], undefined);
+  assert.equal(afterAuditFailure.users.alice.seen[inputs[1].operationId], undefined);
+  assert.equal(Object.keys(afterAuditFailure.recoveryAuditOutbox).length, 4096);
+
+  const delivered = [];
+  const auditLog = (_eventType, _actor, _target, _action, _result, details, { id }) => {
+    delivered.push({ id, objectId: details.objectId });
+    return id;
+  };
+  const records = await store.putSignedBatch("alice", inputs, { auditLog });
+  assert.equal(records.length, 2);
+  assert.equal(store.history("alice", first.objectId).at(-1).versionId, inputs[0].versionId);
+  assert.equal(store.history("alice", second.objectId).at(-1).versionId, inputs[1].versionId);
+  assert.equal(store.readSnapshot().users.alice.seen[inputs[0].operationId], true);
+  assert.equal(store.readSnapshot().users.alice.seen[inputs[1].operationId], true);
+  await store.deliverRecoveryAudits(auditLog);
+
+  assert.equal(delivered.length, pendingAuditCount + objectCount);
+  assert.equal(new Set(delivered.map((event) => event.objectId)).size, pendingAuditCount + objectCount);
+  assert.equal((await store.pendingRecoveryAudits()).length, 0);
 });
 
 test("issue 67 quota: expired superseded versions are reclaimed, audited, and the checkpoint survives", async (t) => {
