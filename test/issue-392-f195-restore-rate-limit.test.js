@@ -70,6 +70,7 @@ test("issue 392 F195 applies API rate limits before creating restore request lea
 
 test("issue 392 F195 rate-limits the development protected-file lab route", async (t) => {
   assert.equal(shouldSkipApiRequestRateLimit({ method: "POST", path: "/upload-chunk" }), true);
+  assert.equal(shouldSkipApiRequestRateLimit({ method: "POST", path: "/auth/logout" }), true);
   const app = express();
   app.use(rateLimit({
     windowMs: 60_000,

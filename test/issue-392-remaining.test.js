@@ -6,25 +6,14 @@ const crypto = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
-const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
+const { waitForFixtureListen, stop } = require("./support/realtime-server-readiness");
 
 const ROOT = path.resolve(__dirname, "..");
-
-function getUnusedPort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address();
-      probe.close((error) => error ? reject(error) : resolve(port));
-    });
-  });
-}
 
 function request(port, requestPath, { method = "GET", headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
@@ -38,31 +27,24 @@ function request(port, requestPath, { method = "GET", headers = {}, body } = {})
   });
 }
 
-async function startServer(t, users) {
+async function startServer(t, users, extraEnv = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-392-remaining-"));
   fs.mkdirSync(path.join(cwd, "data"));
   fs.writeFileSync(path.join(cwd, "data", "users.json"), JSON.stringify(users));
   fs.symlinkSync(path.join(ROOT, "public"), path.join(cwd, "public"), "junction");
-  const port = await getUnusedPort();
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], {
     cwd,
-    env: { ...process.env, PORT: String(port), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") },
-    stdio: "ignore",
+    env: { ...process.env, ...extraEnv, PORT: "0", DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", JWT_SECRET: crypto.randomBytes(48).toString("base64url") },
+    stdio: ["ignore", "pipe", "ignore"],
     windowsHide: true,
   });
   t.after(async () => {
-    if (child.exitCode === null) await new Promise((resolve) => { child.once("exit", resolve); child.kill(); });
-    fs.rmSync(cwd, { recursive: true, force: true });
+    try { await stop(child); } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
   });
-  const deadline = Date.now() + 15_000;
-  for (;;) {
-    try { await request(port, "/login.html"); break; } catch (error) {
-      if (Date.now() > deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
+  const port = await waitForFixtureListen(child, 0, t.signal);
   const origin = `http://127.0.0.1:${port}`;
   return {
+    port,
     async login(username, password) {
       const body = JSON.stringify({ username, password });
       const res = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, body });
@@ -117,6 +99,28 @@ test("F002/F187/F193: user delegation, audit trail and audit filters", { timeout
   assert.equal((await admin("GET", "/audit/logs?startDate=not-a-date")).status, 400);
   assert.equal((await admin("GET", "/audit/logs?endDate=2026-13-45")).status, 400);
   assert.equal((await admin("GET", "/audit/logs?startDate=2020-01-01&endDate=2099-01-01")).status, 200);
+});
+
+test("F187: logout stays available and revokes its session after the IP auth budget is exhausted", { timeout: 60_000 }, async (t) => {
+  const password = crypto.randomBytes(24).toString("base64url");
+  const hash = bcrypt.hashSync(password, 10);
+  const server = await startServer(t, [
+    { username: "delegate", password: hash, role: "user", permissions: {}, sessionVersion: 0 },
+  ], { AUTH_RATE_LIMIT_MAX: "1000", API_RATE_LIMIT_MAX: "600", ROUTE_RATE_LIMIT_WINDOW_MS: "900000" });
+  const session = await server.login("delegate", password);
+  const body = JSON.stringify({ username: "", password: "" });
+  const loginAttempt = () => request(server.port, "/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+    body,
+  });
+
+  for (let count = 0; count < 599; count += 1) {
+    assert.equal((await loginAttempt()).status, 400);
+  }
+  assert.equal((await loginAttempt()).status, 429);
+  assert.equal((await session("POST", "/auth/logout")).status, 204);
+  assert.equal((await session("POST", "/auth/logout")).status, 401);
 });
 
 // Runs restore code in a throwaway working directory, never against repository data.

@@ -220,13 +220,15 @@ function registerAuthRoutes(app, context) {
 
   // Bounds every route here before it authenticates or touches storage; the stricter login/TOTP
   // attempt limits still apply inside the handlers.
-  const authRouteRateLimit = rateLimit({
+  const createAuthRouteRateLimit = () => rateLimit({
     windowMs: 60_000,
     limit: 600,
     standardHeaders: false,
     legacyHeaders: false,
     message: { error: "Muitas solicitações. Tente novamente mais tarde." },
   });
+  const authRouteRateLimit = createAuthRouteRateLimit();
+  const logoutRouteRateLimit = createAuthRouteRateLimit();
   // Retain a separate budget for login attempts and for each presented session.
   const authLimit = process.env.AUTH_RATE_LIMIT_MAX === undefined ? 300 : Number(process.env.AUTH_RATE_LIMIT_MAX);
   if (!Number.isSafeInteger(authLimit) || authLimit <= 0 || authLimit > 1_000_000) {
@@ -558,7 +560,7 @@ function registerAuthRoutes(app, context) {
     });
   });
 
-  app.post("/auth/logout", authRouteRateLimit, logoutRateLimit, authenticate, (req, res) => {
+  app.post("/auth/logout", logoutRouteRateLimit, logoutRateLimit, authenticate, (req, res) => {
     try {
       const users = loadUsers({ failOnDatabaseError: true, allowJsonFallback: false });
       const user = users.find((entry) => entry.username === req.user.username);
