@@ -183,8 +183,12 @@ test("backup and restore stay in the child runtime root", { timeout: 45_000 }, a
   await stopChild();
   child = spawn(process.execPath, [SERVER], { cwd: sandbox, env: childEnv, stdio: "ignore", windowsHide: true });
   assert.equal((await waitForServer(port)).status, 200);
-  assert.equal((await request(port, "/backups", { headers: { cookie: manager.cookie } })).status, 200);
-  const removed = await request(port, `/backups/${backup.id}`, { method: "DELETE", headers: headers(port, manager) });
+  // F221: sessions issued before the restore are revoked; sign in again.
+  assert.equal((await request(port, "/backups", { headers: { cookie: manager.cookie } })).status, 401);
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  const relogged = await login(port, "manager", password);
+  assert.equal((await request(port, "/backups", { headers: { cookie: relogged.cookie } })).status, 200);
+  const removed = await request(port, `/backups/${backup.id}`, { method: "DELETE", headers: headers(port, relogged) });
   assert.equal(removed.status, 400, removed.body);
   assert.match(JSON.parse(removed.body).error, /unresolved provider inventory baseline/i);
   assert.equal(fs.existsSync(archivePath), true, "the selected baseline remains available until provider reconciliation completes");
