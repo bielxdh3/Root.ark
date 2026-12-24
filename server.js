@@ -2083,6 +2083,7 @@ function createAuditLogRecord(eventType, actor, target, action, result, details 
     result: result === "failure" || result === "partial" ? result : "success",
     details: sanitizeAuditValue(details),
   };
+  return log;
 }
 
 function auditLog(eventType, actor, target, action, result, details = {}, options = {}) {
