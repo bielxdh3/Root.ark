@@ -20,8 +20,9 @@ test("audit event filter offers documented backup events without removing existi
   const options = (markup) => Array.from(markup.matchAll(/<option value="([^"]*)">([^<]+)<\/option>/g), (match) => [match[1], match[2]]);
   const backupOptions = options(group[1]);
   assert.equal(documented.length, 7);
-  assert.deepEqual(backupOptions.map(([value]) => value), documented);
-  assert.deepEqual(backupOptions.map(([, label]) => label), [
+  const documentedOptions = backupOptions.filter(([value]) => value !== "backup.manifest.viewed");
+  assert.deepEqual(documentedOptions.map(([value]) => value), documented);
+  assert.deepEqual(documentedOptions.map(([, label]) => label), [
     "Backup criado", "Falha no backup", "Backup excluído", "Backup baixado",
     "Restauração iniciada", "Restauração concluída", "Falha na restauração",
   ]);
@@ -30,6 +31,7 @@ test("audit event filter offers documented backup events without removing existi
     ["", "Todos os eventos"],
     ["auth.login.success", "Login bem-sucedido"],
     ["auth.login.failed", "Login falho"],
+    ["auth.logout", "Sessão encerrada"],
     ["file.upload", "Envio de arquivo"],
     ["file.download", "Download"],
     ["file.delete", "Exclusão de arquivo"],
@@ -40,4 +42,9 @@ test("audit event filter offers documented backup events without removing existi
   ]);
   const allValues = options(select[1]).map(([value]) => value);
   assert.equal(new Set(allValues).size, allValues.length);
+
+  const logout = options(select[1]).find(([value]) => value === "auth.logout");
+  assert.deepEqual(logout, ["auth.logout", "Sessão encerrada"]);
+  const manifest = backupOptions.find(([value]) => value === "backup.manifest.viewed");
+  assert.deepEqual(manifest, ["backup.manifest.viewed", "Manifesto consultado"]);
 });

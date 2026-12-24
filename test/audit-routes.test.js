@@ -67,3 +67,61 @@ test("audit export is a CSRF-protected POST and legacy GET cannot record an even
   assert.equal(response.headers["content-disposition"], "attachment; filename=audit-logs.csv");
   assert.equal(response.body, "csv:1");
 });
+
+test("selected event filters both the audit listing and CSV export", async () => {
+  const getRoutes = new Map();
+  const postRoutes = new Map();
+  const filters = [];
+  const rows = [
+    { id: "logout", eventType: "auth.logout" },
+    { id: "manifest", eventType: "backup.manifest.viewed" },
+  ];
+  const app = {
+    get(route, ...handlers) { getRoutes.set(route, handlers); },
+    post(route, ...handlers) { postRoutes.set(route, handlers); },
+  };
+  registerAuditRoutes(app, {
+    auditLog() {},
+    authenticate(_req, _res, next) { return next(); },
+    convertAuditLogsToCSV(logs) { return logs.map((log) => log.eventType).join("\n"); },
+    countBy: () => ({}),
+    findSuspiciousIPs: () => [],
+    getAuditActor: () => ({ username: "admin", role: "admin" }),
+    getFilteredAuditLogs(query) {
+      filters.push(query.eventType);
+      return rows.filter((log) => log.eventType === query.eventType);
+    },
+    loadAuditLogs: () => ({ logs: [] }),
+    requireAuditAccess(_req, _res, next) { return next(); },
+  });
+
+  const run = async (handlers, req) => {
+    const res = {
+      headers: {}, body: undefined, statusCode: 200,
+      setHeader(name, value) { this.headers[name.toLowerCase()] = String(value); return this; },
+      status(code) { this.statusCode = code; return this; },
+      send(body) { this.body = body; return this; },
+      json(body) { this.body = body; return this; },
+    };
+    let cursor = 0;
+    const next = async () => {
+      const handler = handlers[cursor++];
+      if (handler) return handler(req, res, next);
+    };
+    await next();
+    return res;
+  };
+
+  const listing = await run(getRoutes.get("/audit/logs"), {
+    query: { eventType: "auth.logout" }, user: { username: "admin", role: "admin" }, headers: {},
+    method: "GET", path: "/audit/logs",
+  });
+  assert.deepEqual(listing.body.logs.map((log) => log.eventType), ["auth.logout"]);
+
+  const exported = await run(postRoutes.get("/audit/export"), {
+    query: { format: "csv", eventType: "backup.manifest.viewed" },
+    user: { username: "admin", role: "admin" }, headers: {}, method: "POST", path: "/audit/export",
+  });
+  assert.equal(exported.body, "backup.manifest.viewed");
+  assert.deepEqual(filters, ["auth.logout", "backup.manifest.viewed"]);
+});
