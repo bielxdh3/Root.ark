@@ -603,11 +603,11 @@ function recoveryAuditUnavailable(cause) {
 }
 
 function createBurstAttemptState() {
-  return { deviceRecorded: false, objectIds: new Set() };
+  return { operationIds: new Set(), objectIds: new Set() };
 }
 
 function mergeBurstAttemptState(target, source) {
-  target.deviceRecorded ||= source.deviceRecorded;
+  for (const operationId of source.operationIds) target.operationIds.add(operationId);
   for (const objectId of source.objectIds) target.objectIds.add(objectId);
 }
 
@@ -1099,7 +1099,8 @@ class SyncObjectStore {
       if (current && !input.baseRevision) return { kind: "conflict", current };
       if (current && compareRevisions(input.revision, current.revision) <= 0) return { kind: "stale", current };
       if (destructive) {
-        const countDevice = !requestBurstAttempt.deviceRecorded && !burstDelta.deviceRecorded;
+        const countDevice = !requestBurstAttempt.operationIds.has(input.operationId)
+          && !burstDelta.operationIds.has(input.operationId);
         const countObject = !requestBurstAttempt.objectIds.has(input.objectId)
           && !burstDelta.objectIds.has(input.objectId);
         const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at,
@@ -1117,7 +1118,7 @@ class SyncObjectStore {
           };
           return { kind: "paused", newlyPaused: true, deviceId: input.deviceId, limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
         }
-        if (countDevice) burstDelta.deviceRecorded = true;
+        if (countDevice) burstDelta.operationIds.add(input.operationId);
         if (countObject) burstDelta.objectIds.add(input.objectId);
       }
       const record = publicRecord(input);
@@ -1273,7 +1274,8 @@ class SyncObjectStore {
         if (isPausedDevice(user, input.deviceId)) {
           return { kind: "paused", newlyPaused: false, deviceId: input.deviceId };
         }
-        const countDevice = !requestBurstAttempt.deviceRecorded && !burstDelta.deviceRecorded;
+        const countDevice = !requestBurstAttempt.operationIds.has(input.operationId)
+          && !burstDelta.operationIds.has(input.operationId);
         const countObject = !requestBurstAttempt.objectIds.has(input.objectId)
           && !burstDelta.objectIds.has(input.objectId);
         const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at,
@@ -1296,7 +1298,7 @@ class SyncObjectStore {
           return { kind: "paused", newlyPaused: true, deviceId: input.deviceId,
             limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
         }
-        if (countDevice) burstDelta.deviceRecorded = true;
+        if (countDevice) burstDelta.operationIds.add(input.operationId);
         if (countObject) burstDelta.objectIds.add(input.objectId);
         const record = publicRecord(input);
         const previousTimes = ownRecord(user.versionTimes, input.objectId) || [];

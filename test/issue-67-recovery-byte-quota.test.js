@@ -215,7 +215,7 @@ test("issue 67 quota: signed batch recovery drains audit batches before its atom
   assert.equal(afterAuditFailure.users.alice.seen[inputs[0].operationId], undefined);
   assert.equal(afterAuditFailure.users.alice.seen[inputs[1].operationId], undefined);
   assert.deepEqual(afterAuditFailure.users.alice.burstCounters["d:device-a"].events,
-    [clock.now], "one signed batch request is counted once even when it is rejected by audit backpressure");
+    [clock.now, clock.now], "both operations in the signed batch count once despite audit backpressure");
   assert.equal(Object.keys(afterAuditFailure.recoveryAuditOutbox).length, 4096);
 
   const delivered = [];
@@ -230,7 +230,8 @@ test("issue 67 quota: signed batch recovery drains audit batches before its atom
   assert.equal(store.readSnapshot().users.alice.seen[inputs[0].operationId], true);
   assert.equal(store.readSnapshot().users.alice.seen[inputs[1].operationId], true);
   assert.deepEqual(store.readSnapshot().users.alice.burstCounters["d:device-a"].events,
-    [clock.now, clock.now], "the successful retry request counts once, including its internal audit-drain re-entry");
+    [clock.now, clock.now, clock.now, clock.now],
+    "both operations in each batch count once, including internal audit-drain re-entry");
   await store.deliverRecoveryAudits(auditLog);
 
   assert.equal(delivered.length, pendingAuditCount + objectCount);
