@@ -321,16 +321,23 @@ test("issue 67 quota: the stored current copy of an object counts too", async (t
   assert.equal((await store.put("alice", record)).kind, "retention_capacity");
 });
 
-test("issue 67 quota: a delete carrying a payload is not exempt from the limit", async (t) => {
+test("issue 67 quota: a short encrypted delete payload is not a bare tombstone", async (t) => {
   const store = await openStore(t, { now: 1700000000000 });
   const first = operation(1, 1);
+  assert.equal(operation(1, 2, first, "delete").ciphertext.length, 3,
+    "the default empty tombstone has the expected opaque envelope length");
   assert.equal((await store.put("alice", first)).kind, "stored");
   const loaded = protocol.createOperation({
     operation: "delete", objectId: "object-1", fileId: "file-1", versionId: "version-1-2", operationId: "op-1-2",
     deviceId: "device-a", keyEpoch: "epoch-1", compartmentId: "private",
     revision: { counter: 2, deviceId: "device-a" }, baseRevision: first.revision,
-    metadata: { path: "f1.txt" }, plaintext: Buffer.alloc(64 * 1024, 7), fileKey: key,
+    metadata: { path: "f1.txt" }, plaintext: Buffer.alloc(30, 7), fileKey: key,
   });
+  assert.equal(loaded.ciphertext.length, 40, "30 plaintext bytes produce a short opaque base64url ciphertext");
+  store.maxBytes = 2 * recordBytes(first);
+  const requiredReserve = recordBytes(first) + 2 * recordBytes(loaded) - store.maxBytes;
+  assert.ok(requiredReserve > 0);
+  store.tombstoneReserveBytes = requiredReserve;
   assert.equal((await store.put("alice", loaded)).kind, "retention_capacity");
   assert.equal(store.history("alice", "object-1").length, 1);
 });

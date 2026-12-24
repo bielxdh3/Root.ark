@@ -31,8 +31,8 @@ const MAX_CIPHERTEXT_BYTES = 8 * 1024 * 1024;
 const DEFAULT_RECOVERY_MAX_BYTES = 256 * 1024 * 1024;
 // Extra room past the account limit, for deletes only, so a full account can still delete.
 const DEFAULT_TOMBSTONE_RESERVE_BYTES = 16 * 1024 * 1024;
-// Clients send `{}` with a delete; a larger payload is content and counts like any write.
-const MAX_EXEMPT_TOMBSTONE_CHARS = 64;
+// The default `{}` tombstone encrypts to 3 base64url chars. A blind server can check length, not plaintext.
+const DEFAULT_TOMBSTONE_CIPHERTEXT_CHARS = 3;
 const WINDOWS_RENAME_MAX_ATTEMPTS = 3;
 const WINDOWS_RENAME_RETRY_DELAY_MS = 10;
 const SYNC_LOCK_WAIT_MS = 2000;
@@ -536,7 +536,7 @@ function planByteReclaim(user, objectId, { versions, times }, cutoff, maxBytes, 
   const unchanged = { versions, times, others: [] };
   const newest = versions.at(-1);
   // A delete without content is measured like any record, against a limit that includes the reserve.
-  const bareDelete = newest.tombstone && (newest.ciphertext?.length || 0) <= MAX_EXEMPT_TOMBSTONE_CHARS;
+  const bareDelete = newest.tombstone && newest.ciphertext?.length === DEFAULT_TOMBSTONE_CIPHERTEXT_CHARS;
   const limit = bareDelete ? maxBytes + reserveBytes : maxBytes;
   const others = Object.entries(user.versions).filter(([id]) => id !== objectId);
   let total = others.reduce((sum, [, history]) => sum + storedBytes(history), storedBytes(versions));
@@ -969,7 +969,8 @@ class SyncObjectStore {
       windowMs, objectLimit: maxPerObject };
   }
 
-  async put(username, input, { actorRole = null, actorSessionVersion = undefined, auditLog = null } = {}) {
+  async put(username, input, { actorRole = null, actorSessionVersion = undefined, auditLog = null,
+    deferRecoveryAuditDrain = false } = {}) {
     const sessionVersion = syncAuditSessionVersion(actorSessionVersion);
     let protectedWritePrepared = false;
     const assertProtectedFreshBeforeRename = () => {
@@ -1128,6 +1129,7 @@ class SyncObjectStore {
       return { kind: "stored", record, historyPrunedCount };
       }, { beforeRename: assertProtectedFreshBeforeRename });
       if (result.kind !== "recovery_audit_batch") return result;
+      if (deferRecoveryAuditDrain) return result;
       await this.flushRecoveryAuditBatch(auditLog);
     }
   }
@@ -1135,7 +1137,8 @@ class SyncObjectStore {
   // DEV-OFF bounded compound Sync v2 mutation: the signed DELETE and MOVE
   // commit together in one transaction. Expired-history cleanup may commit
   // separately with its audit intents, but never either client operation.
-  async putSignedBatch(username, inputs, { actorRole = null, actorSessionVersion = undefined, auditLog = null } = {}) {
+  async putSignedBatch(username, inputs, { actorRole = null, actorSessionVersion = undefined, auditLog = null,
+    deferRecoveryAuditDrain = false } = {}) {
     const sessionVersion = syncAuditSessionVersion(actorSessionVersion);
     if (!this.atomicDeviceRegistry) throw invalidRegistry();
     if (!Array.isArray(inputs) || inputs.length !== 2) throw signedBatchFailure("invalid");
@@ -1307,6 +1310,7 @@ class SyncObjectStore {
       return records;
       }, { beforeRename: assertSignedBatchFresh });
       if (result?.kind !== "recovery_audit_batch") return result;
+      if (deferRecoveryAuditDrain) return result;
       await this.flushRecoveryAuditBatch(auditLog);
     }
   }
@@ -1824,6 +1828,16 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   // Keep the rejected startup promise observable to boot supervisors, but
   // allow HTTP to return a bounded 503 rather than an unhandled rejection.
   ready.catch(() => {});
+  async function persistWithRecoveryAuditDrain(user, operation, persist, lease = null) {
+    for (;;) {
+      lease?.assertActive();
+      const result = persistUnderAccountFence
+        ? await persistUnderAccountFence(user, operation, persist)
+        : await persist();
+      if (result?.kind !== "recovery_audit_batch") return result;
+      await store.flushRecoveryAuditBatch(auditLog);
+    }
+  }
   const sizeGuard = (req, res, next) => {
     const length = Number(req.headers["content-length"]);
     if (Number.isSafeInteger(length) && length > MAX_REQUEST_BYTES) return errorResponse(res, 413, "Sync payload too large");
@@ -1874,13 +1888,11 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       // storage call; the external authority MUST hold an atomic write lease
       // across store.put and not authorize a concurrent account cutover.
       lease?.assertActive();
-      result = persistUnderAccountFence
-        ? await persistUnderAccountFence(req.user, operation, () => store.put(req.user.username, operation, {
-          actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion, auditLog,
-        }))
-        : await store.put(req.user.username, operation, {
-          actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion, auditLog,
-        });
+      result = await persistWithRecoveryAuditDrain(req.user, operation,
+        () => store.put(req.user.username, operation, {
+          actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion,
+          auditLog, deferRecoveryAuditDrain: true,
+        }), lease);
     } catch (error) {
       if (error?.code === "SYNC_ATOMIC_DEVICE_AUTH_REJECTED"
         || error?.code === "SYNC_ATOMIC_ACCOUNT_AUTH_REJECTED") {
@@ -2140,9 +2152,10 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     }
     let outcome;
     try {
-      outcome = await persistUnderAccountFence(req.user, deleted,
+      outcome = await persistWithRecoveryAuditDrain(req.user, deleted,
         () => store.putSignedBatch(req.user.username, operations, {
-          actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion, auditLog,
+          actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion,
+          auditLog, deferRecoveryAuditDrain: true,
         }));
     } catch (error) {
       if (error?.code === "SYNC_SIGNED_BATCH_REJECTED") {
