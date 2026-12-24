@@ -84,6 +84,7 @@ function eventLog(eventType, actor, target, action, result, details, options) {
 }
 let deferredAuditCalls = 0;
 let appendedAuditCalls = 0;
+const auditBatchSizes = [];
 function auditLog(eventType, actor, target, action, result, details, options) {
   const log = eventLog(eventType, actor, target, action, result, details, options);
   try {
@@ -109,6 +110,14 @@ function auditLog(eventType, actor, target, action, result, details, options) {
         message: String(error?.message || "").split(process.env.ROOTARK_ISSUE67_AUDIT_ROOT).join("<test-root>") }) + "\n");
     throw error;
   }
+}
+function auditLogBatch(events) {
+  const logs = events.map(({ eventType, actor, target, action, result, details, options }) =>
+    eventLog(eventType, actor, target, action, result, details, options));
+  auditBatchSizes.push(logs.length);
+  appendedAuditCalls += logs.length;
+  audit.appendAuditLogs(logs);
+  return logs.map((log) => log.id);
 }
 (async () => {
   runMigrations({ backup: false });
@@ -148,7 +157,7 @@ function auditLog(eventType, actor, target, action, result, details, options) {
   const requirePermission = () => (_req, _res, next) => next();
   const route = registerSyncRoutes({ app, authenticate, requirePermission,
     storagePath: path.join(process.env.ROOTARK_ISSUE67_AUDIT_ROOT, "sync-objects.json"),
-    requireDeviceAuthorization: true, atomicDeviceRegistry: true, auditLog });
+    requireDeviceAuthorization: true, atomicDeviceRegistry: true, auditLog, auditLogBatch });
   await route.ready;
   await route.store.enrollDevice({ username: "alice", deviceId: "device-a", publicKey, expectedEpoch: 0 });
 
@@ -200,6 +209,7 @@ function auditLog(eventType, actor, target, action, result, details, options) {
     assert.equal(deferredAuditCalls, 0, "the audit sink must not defer while the SQLite account fence is held");
     assert.equal(appendedAuditCalls, pendingAuditCount + objectCount,
       "all existing and reclaimed events pass through the strict audit repository");
+    assert.deepEqual(auditBatchSizes, [4096, 2], "the bounded outbox drains in repository-sized batches");
     process.stdout.write("SYNC_AUDIT_FENCE_DRAIN_OK\n");
   } finally {
     await new Promise((resolve) => server.close(resolve));

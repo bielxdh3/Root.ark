@@ -855,31 +855,53 @@ class SyncObjectStore {
     });
   }
 
-  async deliverRecoveryAudits(auditLog, { force = false } = {}) {
-    if (typeof auditLog !== "function" || (!force && !this.recoveryAuditPending)) return 0;
+  async deliverRecoveryAudits(auditLog, { force = false, auditLogBatch = null } = {}) {
+    if ((typeof auditLog !== "function" && typeof auditLogBatch !== "function")
+      || (!force && !this.recoveryAuditPending)) return 0;
+    const pending = this.pendingRecoveryAudits();
     const deliveredIds = [];
-    for (const event of this.pendingRecoveryAudits()) {
-      const details = syncAuditDetails(event.details, { sessionVersion: event.sessionVersion });
-      const accepted = await auditLog(event.eventType,
-        syncAuditActor({ username: event.username, role: event.role, sessionVersion: event.sessionVersion }),
-        { type: "sync_device", id: event.deviceId },
-        event.action, event.result, details,
-        { id: event.id, timestamp: event.timestamp });
-      if (accepted === false) {
+    if (typeof auditLogBatch === "function") {
+      const batch = pending.map((event) => ({
+        eventType: event.eventType,
+        actor: syncAuditActor({ username: event.username, role: event.role, sessionVersion: event.sessionVersion }),
+        target: { type: "sync_device", id: event.deviceId },
+        action: event.action,
+        result: event.result,
+        details: syncAuditDetails(event.details, { sessionVersion: event.sessionVersion }),
+        options: { id: event.id, timestamp: event.timestamp },
+      }));
+      if (batch.length && await auditLogBatch(batch) === false) {
         throw Object.assign(new Error("Sync recovery audit delivery was not accepted"), {
           code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE",
         });
       }
-      deliveredIds.push(event.id);
+      deliveredIds.push(...pending.map((event) => event.id));
+    } else {
+      for (const event of pending) {
+        const details = syncAuditDetails(event.details, { sessionVersion: event.sessionVersion });
+        const accepted = await auditLog(event.eventType,
+          syncAuditActor({ username: event.username, role: event.role, sessionVersion: event.sessionVersion }),
+          { type: "sync_device", id: event.deviceId },
+          event.action, event.result, details,
+          { id: event.id, timestamp: event.timestamp });
+        if (accepted === false) {
+          throw Object.assign(new Error("Sync recovery audit delivery was not accepted"), {
+            code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE",
+          });
+        }
+        deliveredIds.push(event.id);
+      }
     }
     if (deliveredIds.length) await this.acknowledgeRecoveryAudits(deliveredIds);
     return deliveredIds.length;
   }
 
-  async flushRecoveryAuditBatch(auditLog) {
-    if (typeof auditLog !== "function") throw recoveryAuditUnavailable();
+  async flushRecoveryAuditBatch(auditLog, auditLogBatch = null) {
+    if (typeof auditLog !== "function" && typeof auditLogBatch !== "function") {
+      throw recoveryAuditUnavailable();
+    }
     try {
-      await this.deliverRecoveryAudits(auditLog, { force: true });
+      await this.deliverRecoveryAudits(auditLog, { force: true, auditLogBatch });
     } catch (error) {
       if (error?.code === "SYNC_RECOVERY_AUDIT_UNAVAILABLE") throw error;
       throw recoveryAuditUnavailable(error);
@@ -969,7 +991,7 @@ class SyncObjectStore {
       windowMs, objectLimit: maxPerObject };
   }
 
-  async put(username, input, { actorRole = null, actorSessionVersion = undefined, auditLog = null,
+  async put(username, input, { actorRole = null, actorSessionVersion = undefined, auditLog = null, auditLogBatch = null,
     deferRecoveryAuditDrain = false } = {}) {
     const sessionVersion = syncAuditSessionVersion(actorSessionVersion);
     let protectedWritePrepared = false;
@@ -1130,14 +1152,14 @@ class SyncObjectStore {
       }, { beforeRename: assertProtectedFreshBeforeRename });
       if (result.kind !== "recovery_audit_batch") return result;
       if (deferRecoveryAuditDrain) return result;
-      await this.flushRecoveryAuditBatch(auditLog);
+      await this.flushRecoveryAuditBatch(auditLog, auditLogBatch);
     }
   }
 
   // DEV-OFF bounded compound Sync v2 mutation: the signed DELETE and MOVE
   // commit together in one transaction. Expired-history cleanup may commit
   // separately with its audit intents, but never either client operation.
-  async putSignedBatch(username, inputs, { actorRole = null, actorSessionVersion = undefined, auditLog = null,
+  async putSignedBatch(username, inputs, { actorRole = null, actorSessionVersion = undefined, auditLog = null, auditLogBatch = null,
     deferRecoveryAuditDrain = false } = {}) {
     const sessionVersion = syncAuditSessionVersion(actorSessionVersion);
     if (!this.atomicDeviceRegistry) throw invalidRegistry();
@@ -1311,7 +1333,7 @@ class SyncObjectStore {
       }, { beforeRename: assertSignedBatchFresh });
       if (result?.kind !== "recovery_audit_batch") return result;
       if (deferRecoveryAuditDrain) return result;
-      await this.flushRecoveryAuditBatch(auditLog);
+      await this.flushRecoveryAuditBatch(auditLog, auditLogBatch);
     }
   }
 
@@ -1679,7 +1701,7 @@ const RESUME_TRACKED_USERS_MAX = 10000;
 // Same public placeholder hash used by the auth route so unknown users cost one bcrypt compare too.
 const DUMMY_PASSWORD_HASH = "$2a$10$C8U56P8wZK.G7zWKmqF88e3f64PIxJ1xdTJN9WxiHcSVkYCfaSeDG";
 
-function registerSyncRoutes({ app, authenticate, requirePermission, storagePath = process.env.SYNC_OBJECTS_FILE || "./data/sync-objects.json", deviceAuthorization = null, requireDeviceAuthorization = false, deviceRegistryPath = process.env.SYNC_DEVICE_REGISTRY || "", atomicDeviceRegistry = false, burstGuard = null, auditLog = null, bcrypt = null, loadUsers = null, saveUsers = null, commitSyncResumeProof = null, getTotpKey = null, legacyCutoverStrict = false, legacyCutoverFence = null }) {
+function registerSyncRoutes({ app, authenticate, requirePermission, storagePath = process.env.SYNC_OBJECTS_FILE || "./data/sync-objects.json", deviceAuthorization = null, requireDeviceAuthorization = false, deviceRegistryPath = process.env.SYNC_DEVICE_REGISTRY || "", atomicDeviceRegistry = false, burstGuard = null, auditLog = null, auditLogBatch = null, bcrypt = null, loadUsers = null, saveUsers = null, commitSyncResumeProof = null, getTotpKey = null, legacyCutoverStrict = false, legacyCutoverFence = null }) {
   if (typeof atomicDeviceRegistry !== "boolean") {
     throw Object.assign(new Error("Invalid atomic sync device registry mode"), {
       code: "SYNC_ATOMIC_DEVICE_CONFIGURATION",
@@ -1786,7 +1808,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       action, result, syncAuditDetails(details, req.user));
   };
   const recoveryAuditReady = Promise.resolve().then(() => ready)
-    .then(() => store.deliverRecoveryAudits(auditLog, { force: true }))
+    .then(() => store.deliverRecoveryAudits(auditLog, { force: true, auditLogBatch }))
     .catch(() => false);
   // In-memory, per-user resume re-authentication limiter. `count` is confirmed wrong passwords;
   // `pending` is password checks in flight. Both count toward the limit, and a reservation is taken
@@ -1835,7 +1857,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
         ? await persistUnderAccountFence(user, operation, persist)
         : await persist();
       if (result?.kind !== "recovery_audit_batch") return result;
-      await store.flushRecoveryAuditBatch(auditLog);
+      await store.flushRecoveryAuditBatch(auditLog, auditLogBatch);
     }
   }
   const sizeGuard = (req, res, next) => {
@@ -1891,7 +1913,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       result = await persistWithRecoveryAuditDrain(req.user, operation,
         () => store.put(req.user.username, operation, {
           actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion,
-          auditLog, deferRecoveryAuditDrain: true,
+          auditLog, auditLogBatch, deferRecoveryAuditDrain: true,
         }), lease);
     } catch (error) {
       if (error?.code === "SYNC_ATOMIC_DEVICE_AUTH_REJECTED"
@@ -1923,7 +1945,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     // legacy metadata. Do not emit them after a bounded lease has expired.
     lease?.assertActive();
     if (store.recoveryAuditPending) {
-      try { await store.deliverRecoveryAudits(auditLog); } catch {
+      try { await store.deliverRecoveryAudits(auditLog, { auditLogBatch }); } catch {
         return errorResponse(res, 503, "Sync recovery audit unavailable",
           { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
       }
@@ -2145,7 +2167,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       return errorResponse(res, 403, "Sync delete permission required");
     }
     if (store.recoveryAuditPending) {
-      try { await store.deliverRecoveryAudits(auditLog); } catch {
+      try { await store.deliverRecoveryAudits(auditLog, { auditLogBatch }); } catch {
         return errorResponse(res, 503, "Sync recovery audit unavailable",
           { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
       }
@@ -2155,12 +2177,12 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       outcome = await persistWithRecoveryAuditDrain(req.user, deleted,
         () => store.putSignedBatch(req.user.username, operations, {
           actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion,
-          auditLog, deferRecoveryAuditDrain: true,
+          auditLog, auditLogBatch, deferRecoveryAuditDrain: true,
         }));
     } catch (error) {
       if (error?.code === "SYNC_SIGNED_BATCH_REJECTED") {
         if (error.kind === "replay") {
-          try { await store.deliverRecoveryAudits(auditLog, { force: true }); } catch {
+          try { await store.deliverRecoveryAudits(auditLog, { force: true, auditLogBatch }); } catch {
             return errorResponse(res, 503, "Sync recovery audit unavailable",
               { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
           }
@@ -2195,7 +2217,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       throw error;
     }
     if (store.recoveryAuditPending) {
-      try { await store.deliverRecoveryAudits(auditLog); } catch {
+      try { await store.deliverRecoveryAudits(auditLog, { auditLogBatch }); } catch {
         return errorResponse(res, 503, "Sync recovery audit unavailable",
           { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
       }
