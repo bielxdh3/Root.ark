@@ -586,9 +586,10 @@ function enqueueRecoveryAuditReclaims(next, reclaims, { username, role, sessionV
 // Expired history reclamation can be its own durable transaction when the
 // outbox cannot hold every intent needed by this client operation. The
 // caller revalidates and commits the client mutation separately after drain.
-function commitRecoveryReclaimBatch(next, username, baselineUser, reclaims, capacity, auditContext) {
+function commitRecoveryReclaimBatch(next, username, baselineUser, burstCounters, reclaims, capacity, auditContext) {
   const batch = reclaims.slice(0, capacity);
   const cleanupUser = JSON.parse(JSON.stringify(baselineUser));
+  if (burstCounters) setOwnRecord(cleanupUser, "burstCounters", burstCounters);
   if (batch.length) applyByteReclaim(cleanupUser, batch);
   setOwnRecord(next.users, username, cleanupUser);
   if (batch.length) enqueueRecoveryAuditReclaims(next, batch, auditContext);
@@ -1117,7 +1118,7 @@ class SyncObjectStore {
         ? [{ objectId: input.objectId, versionCount: historyPrunedCount }, ...reclaimed] : reclaimed;
       const restoreAudit = input.operation === "update" && input.operationId.startsWith("histrestore-");
       if (expired.length + Number(restoreAudit) > recoveryAuditCapacity(next)) {
-        commitRecoveryReclaimBatch(next, username, baselineUser, reclaimed,
+        commitRecoveryReclaimBatch(next, username, baselineUser, ownRecord(user, "burstCounters"), reclaimed,
           recoveryAuditCapacity(next), {
             username, role: actorRole, sessionVersion, deviceId: input.deviceId, at,
           });
@@ -1315,7 +1316,7 @@ class SyncObjectStore {
         } : null;
       }).filter(Boolean);
       if (historyPruned.length > recoveryAuditCapacity(next)) {
-        commitRecoveryReclaimBatch(next, username, committedUser, externalReclaims,
+        commitRecoveryReclaimBatch(next, username, committedUser, ownRecord(user, "burstCounters"), externalReclaims,
           recoveryAuditCapacity(next), {
             username, role: actorRole, sessionVersion, deviceId: deleted.deviceId, at,
           });

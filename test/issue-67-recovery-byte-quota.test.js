@@ -201,6 +201,8 @@ test("issue 67 quota: signed batch recovery drains audit batches before its atom
   assert.equal(afterAuditFailure.users.alice.objects[second.objectId].versionId, second.versionId);
   assert.equal(afterAuditFailure.users.alice.seen[inputs[0].operationId], undefined);
   assert.equal(afterAuditFailure.users.alice.seen[inputs[1].operationId], undefined);
+  assert.deepEqual(afterAuditFailure.users.alice.burstCounters["d:device-a"].events,
+    [clock.now, clock.now], "audit backpressure must not discard the destructive-attempt counters");
   assert.equal(Object.keys(afterAuditFailure.recoveryAuditOutbox).length, 4096);
 
   const delivered = [];
@@ -219,6 +221,26 @@ test("issue 67 quota: signed batch recovery drains audit batches before its atom
   assert.equal(delivered.length, pendingAuditCount + objectCount);
   assert.equal(new Set(delivered.map((event) => event.objectId)).size, pendingAuditCount + objectCount);
   assert.equal((await store.pendingRecoveryAudits()).length, 0);
+});
+
+test("issue 67 quota: audit backpressure preserves destructive attempt counters during reclaim", async (t) => {
+  const clock = { now: 1700000000000 };
+  let store = await openStore(t, clock, { maxBytes: Number.MAX_SAFE_INTEGER });
+  const seeded = await seedExpiredAccountHistories(store, clock, 2, 4096);
+  store = await reopenStore(store);
+  const previous = seeded.targets.get(1).second;
+  const input = operation(1, 3, previous);
+  store.maxBytes = seeded.bytesBefore;
+  clock.now += RETENTION_MS + 1;
+
+  await assert.rejects(store.put("alice", input), { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
+
+  const state = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
+  assert.deepEqual(state.users.alice.burstCounters?.["d:device-a"]?.events, [clock.now],
+    "a failed audit drain must preserve the destructive attempt counter");
+  assert.equal(state.users.alice.objects[input.objectId].versionId, previous.versionId);
+  assert.equal(state.users.alice.seen[input.operationId], undefined);
+  assert.equal(Object.keys(state.recoveryAuditOutbox).length, 4096);
 });
 
 test("issue 67 quota: expired superseded versions are reclaimed, audited, and the checkpoint survives", async (t) => {

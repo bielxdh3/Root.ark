@@ -1953,7 +1953,7 @@ function appendAuditLogBatchUnlocked(logs, sqliteAudit) {
   for (const log of logs) {
     const existing = known.get(log.id);
     if (existing) {
-      if (JSON.stringify(existing) !== JSON.stringify(log)) {
+      if (!sqliteAudit && JSON.stringify(existing) !== JSON.stringify(log)) {
         throw new Error("Audit event identity collision");
       }
       continue;
@@ -1961,7 +1961,12 @@ function appendAuditLogBatchUnlocked(logs, sqliteAudit) {
     known.set(log.id, log);
     additions.push(log);
   }
-  if (!additions.length) return logs.map(({ id }) => id);
+  if (!additions.length) {
+    if (sqliteAudit) {
+      auditRepository.appendAuditLogs(entries.legacyJsonFallback ? [...entries.logs, ...logs] : logs);
+    }
+    return logs.map(({ id }) => id);
+  }
 
   const cutoff = Date.now() - AUDIT_RETENTION_MS;
   const expired = [];
@@ -1982,7 +1987,7 @@ function appendAuditLogBatchUnlocked(logs, sqliteAudit) {
   try {
     if (sqliteAudit) {
       archiveAuditLogs(expired, false, { appendOnly: true });
-      auditRepository.appendAuditLogs(entries.legacyJsonFallback ? entries.logs : additions);
+      auditRepository.appendAuditLogs(entries.legacyJsonFallback ? [...entries.logs, ...logs] : logs);
       if (shouldWriteLegacyJson()) fs.writeFileSync(AUDIT_LOGS_FILE, JSON.stringify({ logs: entries.logs }, null, 2));
       broadcastDataChanged("audit");
     } else {
@@ -1995,7 +2000,7 @@ function appendAuditLogBatchUnlocked(logs, sqliteAudit) {
       || (error?.code === "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE"
         && (error?.cause?.auditWriterBusy === true || busyCodes.includes(error?.cause?.code)));
     if (!sqliteAudit || !writerContention) throw error;
-    for (const log of additions) auditRepository.deferAuditLog(log);
+    for (const log of logs) auditRepository.deferAuditLog(log);
     broadcastDataChanged("audit");
   }
   return logs.map(({ id }) => id);
