@@ -53,6 +53,17 @@ const ISSUE65_FIXTURE_DIAGNOSTIC = /^# ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRE
 const ISSUE65_FIXTURE_DIFF_DIAGNOSTIC = /^# ROOTARK_FIXTURE_V1 case=ZK10_STRICT_INGRESS stage=SNAPSHOT_DIFF kind=(added|removed|modified) paths=([A-Za-z0-9._/,-]{1,1200}) more=(0|[1-9]\d{0,3})$/;
 const ISSUE392_AUDIT_TEMP_TITLE_HASH = hash("issue 392 audit fixture does not reuse an existing temp directory");
 const ISSUE392_AUDIT_TEMP_PATH_HASH = hash("test/issue-392-audit-temp-directory.test.js");
+const ISSUE67_AUDIT_FENCE_TITLE_HASH = hash("issue 67 route: recovery audit batches drain outside the SQLite account fence");
+const ISSUE67_AUDIT_FENCE_PATH_HASH = hash("test/issue-67-recovery-audit-account-fence.test.js");
+const ISSUE67_AUDIT_FENCE_CODES = new Set(["ERR_ASSERTION", "SYNC_RECOVERY_AUDIT_UNAVAILABLE",
+  "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "SYNC_ATOMIC_ACCOUNT_AUTH_REJECTED", "SQLITE_BUSY", "SQLITE_LOCKED",
+  "SQLITE_BUSY_SNAPSHOT", "SQLITE_IOERR_LOCK", "ETIMEDOUT", "EACCES", "EPERM", "ENOENT",
+  "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID", "SYNC_RECOVERY_AUDIT_OUTBOX_FULL",
+  "SYNC_COMMIT_INDETERMINATE", "OTHER", "NONE"]);
+const ISSUE67_AUDIT_FENCE_ASSERT_VALUES = /^(?:null|undefined|boolean:(?:true|false)|number:-?(?:0|[1-9][0-9]{0,18})|string-length:(?:0|[1-9][0-9]{0,5})|array-length:(?:0|[1-9][0-9]{0,5})|object|number-list:(?:empty|(?:0|[1-9][0-9]{0,8})(?:,(?:0|[1-9][0-9]{0,8})){0,7}))$/;
+const ISSUE67_AUDIT_FENCE_PROCESS_DIAGNOSTIC = /^    ROOTARK_ISSUE67_AUDIT_FENCE_PROCESS_V1 exit=(none|0|[1-9][0-9]{0,9}) signal=(none|other|SIGABRT|SIGINT|SIGKILL|SIGQUIT|SIGSEGV|SIGTERM|SIGBREAK) spawn=(none|other|ETIMEDOUT|ENOENT|EACCES|EPERM|EPIPE|EAGAIN|EINTR|EMFILE|ENOBUFS|ENOMEM) stderrBytes=(0|[1-9][0-9]{0,7})$/;
+const ISSUE67_AUDIT_FENCE_STDERR_DIAGNOSTIC = /^    ROOTARK_ISSUE67_AUDIT_FENCE_STDERR_V1 code=([A-Z0-9_]{1,64}) causeCode=([A-Z0-9_]{1,64}) deferredAuditCalls=(0|[1-9][0-9]{0,6}) appendedAuditCalls=(0|[1-9][0-9]{0,6}) causeClass=(none|journal-permissions|audit-integrity|journal-capacity|other) messageClass=(capacity|writer|journal|other)$/;
+const ISSUE67_AUDIT_FENCE_ASSERT_DIAGNOSTIC = /^    ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=(AssertionError|Error|TypeError|RangeError|ReferenceError|SyntaxError|TimeoutError|other) code=([A-Z0-9_]{1,64}) operator=(none|strictEqual|deepStrictEqual|throws|rejects|match|ok|notStrictEqual) expected=([^ ]{1,64}) actual=([^ ]{1,64})$/;
 const BACKUP_POLICY_RENAME_TITLE_HASH = hash("abrupt exit after provider-orphan policy rename restores the prior pair before provider work and listener resume");
 const BACKUP_POLICY_RENAME_PATH_HASH = hash("test/backup-restore-transaction-boundary.test.js");
 const ISSUE392_AUDIT_TEMP_CHILD_TAIL = /^    CHILD_TAIL_HASH_V1 observed=(0|[1-9][0-9]{0,6}) subtests=(0|[1-9][0-9]{0,6}) lastResultSha256=([a-f0-9]{24}|none) lastSubtestSha256=([a-f0-9]{24}|none) hintOnly=1$/;
@@ -383,6 +394,22 @@ function createTapProgressRecorder(write) {
       write(`FAIL backup fixture child status=${detail.status} signal=${detail.signal}`
         + ` spawn=${detail.spawn} timeout=${detail.timeout}`);
     }
+    if (pending.issue67AuditFenceDiagnostic?.process && !pending.issue67AuditFenceDiagnostic.ambiguous) {
+      const detail = pending.issue67AuditFenceDiagnostic;
+      const stderrFields = detail.stderr
+        ? ` stderrCode=${detail.stderr.code} stderrCauseCode=${detail.stderr.causeCode}`
+          + ` deferredAuditCalls=${detail.stderr.deferredAuditCalls}`
+          + ` appendedAuditCalls=${detail.stderr.appendedAuditCalls}`
+          + ` causeClass=${detail.stderr.causeClass} messageClass=${detail.stderr.messageClass}` : "";
+      write(`FAIL issue67 account-fence child process exit=${detail.process.exit}`
+        + ` signal=${detail.process.signal} spawn=${detail.process.spawn}`
+        + ` stderrBytes=${detail.process.stderrBytes}${stderrFields}`);
+      if (detail.assertion) {
+        write(`FAIL issue67 account-fence child assertion type=${detail.assertion.type}`
+          + ` code=${detail.assertion.code} operator=${detail.assertion.operator}`
+          + ` expected=${detail.assertion.expected} actual=${detail.assertion.actual}`);
+      }
+    }
     pending = null;
   };
   return {
@@ -619,6 +646,59 @@ function createTapProgressRecorder(write) {
                     fileState: auditRead[8], fileLinks: auditRead[9], stateReads: auditRead[10], paused: auditRead[11],
                     phase: auditRead[12], frame: auditRead[13],
                   });
+                }
+              }
+            }
+          }
+          if (pending.nameHash === ISSUE67_AUDIT_FENCE_TITLE_HASH
+            && pending.pathHash === ISSUE67_AUDIT_FENCE_PATH_HASH) {
+            if (/^  error: \|[-+]?$/.test(line)) {
+              pending.issue67AuditFenceErrorOpen = true;
+              pending.issue67AuditFenceDiagnostic = { process: null, stderr: null, assertion: null, ambiguous: false };
+            } else if (pending.issue67AuditFenceErrorOpen) {
+              if (!line.startsWith("    ")) {
+                pending.issue67AuditFenceErrorOpen = false;
+              } else if (pending.issue67AuditFenceDiagnostic) {
+                const process = ISSUE67_AUDIT_FENCE_PROCESS_DIAGNOSTIC.exec(line);
+                const stderr = ISSUE67_AUDIT_FENCE_STDERR_DIAGNOSTIC.exec(line);
+                const assertion = ISSUE67_AUDIT_FENCE_ASSERT_DIAGNOSTIC.exec(line);
+                if (process) {
+                  if (pending.issue67AuditFenceDiagnostic.process
+                    || process[1] !== "none" && Number(process[1]) > 0xffffffff
+                    || Number(process[4]) > 10_000_000
+                    || !["none", "other", "ETIMEDOUT", "ENOENT", "EACCES", "EPERM", "EPIPE",
+                      "EAGAIN", "EINTR", "EMFILE", "ENOBUFS", "ENOMEM"].includes(process[3])) {
+                    pending.issue67AuditFenceDiagnostic.ambiguous = true;
+                  } else {
+                    pending.issue67AuditFenceDiagnostic.process = {
+                      exit: process[1], signal: process[2], spawn: process[3], stderrBytes: Number(process[4]),
+                    };
+                  }
+                } else if (stderr) {
+                  if (pending.issue67AuditFenceDiagnostic.stderr
+                    || !ISSUE67_AUDIT_FENCE_CODES.has(stderr[1])
+                    || !ISSUE67_AUDIT_FENCE_CODES.has(stderr[2])
+                    || Number(stderr[3]) > 1_000_000 || Number(stderr[4]) > 1_000_000) {
+                    pending.issue67AuditFenceDiagnostic.ambiguous = true;
+                  } else {
+                    pending.issue67AuditFenceDiagnostic.stderr = {
+                      code: stderr[1], causeCode: stderr[2],
+                      deferredAuditCalls: Number(stderr[3]), appendedAuditCalls: Number(stderr[4]),
+                      causeClass: stderr[5], messageClass: stderr[6],
+                    };
+                  }
+                } else if (assertion) {
+                  if (pending.issue67AuditFenceDiagnostic.assertion
+                    || !ISSUE67_AUDIT_FENCE_CODES.has(assertion[2])
+                    || !ISSUE67_AUDIT_FENCE_ASSERT_VALUES.test(assertion[4])
+                    || !ISSUE67_AUDIT_FENCE_ASSERT_VALUES.test(assertion[5])) {
+                    pending.issue67AuditFenceDiagnostic.ambiguous = true;
+                  } else {
+                    pending.issue67AuditFenceDiagnostic.assertion = {
+                      type: assertion[1], code: assertion[2], operator: assertion[3],
+                      expected: assertion[4], actual: assertion[5],
+                    };
+                  }
                 }
               }
             }

@@ -13,6 +13,88 @@ const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindows
 const project = path.resolve(__dirname, "..");
 const nodePath = [path.join(project, "node_modules"), process.env.NODE_PATH]
   .filter(Boolean).join(path.delimiter);
+const SAFE_AUDIT_DIAGNOSTIC_CODES = new Set(["ERR_ASSERTION", "SYNC_RECOVERY_AUDIT_UNAVAILABLE",
+  "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "SYNC_ATOMIC_ACCOUNT_AUTH_REJECTED", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT",
+  "SQLITE_LOCKED", "SQLITE_IOERR_LOCK", "ETIMEDOUT", "EACCES", "EPERM", "ENOENT", "AUDIT_INTEGRITY_FAILED",
+  "AUDIT_HMAC_KEY_INVALID", "SYNC_RECOVERY_AUDIT_OUTBOX_FULL", "SYNC_COMMIT_INDETERMINATE", "OTHER", "NONE"]);
+const SAFE_CHILD_ERROR_TYPES = new Set(["AssertionError", "Error", "TypeError", "RangeError", "ReferenceError",
+  "SyntaxError", "TimeoutError", "other"]);
+const SAFE_ASSERTION_OPERATORS = new Set(["strictEqual", "deepStrictEqual", "throws", "rejects", "match", "ok",
+  "notStrictEqual", "none"]);
+const SAFE_ASSERTION_VALUE_PATTERN = /^(?:null|undefined|boolean:(?:true|false)|number:-?(?:0|[1-9][0-9]{0,18})|string-length:(?:0|[1-9][0-9]{0,5})|array-length:(?:0|[1-9][0-9]{0,5})|object|number-list:(?:empty|(?:0|[1-9][0-9]{0,8})(?:,(?:0|[1-9][0-9]{0,8})){0,7}))$/;
+
+function diagnosticValue(value) {
+  if (value === null || value === undefined) return String(value);
+  if (typeof value === "boolean") return `boolean:${value}`;
+  if (typeof value === "number") return Number.isSafeInteger(value) ? `number:${value}` : "object";
+  if (typeof value === "string") return `string-length:${Math.min(value.length, 999999)}`;
+  if (Array.isArray(value)) {
+    if (value.length <= 8 && value.every((entry) => Number.isSafeInteger(entry) && entry >= 0)) {
+      return `number-list:${value.length ? value.join(",") : "empty"}`;
+    }
+    return `array-length:${Math.min(value.length, 999999)}`;
+  }
+  return "object";
+}
+
+function parseSafeChildStderr(stderr) {
+  const result = {
+    audit: { code: "NONE", causeCode: "NONE", deferredAuditCalls: 0, appendedAuditCalls: 0,
+      causeClass: "none", messageClass: "other" },
+    assertion: { type: "other", code: "NONE", operator: "none", expected: "undefined", actual: "undefined" },
+  };
+  let foundAudit = false;
+  let foundAssertion = false;
+  for (const line of String(stderr || "").split(/\r?\n/).slice(0, 64)) {
+    if (line.length > 2048) continue;
+    if (!foundAudit && line.startsWith("AUDIT_LOG_FAILURE ")) {
+      try {
+        const value = JSON.parse(line.slice("AUDIT_LOG_FAILURE ".length));
+        const count = (entry) => Number.isSafeInteger(entry) && entry >= 0 && entry <= 1_000_000;
+        if (SAFE_AUDIT_DIAGNOSTIC_CODES.has(value.code || "NONE")
+          && SAFE_AUDIT_DIAGNOSTIC_CODES.has(value.causeCode || "NONE")
+          && count(value.deferredAuditCalls) && count(value.appendedAuditCalls)
+          && ["none", "journal-permissions", "audit-integrity", "journal-capacity", "other"].includes(value.causeClass)
+          && ["capacity", "writer", "journal", "other"].includes(value.messageClass)) {
+          result.audit = { code: value.code || "NONE", causeCode: value.causeCode || "NONE",
+            deferredAuditCalls: value.deferredAuditCalls, appendedAuditCalls: value.appendedAuditCalls,
+            causeClass: value.causeClass, messageClass: value.messageClass };
+          foundAudit = true;
+        }
+      } catch {}
+    }
+    if (!foundAssertion) {
+      const match = /^ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=(AssertionError|Error|TypeError|RangeError|ReferenceError|SyntaxError|TimeoutError|other) code=([A-Z0-9_]{1,64}) operator=(none|strictEqual|deepStrictEqual|throws|rejects|match|ok|notStrictEqual) expected=([^ ]{1,64}) actual=([^ ]{1,64})$/.exec(line);
+      if (match && SAFE_CHILD_ERROR_TYPES.has(match[1]) && SAFE_AUDIT_DIAGNOSTIC_CODES.has(match[2])
+        && SAFE_ASSERTION_OPERATORS.has(match[3])
+        && SAFE_ASSERTION_VALUE_PATTERN.test(match[4]) && SAFE_ASSERTION_VALUE_PATTERN.test(match[5])) {
+        result.assertion = { type: match[1], code: match[2], operator: match[3],
+          expected: match[4], actual: match[5] };
+        foundAssertion = true;
+      }
+    }
+  }
+  return result;
+}
+
+function childFailureDiagnostic(result) {
+  const status = Number.isSafeInteger(result.status) && result.status >= 0 && result.status <= 0xffffffff
+    ? String(result.status) : "none";
+  const safeSignals = new Set(["SIGABRT", "SIGINT", "SIGKILL", "SIGQUIT", "SIGSEGV", "SIGTERM", "SIGBREAK"]);
+  const signal = result.signal === null || result.signal === undefined ? "none"
+    : safeSignals.has(result.signal) ? result.signal : "other";
+  const spawnCodes = new Set(["ETIMEDOUT", "ENOENT", "EACCES", "EPERM", "EPIPE", "EAGAIN", "EINTR",
+    "EMFILE", "ENOBUFS", "ENOMEM"]);
+  const spawn = !result.error ? "none" : spawnCodes.has(result.error.code) ? result.error.code : "other";
+  const stderr = typeof result.stderr === "string" ? result.stderr : "";
+  const stderrBytes = Buffer.byteLength(stderr, "utf8");
+  const details = parseSafeChildStderr(stderr);
+  return [
+    `ROOTARK_ISSUE67_AUDIT_FENCE_PROCESS_V1 exit=${status} signal=${signal} spawn=${spawn} stderrBytes=${Math.min(stderrBytes, 10000000)}`,
+    `ROOTARK_ISSUE67_AUDIT_FENCE_STDERR_V1 code=${details.audit.code} causeCode=${details.audit.causeCode} deferredAuditCalls=${details.audit.deferredAuditCalls} appendedAuditCalls=${details.audit.appendedAuditCalls} causeClass=${details.audit.causeClass} messageClass=${details.audit.messageClass}`,
+    `ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=${details.assertion.type} code=${details.assertion.code} operator=${details.assertion.operator} expected=${details.assertion.expected} actual=${details.assertion.actual}`,
+  ].join("\n");
+}
 
 test("issue 67 route: recovery audit batches drain outside the SQLite account fence", {
   timeout: 180_000,
@@ -55,6 +137,34 @@ function operation(index, counter, previous, kind) {
   });
 }
 const recordBytes = (record) => Buffer.byteLength(JSON.stringify(record), "utf8");
+function childDiagnosticValue(value) {
+  if (value === null || value === undefined) return String(value);
+  if (typeof value === "boolean") return "boolean:" + value;
+  if (typeof value === "number") return Number.isSafeInteger(value) ? "number:" + value : "object";
+  if (typeof value === "string") return "string-length:" + Math.min(value.length, 999999);
+  if (Array.isArray(value)) {
+    if (value.length <= 8 && value.every((entry) => Number.isSafeInteger(entry) && entry >= 0)) {
+      return "number-list:" + (value.length ? value.join(",") : "empty");
+    }
+    return "array-length:" + Math.min(value.length, 999999);
+  }
+  return "object";
+}
+function childErrorDiagnostic(error) {
+  const types = new Set(["AssertionError", "Error", "TypeError", "RangeError", "ReferenceError",
+    "SyntaxError", "TimeoutError"]);
+  const operators = new Set(["strictEqual", "deepStrictEqual", "throws", "rejects", "match", "ok", "notStrictEqual"]);
+  const codes = new Set(["ERR_ASSERTION", "SYNC_RECOVERY_AUDIT_UNAVAILABLE", "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE",
+    "SYNC_ATOMIC_ACCOUNT_AUTH_REJECTED", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_LOCKED",
+    "SQLITE_IOERR_LOCK", "ETIMEDOUT", "EACCES", "EPERM", "ENOENT", "AUDIT_INTEGRITY_FAILED",
+    "AUDIT_HMAC_KEY_INVALID", "SYNC_RECOVERY_AUDIT_OUTBOX_FULL", "SYNC_COMMIT_INDETERMINATE"]);
+  const type = types.has(error?.name) ? error.name : "other";
+  const code = codes.has(error?.code) ? error.code : "OTHER";
+  const operator = operators.has(error?.operator) ? error.operator : "none";
+  return "ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=" + type + " code=" + code
+    + " operator=" + operator + " expected=" + childDiagnosticValue(error?.expected)
+    + " actual=" + childDiagnosticValue(error?.actual);
+}
 function request(port, body) {
   return new Promise((resolve, reject) => {
     const data = Buffer.from(JSON.stringify(body));
@@ -106,8 +216,7 @@ function auditLog(eventType, actor, target, action, result, details, options) {
               : causeText ? "other" : "none",
         messageClass: /capacity/i.test(error?.message || "") ? "capacity"
           : /writer|locked/i.test(error?.message || "") ? "writer"
-            : /journal/i.test(error?.message || "") ? "journal" : "other",
-        message: String(error?.message || "").split(process.env.ROOTARK_ISSUE67_AUDIT_ROOT).join("<test-root>") }) + "\n");
+            : /journal/i.test(error?.message || "") ? "journal" : "other" }) + "\n");
     throw error;
   }
 }
@@ -215,7 +324,10 @@ function auditLogBatch(events) {
     await new Promise((resolve) => server.close(resolve));
     closeDb();
   }
-})().catch((error) => { console.error(error); process.exitCode = 1; });
+})().catch((error) => {
+  process.stderr.write(childErrorDiagnostic(error) + "\n");
+  process.exitCode = 1;
+});
 `;
   const childEnv = { ...process.env, NODE_PATH: nodePath, NODE_ENV: "test",
     ROOTARK_ISSUE67_AUDIT_TEST_PROJECT: project,
@@ -228,6 +340,6 @@ function auditLogBatch(events) {
     env: childEnv,
   });
   assert.equal(result.status, 0,
-    result.error?.message || result.stderr || result.stdout);
+    `Account-fence child process failed; safe diagnostics follow:\n${childFailureDiagnostic(result)}`);
   assert.match(result.stdout, /SYNC_AUDIT_FENCE_DRAIN_OK/);
 });

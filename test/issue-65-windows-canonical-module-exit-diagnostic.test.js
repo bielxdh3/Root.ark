@@ -218,6 +218,42 @@ test("pre-YAML code cannot combine with later module exit evidence", () => {
   assert.doesNotMatch(report, /moduleExitCode=137/);
 });
 
+test("canonical Windows emits allowlisted account-fence child failure details only for its test", () => {
+  const emitted = [];
+  const tracker = createTapProgressRecorder((line) => emitted.push(line));
+  for (const line of [
+    "not ok 1 - issue 67 route: recovery audit batches drain outside the SQLite account fence",
+    "  ---",
+    "  location: 'E:\\checkout\\test\\issue-67-recovery-audit-account-fence.test.js:17:1'",
+    "  failureType: 'testCodeFailure'",
+    "  error: |-",
+    "    ROOTARK_ISSUE67_AUDIT_FENCE_PROCESS_V1 exit=1 signal=none spawn=none stderrBytes=123",
+    "    ROOTARK_ISSUE67_AUDIT_FENCE_STDERR_V1 code=SYNC_RECOVERY_AUDIT_UNAVAILABLE causeCode=SQLITE_BUSY deferredAuditCalls=0 appendedAuditCalls=4096 causeClass=other messageClass=writer",
+    "    ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=AssertionError code=ERR_ASSERTION operator=strictEqual expected=number:201 actual=number:503",
+    "    D:\\private\\credential=DO_NOT_LOG",
+    "  code: 'ERR_ASSERTION'",
+    "  operator: 'strictEqual'",
+    "  ...",
+    "not ok 2 - unrelated fixture failure",
+    "  ---",
+    "  location: 'E:\\checkout\\test\\other.test.js:5:1'",
+    "  failureType: 'testCodeFailure'",
+    "  error: |-",
+    "    ROOTARK_ISSUE67_AUDIT_FENCE_PROCESS_V1 exit=1 signal=none spawn=none stderrBytes=123",
+    "    ROOTARK_ISSUE67_AUDIT_FENCE_STDERR_V1 code=SYNC_RECOVERY_AUDIT_UNAVAILABLE causeCode=SQLITE_BUSY deferredAuditCalls=0 appendedAuditCalls=4096 causeClass=other messageClass=writer",
+    "    ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=AssertionError code=ERR_ASSERTION operator=strictEqual expected=number:201 actual=number:503",
+    "  code: 'ERR_ASSERTION'",
+    "  ...",
+  ]) tracker.accept(line);
+  tracker.finish();
+
+  const output = emitted.join("\n");
+  assert.match(output, /^FAIL issue67 account-fence child process exit=1 signal=none spawn=none stderrBytes=123 stderrCode=SYNC_RECOVERY_AUDIT_UNAVAILABLE stderrCauseCode=SQLITE_BUSY deferredAuditCalls=0 appendedAuditCalls=4096 causeClass=other messageClass=writer$/m);
+  assert.match(output, /^FAIL issue67 account-fence child assertion type=AssertionError code=ERR_ASSERTION operator=strictEqual expected=number:201 actual=number:503$/m);
+  assert.equal((output.match(/^FAIL issue67 account-fence child process/mg) || []).length, 1);
+  assert.doesNotMatch(output, /DO_NOT_LOG|credential=|issue-67-recovery-audit-account-fence\.test\.js|other\.test\.js/);
+});
+
 test("canonical Windows preserves bounded safe diagnostics after twelve failures", () => {
   const messages = [];
   const tracker = createTapProgressRecorder((line) => messages.push(line));
