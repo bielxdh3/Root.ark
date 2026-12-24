@@ -14,14 +14,15 @@ const project = path.resolve(__dirname, "..");
 const nodePath = [path.join(project, "node_modules"), process.env.NODE_PATH]
   .filter(Boolean).join(path.delimiter);
 const SAFE_AUDIT_DIAGNOSTIC_CODES = new Set(["ERR_ASSERTION", "SYNC_RECOVERY_AUDIT_UNAVAILABLE",
-  "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "SYNC_ATOMIC_ACCOUNT_AUTH_REJECTED", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT",
+  "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "SYNC_ATOMIC_ACCOUNT_AUTH_REJECTED", "SYNC_ATOMIC_REGISTRY_STORAGE_UNSAFE",
+  "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT",
   "SQLITE_LOCKED", "SQLITE_IOERR_LOCK", "ETIMEDOUT", "EACCES", "EPERM", "ENOENT", "AUDIT_INTEGRITY_FAILED",
   "AUDIT_HMAC_KEY_INVALID", "SYNC_RECOVERY_AUDIT_OUTBOX_FULL", "SYNC_COMMIT_INDETERMINATE", "OTHER", "NONE"]);
 const SAFE_CHILD_ERROR_TYPES = new Set(["AssertionError", "Error", "TypeError", "RangeError", "ReferenceError",
   "SyntaxError", "TimeoutError", "other"]);
 const SAFE_ASSERTION_OPERATORS = new Set(["strictEqual", "deepStrictEqual", "throws", "rejects", "match", "ok",
   "notStrictEqual", "none"]);
-const SAFE_CHILD_MESSAGE_CLASSES = new Set(["windows-acl-untrusted-ancestor", "private-journal-permissions",
+const SAFE_CHILD_MESSAGE_CLASSES = new Set(["atomic-registry-storage-unsafe", "windows-acl-untrusted-ancestor", "private-journal-permissions",
   "private-journal-inode", "private-journal-unavailable", "audit-schema", "sqlite-configuration", "sqlite-lock",
   "filesystem-missing", "timeout", "audit-integrity", "other"]);
 const SAFE_ASSERTION_VALUE_PATTERN = /^(?:null|undefined|boolean:(?:true|false)|number:-?(?:0|[1-9][0-9]{0,18})|string-length:(?:0|[1-9][0-9]{0,5})|array-length:(?:0|[1-9][0-9]{0,5})|object|number-list:(?:empty|(?:0|[1-9][0-9]{0,8})(?:,(?:0|[1-9][0-9]{0,8})){0,7}))$/;
@@ -106,9 +107,13 @@ test("issue 67 route: recovery audit batches drain outside the SQLite account fe
 }, (t) => {
   const root = fs.mkdtempSync(path.join(process.env.ROOTARK_TEST_TMP_DIR || os.tmpdir(),
     "rootark-issue67-audit-fence-"));
+  const syncRoot = path.join(root, "sync-registry");
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
   if (process.platform === "win32") {
     ensureWindowsChunkUploadRoot(root);
+    ensureWindowsChunkUploadRoot(syncRoot);
+  } else {
+    fs.mkdirSync(syncRoot, { mode: 0o700 });
   }
 
   const script = String.raw`
@@ -157,6 +162,10 @@ function childDiagnosticValue(value) {
 }
 function childErrorMessageClass(error) {
   const message = String(error?.message || "");
+  if (error?.code === "SYNC_ATOMIC_REGISTRY_STORAGE_UNSAFE"
+    || /Atomic sync registry requires a separately protected storage directory/.test(message)) {
+    return "atomic-registry-storage-unsafe";
+  }
   if (/Untrusted principal can replace chunk staging path/.test(message)) return "windows-acl-untrusted-ancestor";
   if (/Private audit journal directory is not owner-only|Unsafe pending audit file owner or mode/.test(message)) {
     return "private-journal-permissions";
@@ -297,7 +306,7 @@ function auditLogBatch(events) {
   };
   const requirePermission = () => (_req, _res, next) => next();
   const route = registerSyncRoutes({ app, authenticate, requirePermission,
-    storagePath: path.join(process.env.ROOTARK_ISSUE67_AUDIT_ROOT, "sync-objects.json"),
+    storagePath: path.join(process.env.ROOTARK_ISSUE67_AUDIT_SYNC_ROOT, "sync-objects.json"),
     requireDeviceAuthorization: true, atomicDeviceRegistry: true, auditLog, auditLogBatch });
   await route.ready;
   await route.store.enrollDevice({ username: "alice", deviceId: "device-a", publicKey, expectedEpoch: 0 });
@@ -364,6 +373,7 @@ function auditLogBatch(events) {
   const childEnv = { ...process.env, NODE_PATH: nodePath, NODE_ENV: "test",
     ROOTARK_ISSUE67_AUDIT_TEST_PROJECT: project,
     ROOTARK_ISSUE67_AUDIT_ROOT: root,
+    ROOTARK_ISSUE67_AUDIT_SYNC_ROOT: syncRoot,
     DATABASE_URL: path.join(root, "rootark.sqlite"),
     DB_ENABLED: "true", DB_WRITE_LEGACY_JSON: "false", BACKUP_ENABLED: "false" };
   delete childEnv.AUDIT_HMAC_KEY;

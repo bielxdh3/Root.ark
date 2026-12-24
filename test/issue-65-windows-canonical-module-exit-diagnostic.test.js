@@ -229,7 +229,7 @@ test("canonical Windows emits allowlisted account-fence child failure details on
     "  error: |-",
     "    ROOTARK_ISSUE67_AUDIT_FENCE_PROCESS_V1 exit=1 signal=none spawn=none stderrBytes=123",
     "    ROOTARK_ISSUE67_AUDIT_FENCE_STDERR_V1 code=SYNC_RECOVERY_AUDIT_UNAVAILABLE causeCode=SQLITE_BUSY deferredAuditCalls=0 appendedAuditCalls=4096 causeClass=other messageClass=writer",
-    "    ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=AssertionError code=ERR_ASSERTION operator=strictEqual expected=number:201 actual=number:503 messageClass=windows-acl-untrusted-ancestor frame=chunkUploadWindowsAcl.js:248",
+    "    ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=Error code=SYNC_ATOMIC_REGISTRY_STORAGE_UNSAFE operator=none expected=undefined actual=undefined messageClass=atomic-registry-storage-unsafe frame=syncAtomicRegistryStoragePermissions.js:12",
     "    D:\\private\\credential=DO_NOT_LOG",
     "  code: 'ERR_ASSERTION'",
     "  operator: 'strictEqual'",
@@ -241,7 +241,7 @@ test("canonical Windows emits allowlisted account-fence child failure details on
     "  error: |-",
     "    ROOTARK_ISSUE67_AUDIT_FENCE_PROCESS_V1 exit=1 signal=none spawn=none stderrBytes=123",
     "    ROOTARK_ISSUE67_AUDIT_FENCE_STDERR_V1 code=SYNC_RECOVERY_AUDIT_UNAVAILABLE causeCode=SQLITE_BUSY deferredAuditCalls=0 appendedAuditCalls=4096 causeClass=other messageClass=writer",
-    "    ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=AssertionError code=ERR_ASSERTION operator=strictEqual expected=number:201 actual=number:503 messageClass=windows-acl-untrusted-ancestor frame=chunkUploadWindowsAcl.js:248",
+    "    ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=Error code=SYNC_ATOMIC_REGISTRY_STORAGE_UNSAFE operator=none expected=undefined actual=undefined messageClass=atomic-registry-storage-unsafe frame=syncAtomicRegistryStoragePermissions.js:12",
     "  code: 'ERR_ASSERTION'",
     "  ...",
   ]) tracker.accept(line);
@@ -249,7 +249,7 @@ test("canonical Windows emits allowlisted account-fence child failure details on
 
   const output = emitted.join("\n");
   assert.match(output, /^FAIL issue67 account-fence child process exit=1 signal=none spawn=none stderrBytes=123 stderrCode=SYNC_RECOVERY_AUDIT_UNAVAILABLE stderrCauseCode=SQLITE_BUSY deferredAuditCalls=0 appendedAuditCalls=4096 causeClass=other messageClass=writer$/m);
-  assert.match(output, /^FAIL issue67 account-fence child assertion type=AssertionError code=ERR_ASSERTION operator=strictEqual expected=number:201 actual=number:503 messageClass=windows-acl-untrusted-ancestor frame=chunkUploadWindowsAcl\.js:248$/m);
+  assert.match(output, /^FAIL issue67 account-fence child assertion type=Error code=SYNC_ATOMIC_REGISTRY_STORAGE_UNSAFE operator=none expected=undefined actual=undefined messageClass=atomic-registry-storage-unsafe frame=syncAtomicRegistryStoragePermissions\.js:12$/m);
   assert.equal((output.match(/^FAIL issue67 account-fence child process/mg) || []).length, 1);
   assert.doesNotMatch(output, /DO_NOT_LOG|credential=|issue-67-recovery-audit-account-fence\.test\.js|other\.test\.js/);
 });

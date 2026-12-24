@@ -56,11 +56,12 @@ const ISSUE392_AUDIT_TEMP_PATH_HASH = hash("test/issue-392-audit-temp-directory.
 const ISSUE67_AUDIT_FENCE_TITLE_HASH = hash("issue 67 route: recovery audit batches drain outside the SQLite account fence");
 const ISSUE67_AUDIT_FENCE_PATH_HASH = hash("test/issue-67-recovery-audit-account-fence.test.js");
 const ISSUE67_AUDIT_FENCE_CODES = new Set(["ERR_ASSERTION", "SYNC_RECOVERY_AUDIT_UNAVAILABLE",
-  "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "SYNC_ATOMIC_ACCOUNT_AUTH_REJECTED", "SQLITE_BUSY", "SQLITE_LOCKED",
+  "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE", "SYNC_ATOMIC_ACCOUNT_AUTH_REJECTED", "SYNC_ATOMIC_REGISTRY_STORAGE_UNSAFE",
+  "SQLITE_BUSY", "SQLITE_LOCKED",
   "SQLITE_BUSY_SNAPSHOT", "SQLITE_IOERR_LOCK", "ETIMEDOUT", "EACCES", "EPERM", "ENOENT",
   "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID", "SYNC_RECOVERY_AUDIT_OUTBOX_FULL",
   "SYNC_COMMIT_INDETERMINATE", "OTHER", "NONE"]);
-const ISSUE67_AUDIT_FENCE_MESSAGE_CLASSES = new Set(["windows-acl-untrusted-ancestor", "private-journal-permissions",
+const ISSUE67_AUDIT_FENCE_MESSAGE_CLASSES = new Set(["atomic-registry-storage-unsafe", "windows-acl-untrusted-ancestor", "private-journal-permissions",
   "private-journal-inode", "private-journal-unavailable", "audit-schema", "sqlite-configuration", "sqlite-lock",
   "filesystem-missing", "timeout", "audit-integrity", "other"]);
 const ISSUE67_AUDIT_FENCE_ASSERT_VALUES = /^(?:null|undefined|boolean:(?:true|false)|number:-?(?:0|[1-9][0-9]{0,18})|string-length:(?:0|[1-9][0-9]{0,5})|array-length:(?:0|[1-9][0-9]{0,5})|object|number-list:(?:empty|(?:0|[1-9][0-9]{0,8})(?:,(?:0|[1-9][0-9]{0,8})){0,7}))$/;
