@@ -142,6 +142,7 @@ function registerBackupRoutes(app, context) {
   app.get("/backups/:id/manifest", ...access, async (req, res) => {
     try {
       const manifest = await restoreService.getBackupManifest(req.params.id);
+      auditLog("backup.manifest.viewed", getAuditActor(req), { type: "backup", id: req.params.id }, "viewed", "success");
       res.json(manifest);
     } catch (error) {
       respondBackupFailure(res, error, "manifest", "Nao foi possivel carregar o manifesto do backup.", {

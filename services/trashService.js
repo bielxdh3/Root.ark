@@ -1206,6 +1206,12 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
   if (item.metadata?.restoredFolderId && reservedFolderIds.has(item.metadata.restoredFolderId)) {
     throw new Error("Folder restore destination is claimed by another trashed folder");
   }
+  // Folder ids become path segments below; a tampered record must not escape them.
+  for (const id of [(item.restoreMetadata?.folder || { id: item.originalFolderId }).id, item.metadata?.restoredFolderId]) {
+    if (id !== undefined && (typeof id !== "string" || !id || id === "." || id === ".." || /[\\/\0]/.test(id))) {
+      throw new Error("Invalid trashed folder id");
+    }
+  }
   cancelRemoteDeletion(item, "restored");
   const trashPath = getTrashAbsolutePath(item);
   const metadata = item.restoreMetadata || {};

@@ -8,6 +8,11 @@ data/trash/
 trash/
 !data/README.md
 node_modules/
+*.key
+*.pem
+*.p12
+*.sqlite
+*.sqlite-*
 .env
 .env.local
 .env.*

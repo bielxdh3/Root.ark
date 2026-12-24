@@ -11,7 +11,23 @@ function registerAuditRoutes(app, context) {
     requireAuditAccess,
   } = context;
 
-  app.get("/audit/logs", authenticate, requireAuditAccess, (req, res) => {
+  // Date.parse rolls impossible days forward (02-30 becomes 03-02), so compare the day round-trip.
+  function isCalendarDay(day) {
+    const time = Date.parse(`${day}T00:00:00.000Z`);
+    return !Number.isNaN(time) && new Date(time).toISOString().startsWith(day);
+  }
+
+  // startDate may carry a time; endDate is a day only, because the filter appends the end-of-day time.
+  function rejectInvalidDates(req, res, next) {
+    const { startDate, endDate } = req.query;
+    const validStart = !startDate || (typeof startDate === "string" && /^\d{4}-\d{2}-\d{2}(T|$)/.test(startDate)
+      && isCalendarDay(startDate.slice(0, 10)) && !Number.isNaN(Date.parse(startDate)));
+    const validEnd = !endDate || (typeof endDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(endDate) && isCalendarDay(endDate));
+    if (!validStart || !validEnd) return res.status(400).json({ error: "Data invalida" });
+    next();
+  }
+
+  app.get("/audit/logs", authenticate, requireAuditAccess, rejectInvalidDates, (req, res) => {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
     const logs = getFilteredAuditLogs(req.query);
@@ -48,7 +64,7 @@ function registerAuditRoutes(app, context) {
     return res.status(405).json({ error: "Use POST to export audit logs." });
   });
 
-  app.post("/audit/export", authenticate, requireAuditAccess, (req, res) => {
+  app.post("/audit/export", authenticate, requireAuditAccess, rejectInvalidDates, (req, res) => {
     const format = String(req.query.format || "json").toLowerCase();
     const logs = getFilteredAuditLogs(req.query);
 

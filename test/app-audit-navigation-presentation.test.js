@@ -35,7 +35,7 @@ async function fixture() {
     if (selector === '[data-action="audit-next"]') return next;
     assert.fail("Unexpected fixture selector: " + selector);
   };
-  const requests = [], summaries = [];
+  const requests = [], summaries = [], downloads = [];
   let refreshSummary;
   const api = {
     query(route, values) { return { route, values }; },
@@ -53,6 +53,10 @@ async function fixture() {
         return Promise.resolve(page(1, "Initial fixture"));
       }
       return new Promise((resolve, reject) => requests.push({ values: request.values, resolve, reject }));
+    },
+    download(request, filename, options) {
+      downloads.push({ request, filename, options });
+      return Promise.resolve();
     },
   };
   const window = {
@@ -87,8 +91,11 @@ async function fixture() {
       currentTarget: { values: { eventType } },
     });
   }
+  function exportCsv() {
+    return nodes["audit-export"].listeners.click({ currentTarget: nodes["audit-export"] });
+  }
   return {
-    requests, summaries, previous, next, refresh, filter,
+    requests, summaries, downloads, previous, next, refresh, filter, exportCsv,
     refreshSummary: () => refreshSummary(),
     summaryTotal: nodes["audit-total"],
     summaryCritical: nodes["audit-critical"],
@@ -137,6 +144,27 @@ test("switching filters resets pagination and displays only the latest selection
   assert.equal(f.info.textContent, "Página 1 de 1");
   assert.equal(f.previous.disabled, true);
   assert.equal(f.next.disabled, true);
+});
+
+test("selected audit event filters the listing and CSV export", async () => {
+  const f = await fixture();
+  for (const eventType of ["auth.logout", "backup.manifest.viewed"]) {
+    f.filter(eventType);
+    const listing = f.requests.at(-1);
+    assert.equal(listing.values.page, 1);
+    assert.equal(listing.values.eventType, eventType);
+    listing.resolve(page(1, eventType, 1));
+    await flush();
+    assert.match(f.body.innerHTML, new RegExp(eventType.replaceAll(".", "\\.")));
+
+    await f.exportCsv();
+    const exported = f.downloads.at(-1);
+    assert.equal(exported.request.route, "/audit/export");
+    assert.equal(exported.request.values.format, "csv");
+    assert.equal(exported.request.values.eventType, eventType);
+    assert.equal(exported.filename, "rootark-audit.csv");
+    assert.equal(exported.options.method, "POST");
+  }
 });
 
 test("a completed filter result stays displayed after an earlier request fails", async () => {

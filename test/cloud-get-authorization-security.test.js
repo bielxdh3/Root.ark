@@ -90,13 +90,19 @@ async function waitForNoActiveRequests(directory, timeoutMs = 15_000) {
   throw new Error(`active request leases did not clear within ${timeoutMs}ms; remaining leases: ${remaining.join(", ") || "none"}`);
 }
 
+// The queue can hold many writes, so the timeout bounds a stall (no record drained), not the whole drain.
 async function waitForNoCloudUploadMutationRecords(directory, timeoutMs = 15_000) {
-  const deadline = Date.now() + timeoutMs;
+  let deadline = Date.now() + timeoutMs;
+  let fewest = Infinity;
   while (Date.now() < deadline) {
     const records = fs.existsSync(directory)
       ? fs.readdirSync(directory).filter((name) => /^[a-f0-9]{64}\.json$/.test(name))
       : [];
     if (records.length === 0) return;
+    if (records.length < fewest) {
+      fewest = records.length;
+      deadline = Date.now() + timeoutMs;
+    }
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error(`cloud upload mutation records did not drain within ${timeoutMs}ms`);
@@ -294,6 +300,22 @@ function stop(child) {
   child.kill();
   return new Promise((resolve) => child.once("exit", resolve));
 }
+
+test("cloud upload drain wait times out on a stall, not on a long queue that keeps draining", { timeout: 20_000 }, async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-upload-drain-wait-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const records = ["a", "b", "c", "d", "e", "f"].map((letter) => path.join(directory, `${letter.repeat(64)}.json`));
+  for (const record of records) fs.writeFileSync(record, "{}\n");
+  const timers = records.map((record, index) => setTimeout(() => fs.rmSync(record, { force: true }), (index + 1) * 100));
+  try {
+    await waitForNoCloudUploadMutationRecords(directory, 350);
+  } finally {
+    timers.forEach(clearTimeout);
+  }
+
+  fs.writeFileSync(records[0], "{}\n");
+  await assert.rejects(waitForNoCloudUploadMutationRecords(directory, 10), /did not drain/);
+});
 
 // This serialized end-to-end matrix may run beside many process-isolated tests on Windows.
 test("cloud-backed file routes authorize access and bound repeated metadata listings", { timeout: 120_000 }, async (t) => {
@@ -1761,8 +1783,9 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   }
   const versionsPath = path.join(dataDir, "file-versions.json");
   const versionsAtRestoreLimit = fs.readFileSync(versionsPath, "utf8");
-  await waitForNoActiveRequests(path.join(dataDir, ".rootark-active-requests"));
+  // The background upload drain holds a request lease, so let the queue empty before expecting no leases.
   await waitForNoCloudUploadMutationRecords(path.join(dataDir, ".rootark-cloud-upload-mutations"));
+  await waitForNoActiveRequests(path.join(dataDir, ".rootark-active-requests"));
   const providerGetsAtRestoreLimit = cloud.getObjects.length;
   const providerPutsAtRestoreLimit = cloud.putObjects.length;
   const limitedRestore = await request(port, `/restore/restore-limit.txt/v/${currentVersion - 1}`, {

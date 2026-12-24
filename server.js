@@ -106,6 +106,7 @@ const { createCloudTempMutationQueue } = require("./services/cloudTempMutationQu
 const { resolveRuntimePath } = require("./src/runtime-paths");
 const { renameSyncWithWindowsEpermRetry } = require("./src/fs-atomic-rename");
 const registerAuthRoutes = require("./src/routes/auth");
+const { outranksActor } = registerAuthRoutes;
 const registerAnalyticsRoutes = require("./src/routes/analytics");
 const registerAuditRoutes = require("./src/routes/audit");
 const registerBackupRoutes = require("./src/routes/backups");
@@ -1583,6 +1584,7 @@ function saveActionHistory(entries) {
 
 const AUDIT_EVENTS = {
   "auth.login.success": { severity: "info" },
+  "auth.logout": { severity: "info" },
   "auth.login.failed": { severity: "warning" },
   "auth.login.blocked": { severity: "warning" },
   "auth.login.rate_limited": { severity: "warning" },
@@ -1627,6 +1629,7 @@ const AUDIT_EVENTS = {
   "backup.failed": { severity: "error" },
   "backup.deleted": { severity: "warning" },
   "backup.downloaded": { severity: "info" },
+  "backup.manifest.viewed": { severity: "info" },
   "backup.restore.started": { severity: "critical" },
   "backup.restore.completed": { severity: "critical" },
   "backup.restore.failed": { severity: "error" },
@@ -6962,6 +6965,10 @@ const versionsRateLimit = createRouteRateLimit();
 const fileOpenTokenRateLimit = createRouteRateLimit();
 const openFileRedemptionRateLimit = createRouteRateLimit();
 const versionOpenTokenRateLimit = createRouteRateLimit();
+const userListRateLimit = createRouteRateLimit();
+const userChangeRateLimit = createRouteRateLimit();
+const quarantineListRateLimit = createRouteRateLimit();
+const quarantineDeleteRateLimit = createRouteRateLimit();
 function shareRateLimitOperation(req) {
   const routePath = String(req.route?.path || "");
   if (routePath === "/share/c") return "capability-page";
@@ -7626,7 +7633,7 @@ function requireQuarantineAccess(req, res, next) {
   next();
 }
 
-app.get("/quarantine", authenticate, requireQuarantineAccess, (req, res) => {
+app.get("/quarantine", quarantineListRateLimit, authenticate, requireQuarantineAccess, (req, res) => {
   const entries = loadQuarantine();
   res.json(entries.items.map((item) => ({
     id: item.id,
@@ -7640,7 +7647,7 @@ app.get("/quarantine", authenticate, requireQuarantineAccess, (req, res) => {
   })));
 });
 
-app.delete("/quarantine/:id", authenticate, requireQuarantineAccess, (req, res) => {
+app.delete("/quarantine/:id", quarantineDeleteRateLimit, authenticate, requireQuarantineAccess, (req, res) => {
   const id = String(req.params.id || "").trim();
   const entries = loadQuarantine();
   const item = entries.items.find((entry) => entry.id === id);
@@ -7680,7 +7687,7 @@ registerAuthRoutes(app, {
   requirePermission,
 });
 
-app.get("/users", authenticate, requirePermission("manageUsers"), (req, res) => {
+app.get("/users", userListRateLimit, authenticate, requirePermission("manageUsers"), (req, res) => {
   const users = loadUsers().map(({ password, totpSecret, totpPendingSecret, totpRecoveryHashes, totpLastUsedStep, ...rest }) => ({
     ...rest,
     permissions: normalizeUserPermissions(rest),
@@ -7701,7 +7708,15 @@ function getFreshUserManager(req, users) {
   return normalizeUserPermissions(actor).manageUsers ? actor : null;
 }
 
-app.post("/users", authenticate, requirePermission("manageUsers"), async (req, res) => {
+// A delegated user manager may only hand out permissions they hold themselves.
+function grantsUnheldPermission(actor, permissions, current = {}) {
+  if (actor?.role === "admin") return false;
+  const held = normalizeUserPermissions(actor);
+  const base = getBasePermissions();
+  return Object.entries(permissions || {}).some(([key, value]) => value && !current[key] && !base[key] && !held[key]);
+}
+
+app.post("/users", userChangeRateLimit, authenticate, requirePermission("manageUsers"), async (req, res) => {
   const { username, password, role, permissions } = req.body;
   if (!username || !password) {
     return res.status(400).json({ error: "username e password obrigatorios" });
@@ -7735,6 +7750,9 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   if (!freshActor) return res.status(403).json({ error: "Permissao negada" });
   if (freshActor.role !== "admin" && role === "admin") {
     return res.status(403).json({ error: "Somente administradores podem criar administradores" });
+  }
+  if (grantsUnheldPermission(freshActor, permissions)) {
+    return res.status(403).json({ error: "Voce so pode conceder permissoes que possui" });
   }
   if (users.find((u) => u.username === username)) {
     return res.status(409).json({ error: "Usuario ja existe" });
@@ -7794,7 +7812,7 @@ app.post("/users", authenticate, requirePermission("manageUsers"), async (req, r
   res.status(201).json({ message: "Usuario criado" });
 });
 
-app.put("/users/:username", authenticate, requirePermission("manageUsers"), async (req, res) => {
+app.put("/users/:username", userChangeRateLimit, authenticate, requirePermission("manageUsers"), async (req, res) => {
   let users = loadUsers();
   let idx = users.findIndex((u) => u.username === req.params.username);
   if (idx === -1) return res.status(404).json({ error: "Usuario nao encontrado" });
@@ -7832,6 +7850,12 @@ app.put("/users/:username", authenticate, requirePermission("manageUsers"), asyn
       return res.status(403).json({ error: "Somente administradores podem alterar administradores" });
     }
   }
+  if (password && outranksActor(users.find((entry) => entry.username === req.user.username), users[idx], normalizeUserPermissions)) {
+    return res.status(403).json({ error: "Voce nao pode trocar a senha de uma conta com permissoes que voce nao possui" });
+  }
+  if (grantsUnheldPermission(users.find((entry) => entry.username === req.user.username), permissions, normalizeUserPermissions(users[idx]))) {
+    return res.status(403).json({ error: "Voce so pode conceder permissoes que possui" });
+  }
   const before = JSON.parse(JSON.stringify(users[idx]));
   const demotedFromAdmin = before.role === "admin" && role && role !== "admin";
   const sessionChanged = Boolean(password || (role && role !== users[idx].role) || (permissions && Object.entries(permissions).some(([key, value]) => users[idx].permissions?.[key] !== value)) || req.body.disabled !== undefined && Boolean(req.body.disabled) !== Boolean(users[idx].disabled));
@@ -7867,7 +7891,7 @@ app.put("/users/:username", authenticate, requirePermission("manageUsers"), asyn
   res.json({ message: "Usuario atualizado", user: updated });
 });
 
-app.delete("/users/:username", authenticate, requirePermission("manageUsers"), (req, res) => {
+app.delete("/users/:username", userChangeRateLimit, authenticate, requirePermission("manageUsers"), (req, res) => {
   if (req.params.username === req.user.username) {
     auditLog("user.deleted", getAuditActor(req), { type: "user", id: req.params.username }, "attempted", "failure", {
       reason: "cannot_delete_self",

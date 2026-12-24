@@ -6,7 +6,6 @@ const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
-const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
@@ -16,20 +15,10 @@ const { waitForFixtureListen, request, stop } = require("./support/realtime-serv
 
 const ROOT = path.resolve(__dirname, "..");
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const listener = net.createServer();
-    listener.once("error", reject);
-    listener.listen(0, "127.0.0.1", () => {
-      const value = listener.address().port;
-      listener.close(() => resolve(value));
-    });
-  });
-}
-
-async function ready(child, port, signal) {
-  await waitForFixtureListen(child, port, signal);
+async function ready(child, signal) {
+  const port = await waitForFixtureListen(child, 0, signal);
   assert.equal((await request(port, "/login.html", { signal })).status, 200);
+  return port;
 }
 
 function createWebDavFixture(prefix) {
@@ -42,16 +31,15 @@ function createWebDavFixture(prefix) {
   return dir;
 }
 
-function serverEnv(port, extra = {}) {
-  return { ...process.env, NODE_ENV: "test", PORT: String(port), DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", UPLOAD_SCAN_ENABLED: "false", CHUNK_UPLOAD_QUOTA_PER_ACCOUNT_BYTES: String(64 * 1024 * 1024), CHUNK_UPLOAD_QUOTA_SYSTEM_BYTES: String(128 * 1024 * 1024), CHUNK_UPLOAD_QUOTA_PER_ACCOUNT_ENTRIES: "5000", CHUNK_UPLOAD_QUOTA_SYSTEM_ENTRIES: "10000", CHUNK_UPLOAD_STORAGE_TOPOLOGY: "single-host-local-volume", JWT_SECRET: crypto.randomBytes(48).toString("base64url"), ...extra };
+function serverEnv(extra = {}) {
+  return { ...process.env, NODE_ENV: "test", PORT: "0", DB_ENABLED: "false", ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true", WEBDAV_ENABLED: "true", UPLOAD_SCAN_ENABLED: "false", CHUNK_UPLOAD_QUOTA_PER_ACCOUNT_BYTES: String(64 * 1024 * 1024), CHUNK_UPLOAD_QUOTA_SYSTEM_BYTES: String(128 * 1024 * 1024), CHUNK_UPLOAD_QUOTA_PER_ACCOUNT_ENTRIES: "5000", CHUNK_UPLOAD_QUOTA_SYSTEM_ENTRIES: "10000", CHUNK_UPLOAD_STORAGE_TOPOLOGY: "single-host-local-volume", JWT_SECRET: crypto.randomBytes(48).toString("base64url"), ...extra };
 }
 
 test("PROPFIND rejects malformed and unsupported non-empty bodies while empty requests succeed", { timeout: 20_000 }, async (t) => {
   const dir = createWebDavFixture("rootark-propfind-body-");
-  const port = await freePort();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
-  await ready(child, port, t.signal);
+  const port = await ready(child, t.signal);
   const authorization = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   assert.equal((await request(port, "/dav", { method: "PROPFIND", headers: { authorization, "content-type": "application/xml" }, body: "<broken" })).status, 400);
   assert.equal((await request(port, "/dav", { method: "PROPFIND", headers: { authorization, "content-type": "application/json" }, body: "{}" })).status, 400);
@@ -60,10 +48,9 @@ test("PROPFIND rejects malformed and unsupported non-empty bodies while empty re
 
 test("chunked PUT over the byte limit removes its staging artifact", { timeout: 30_000 }, async (t) => {
   const dir = createWebDavFixture("rootark-put-limit-");
-  const port = await freePort();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
-  await ready(child, port, t.signal);
+  const port = await ready(child, t.signal);
   const authorization = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   const result = await request(port, "/dav/too-large.bin", { method: "PUT", headers: { authorization }, body: Buffer.alloc(8 * 1024 * 1024 + 1) });
   assert.equal(result.status, 413);
@@ -74,10 +61,9 @@ test("chunked PUT over the byte limit removes its staging artifact", { timeout: 
 
 test("aborted PUT removes its incoming staging file", { timeout: 20_000 }, async (t) => {
   const dir = createWebDavFixture("rootark-put-abort-");
-  const port = await freePort();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
-  await ready(child, port, t.signal);
+  const port = await ready(child, t.signal);
   const authorization = `Basic ${Buffer.from("agent:" + RANDOM_TEST_PASSWORD_1).toString("base64")}`;
   await new Promise((resolve) => {
     const req = http.request({ host: "127.0.0.1", port, path: "/dav/aborted.bin", method: "PUT", headers: { authorization, "transfer-encoding": "chunked" } });
@@ -109,10 +95,9 @@ test("restart recovery restores a source staged by MOVE from the durable journal
   }
   const journalPath = path.join(incoming, `rootark-webdav-move-${id}.json`);
   fs.writeFileSync(journalPath, JSON.stringify({ version: 1, transactionId: id, phase: "source_staged", journalPath, sourcePath, destinationPath, stagePath, destinationBackupPath, destinationExisted: false, replacementInstalled: false, completedOperations: ["source.stage"], metadata: { directory: metadataDirectory, files: metadataFiles } }));
-  const port = await freePort();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
-  await ready(child, port, t.signal);
+  const port = await ready(child, t.signal);
   assert.equal(fs.readFileSync(sourcePath, "utf8"), "source");
   assert.equal(fs.readFileSync(destinationPath, "utf8"), "target");
   assert.equal(fs.existsSync(journalPath), false);
@@ -164,10 +149,9 @@ test("startup incoming cleanup preserves an aged pending WebDAV MOVE journal", {
   quota.initialize();
   quota.reserve({ operationId: chunkOperationId, accountKey: "agent", relativePath: path.join("incoming", chunkOperationId), reservedBytes: 8 * 1024 * 1024 });
   quota.close();
-  const port = await freePort();
-  const child = spawn(process.execPath, ["--require", path.join(ROOT, "test", "fixtures", "chunk-quota-dead-owner-preload.js"), path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port, { ROOTARK_TEST_DEAD_QUOTA_OWNER_PIDS: "2147483000" }), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  const child = spawn(process.execPath, ["--require", path.join(ROOT, "test", "fixtures", "chunk-quota-dead-owner-preload.js"), path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv({ ROOTARK_TEST_DEAD_QUOTA_OWNER_PIDS: "2147483000" }), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
-  await ready(child, port, t.signal);
+  const port = await ready(child, t.signal);
   assert.equal(fs.existsSync(journalPath), true, "generic incoming cleanup must preserve durable retry journals");
   assert.equal(fs.existsSync(uploadStagingPath), false, "stale simple-upload staging files should still be cleaned");
   assert.equal(fs.existsSync(webDavPutStagingPath), false, "stale WebDAV PUT staging files should still be cleaned");
@@ -191,8 +175,7 @@ test("metadata checksum mismatch fails closed during MOVE journal recovery", { t
     files[`./data/${file}`] = index === 0 ? { present: true, path: snapshotPath, checksum: "00".repeat(32) } : { present: false, path: path.join(metadataDirectory, `${index}-${file}.snapshot`), checksum: null };
   }
   fs.writeFileSync(journalPath, JSON.stringify({ version: 1, transactionId: id, phase: "source_staged", journalPath, sourcePath, destinationPath: path.join(dir, "uploads", "target.txt"), stagePath, destinationBackupPath: path.join(dir, "uploads", `.rootark-move-${id}.destination`), replacementInstalled: false, metadata: { directory: metadataDirectory, files } }));
-  const port = await freePort();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: "ignore", windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(), stdio: "ignore", windowsHide: true });
   const code = await new Promise((resolve) => { const timer = setTimeout(() => { child.kill(); resolve(0); }, 5000); child.once("exit", (value) => { clearTimeout(timer); resolve(value); }); });
   fs.rmSync(dir, { recursive: true, force: true });
   assert.notEqual(code, 0);
@@ -228,8 +211,7 @@ test("oversized WebDAV MOVE journal fails closed before startup recovery", { tim
     padding: "x".repeat(1024 * 1024),
   }));
 
-  const port = await freePort();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: "ignore", windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(), stdio: "ignore", windowsHide: true });
   const code = await new Promise((resolve) => {
     const timer = setTimeout(() => { child.kill(); resolve(0); }, 5000);
     child.once("exit", (value) => { clearTimeout(timer); resolve(value ?? 1); });
@@ -272,8 +254,7 @@ test("oversized WebDAV MOVE metadata snapshot fails closed before checksum verif
     metadata: { directory: metadataDirectory, files: metadataFiles },
   }));
 
-  const port = await freePort();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port), stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(), stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => { stderr += chunk; });
@@ -288,12 +269,12 @@ test("oversized WebDAV MOVE metadata snapshot fails closed before checksum verif
 
 test("configured WebSocket rate boundary is enforced at runtime", { timeout: 20_000 }, async (t) => {
   const dir = createWebDavFixture("rootark-ws-config-");
-  const port = await freePort();
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port, { WEBDAV_ENABLED: "false", REALTIME_MAX_MESSAGES_PER_WINDOW: "2", REALTIME_RATE_WINDOW_MS: "1000" }), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv({ WEBDAV_ENABLED: "false", REALTIME_MAX_MESSAGES_PER_WINDOW: "2", REALTIME_RATE_WINDOW_MS: "1000" }), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   t.after(async () => { try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
-  await ready(child, port, t.signal);
+  const port = await ready(child, t.signal);
   const body = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_1 });
   const login = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, body });
+  assert.equal(login.status, 200, login.body);
   const cookie = login.headers["set-cookie"].map((item) => item.split(";", 1)[0]).join("; ");
   const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { cookie }, origin: `http://127.0.0.1:${port}` });
   t.after(() => socket.terminate());
@@ -308,17 +289,16 @@ test("configured WebSocket rate boundary is enforced at runtime", { timeout: 20_
 
 test("file rename notifies active workspace sessions over WebSocket", { timeout: 45_000 }, async (t) => {
   const dir = createWebDavFixture("rootark-rename-realtime-");
-  const port = await freePort();
   const oldPath = path.join(dir, "uploads", "before.txt");
   const newPath = path.join(dir, "uploads", "after.txt");
   fs.writeFileSync(oldPath, "disposable realtime fixture");
-  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv(port, { WEBDAV_ENABLED: "false" }), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  const child = spawn(process.execPath, [path.join(ROOT, "server.js")], { cwd: dir, env: serverEnv({ WEBDAV_ENABLED: "false" }), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   let socket;
   t.after(async () => {
     socket?.terminate();
     try { await stop(child); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
-  await ready(child, port, t.signal);
+  const port = await ready(child, t.signal);
 
   const loginBody = JSON.stringify({ username: "agent", password: RANDOM_TEST_PASSWORD_1 });
   const login = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(loginBody) }, body: loginBody });
@@ -358,4 +338,13 @@ test("file rename notifies active workspace sessions over WebSocket", { timeout:
   assert.ok(message, "successful file rename should trigger a realtime workspace refresh");
   assert.equal(message.event, "data:changed");
   assert.ok(fs.existsSync(newPath));
+});
+
+// A port picked by the parent can be taken by a parallel fixture before this
+// child binds it; the server then exits without announcing readiness.
+test("WebDAV executable fixtures let their own server choose the port", () => {
+  const source = fs.readFileSync(__filename, "utf8");
+  assert.doesNotMatch(source, /await freePort\(\)/);
+  assert.equal(source.match(/env: serverEnv\(/g)?.length, source.match(/= spawn\(process\.execPath/g)?.length);
+  assert.match(source, /NODE_ENV: "test", PORT: "0",/);
 });

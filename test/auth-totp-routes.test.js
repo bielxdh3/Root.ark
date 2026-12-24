@@ -48,7 +48,7 @@ function createHarness(users, options = {}) {
       req.user = { username: user.username, role: user.role, permissions: user.permissions || {}, sessionVersion: user.sessionVersion || 0, totpEnabled: Boolean(user.totpEnabled) };
       next();
     },
-    auditLog(...args) { events.push(args); },
+    auditLog: options.auditLog || ((...args) => { events.push(args); }),
     bcrypt,
     checkAnomalies() {},
     getAuditActor: (req, fallbackUsername = "system") => ({
@@ -69,9 +69,9 @@ function createHarness(users, options = {}) {
     sessionCookieOptions: { httpOnly: true, sameSite: "lax" },
   };
   registerAuthRoutes(app, context);
-  async function call(method, path, body = {}, username = "alice", headers = {}) {
-    const req = { body, user: path.startsWith("/auth/login") ? undefined : { username }, headers, method, path, ip, params: path.includes(":username") ? { username: "alice" } : {} };
-    const res = response();
+  async function call(method, path, body = {}, username = "alice", headers = {}, responseOverride) {
+    const req = { app: { get: () => false }, body, user: path.startsWith("/auth/login") ? undefined : { username }, headers, method, path, ip, params: path.includes(":username") ? { username: "alice" } : {} };
+    const res = responseOverride || response();
     for (const handler of routes.get(`${method} ${path}`) || []) {
       let continued = false;
       await handler(req, res, () => { continued = true; });
@@ -85,6 +85,25 @@ function createHarness(users, options = {}) {
 function user(username, role = "user") {
   return { username, password: bcrypt.hashSync(RANDOM_TEST_PASSWORD_1, 4), role, permissions: role === "admin" ? { manageUsers: true } : {}, sessionVersion: 0 };
 }
+
+test("logout returns success and reports audit failure after session revocation", async () => {
+  const account = user("logout-audit-failure");
+  const auditFailure = Object.assign(new Error("simulated audit persistence failure"), { code: "AUDIT_STORE_UNAVAILABLE" });
+  const harness = createHarness([account], { auditLog() { throw auditFailure; } });
+  const operationalErrors = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => operationalErrors.push(args);
+  try {
+    const res = await harness.call("POST", "/auth/logout", {}, account.username);
+
+    assert.equal(res.code, 204);
+    assert.equal(harness.users[0].sessionVersion, 1, "the session revocation was saved before the audit failed");
+    assert.deepEqual(res.clearedCookies, ["rootark_session", "rootark_csrf"]);
+    assert.deepEqual(operationalErrors, [["[auth.logout] audit persistence failed:", "AUDIT_STORE_UNAVAILABLE"]]);
+  } finally {
+    console.error = originalConsoleError;
+  }
+});
 
 test("cross-origin TOTP challenge cannot create a browser session", async () => {
   const account = user("origin-totp");

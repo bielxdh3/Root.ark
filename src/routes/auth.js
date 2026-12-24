@@ -191,6 +191,13 @@ async function requireAdminReauthentication(actor, body, key, bcrypt) {
   return consumeTotpProof(actor, body?.code, key);
 }
 
+// Whoever sets an account's credentials inherits its permissions.
+function outranksActor(actor, target, normalizeUserPermissions) {
+  if (actor?.role === "admin") return false;
+  const held = normalizeUserPermissions(actor || {});
+  return Object.entries(normalizeUserPermissions(target) || {}).some(([key, value]) => value && key !== "listFiles" && !held[key]);
+}
+
 function registerAuthRoutes(app, context) {
   const {
     authenticate,
@@ -211,8 +218,18 @@ function registerAuthRoutes(app, context) {
     sessionCookieOptions,
   } = context;
 
-  const totpKey = () => getTotpKey();
-  // Per client IP, on top of the global API ceiling and the failed-login protection.
+  // Bounds every route here before it authenticates or touches storage; the stricter login/TOTP
+  // attempt limits still apply inside the handlers.
+  const createAuthRouteRateLimit = () => rateLimit({
+    windowMs: 60_000,
+    limit: 600,
+    standardHeaders: false,
+    legacyHeaders: false,
+    message: { error: "Muitas solicitações. Tente novamente mais tarde." },
+  });
+  const authRouteRateLimit = createAuthRouteRateLimit();
+  const logoutRouteRateLimit = createAuthRouteRateLimit();
+  // Retain a separate budget for login attempts and for each presented session.
   const authLimit = process.env.AUTH_RATE_LIMIT_MAX === undefined ? 300 : Number(process.env.AUTH_RATE_LIMIT_MAX);
   if (!Number.isSafeInteger(authLimit) || authLimit <= 0 || authLimit > 1_000_000) {
     throw new Error("AUTH_RATE_LIMIT_MAX deve ser um inteiro positivo menor ou igual a 1000000.");
@@ -225,17 +242,15 @@ function registerAuthRoutes(app, context) {
     legacyHeaders: false,
     message: { error: "Muitas solicitações. Tente novamente mais tarde." },
   });
-  // These run before authenticate, so the key includes the presented token: requests rejected on a
-  // shared network cannot spend another session's budget. The global ceiling still bounds token rotation.
   const perSession = { keyGenerator: (req) => {
     const bearer = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : "";
     const token = bearer || parseCookies(req.headers.cookie).get("rootark_session") || "";
     return `${ipKeyGenerator(req.ip || "unknown")}:${crypto.createHash("sha256").update(token).digest("base64url")}`;
   } };
-  // Separate budgets: a shared network that spent its logins can still use and revoke its sessions.
   const loginRateLimit = createAuthRateLimit();
   const sessionRateLimit = createAuthRateLimit(perSession);
   const logoutRateLimit = createAuthRateLimit(perSession);
+  const totpKey = () => getTotpKey();
   const challengeTtlMs = Math.max(60 * 1000, Math.min(10 * 60 * 1000, Number(process.env.TOTP_CHALLENGE_TTL_MS) || 5 * 60 * 1000));
   const rejectCrossOriginAuthRequest = (req, res) => {
     if (!isCrossOriginAuthRequest(req, getExpectedOrigin)) return false;
@@ -246,7 +261,7 @@ function registerAuthRoutes(app, context) {
     return true;
   };
 
-  app.post("/auth/login", loginRateLimit, async (req, res) => {
+  app.post("/auth/login", authRouteRateLimit, loginRateLimit, async (req, res) => {
     if (rejectCrossOriginAuthRequest(req, res)) return;
 
     const { username, password } = req.body;
@@ -330,7 +345,7 @@ function registerAuthRoutes(app, context) {
     sensitiveAuthResponse(res).json({ token, username: user.username, role: user.role, permissions: normalizeUserPermissions(user) });
   });
 
-  app.post("/auth/login/2fa", loginRateLimit, async (req, res) => {
+  app.post("/auth/login/2fa", authRouteRateLimit, loginRateLimit, async (req, res) => {
     if (rejectCrossOriginAuthRequest(req, res)) return;
     cleanupChallenges();
     const challengeId = typeof req.body?.challengeId === "string" ? req.body.challengeId : "";
@@ -381,20 +396,20 @@ function registerAuthRoutes(app, context) {
     sensitiveAuthResponse(res).json({ token, username: freshUser.username, role: freshUser.role, permissions: normalizeUserPermissions(freshUser) });
   });
 
-  app.get("/auth/2fa/policy", sessionRateLimit, authenticate, (req, res) => {
+  app.get("/auth/2fa/policy", authRouteRateLimit, sessionRateLimit, authenticate, (req, res) => {
     const policy = getRuntimeTotpPolicy(res);
     if (!policy) return;
     sensitiveAuthResponse(res).json({ mode: policy.mode, requiredRoles: [...policy.roles] });
   });
 
-  app.get("/auth/2fa/status", sessionRateLimit, authenticate, (req, res) => {
+  app.get("/auth/2fa/status", authRouteRateLimit, sessionRateLimit, authenticate, (req, res) => {
     const policy = getRuntimeTotpPolicy(res);
     if (!policy) return;
     const required = isTotpRequired(req.user, policy);
     sensitiveAuthResponse(res).json({ enabled: Boolean(req.user.totpEnabled), required, enrollmentRequired: required && !req.user.totpEnabled });
   });
 
-  app.post("/auth/2fa/enroll", sessionRateLimit, authenticate, async (req, res) => {
+  app.post("/auth/2fa/enroll", authRouteRateLimit, sessionRateLimit, authenticate, async (req, res) => {
     const users = loadUsers();
     const user = users.find((entry) => entry.username === req.user.username);
     if (!user || user.totpEnabled) return sensitiveAuthResponse(res).status(409).json({ error: "2FA ja configurado." });
@@ -413,7 +428,7 @@ function registerAuthRoutes(app, context) {
     }
   });
 
-  app.post("/auth/2fa/confirm", sessionRateLimit, authenticate, async (req, res) => {
+  app.post("/auth/2fa/confirm", authRouteRateLimit, sessionRateLimit, authenticate, async (req, res) => {
     const users = loadUsers();
     const user = users.find((entry) => entry.username === req.user.username);
     if (!verificationRateLimit(req, user?.username)) return genericTotpFailure(res, 429);
@@ -454,7 +469,7 @@ function registerAuthRoutes(app, context) {
     }
   });
 
-  app.post("/auth/2fa/disable", sessionRateLimit, authenticate, async (req, res) => {
+  app.post("/auth/2fa/disable", authRouteRateLimit, sessionRateLimit, authenticate, async (req, res) => {
     let users = loadUsers();
     let user = users.find((entry) => entry.username === req.user.username);
     if (!verificationRateLimit(req, user?.username)) return genericTotpFailure(res, 429);
@@ -489,7 +504,7 @@ function registerAuthRoutes(app, context) {
     }
   });
 
-  app.post("/users/:username/2fa/reset", sessionRateLimit, authenticate, requirePermission("manageUsers"), async (req, res) => {
+  app.post("/users/:username/2fa/reset", authRouteRateLimit, sessionRateLimit, authenticate, requirePermission("manageUsers"), async (req, res) => {
     const users = loadUsers();
     const actor = users.find((entry) => entry.username === req.user.username);
     const user = users.find((entry) => entry.username === req.params.username);
@@ -497,6 +512,8 @@ function registerAuthRoutes(app, context) {
     if (user.role === "admin" && req.user.role !== "admin") {
       return sensitiveAuthResponse(res).status(403).json({ error: "Somente administradores podem alterar administradores" });
     }
+    const outranked = { error: "Voce nao pode redefinir o 2FA de uma conta com permissoes que voce nao possui" };
+    if (outranksActor(actor, user, normalizeUserPermissions)) return sensitiveAuthResponse(res).status(403).json(outranked);
     const totpPolicy = getRuntimeTotpPolicy(res);
     if (!totpPolicy) return;
     if (!verificationRateLimit(req, actor?.username)) return genericTotpFailure(res, 429);
@@ -512,6 +529,9 @@ function registerAuthRoutes(app, context) {
     }
     if (proof && freshTarget && freshTarget.role === "admin" && freshActor.role !== "admin") {
       return sensitiveAuthResponse(res).status(403).json({ error: "Somente administradores podem alterar administradores" });
+    }
+    if (proof && freshTarget && outranksActor(freshActor, freshTarget, normalizeUserPermissions)) {
+      return sensitiveAuthResponse(res).status(403).json(outranked);
     }
     if (!proof || !freshActor || !freshTarget || !commitTotpProof(freshActor, proof)) {
       auditLog("auth.2fa.admin_reset", getAuditActor(req), { type: "user", id: user.username }, "reset", "failure", { reason: "reauthentication_failed" });
@@ -529,7 +549,7 @@ function registerAuthRoutes(app, context) {
     return sensitiveAuthResponse(res).json({ enabled: false, enrollmentRequired: isTotpRequired(freshTarget, totpPolicy), loginRequired: true });
   });
 
-  app.get("/auth/me", sessionRateLimit, authenticate, (req, res) => {
+  app.get("/auth/me", authRouteRateLimit, sessionRateLimit, authenticate, (req, res) => {
     res.json({
       username: req.user.username,
       role: req.user.role,
@@ -540,7 +560,7 @@ function registerAuthRoutes(app, context) {
     });
   });
 
-  app.post("/auth/logout", logoutRateLimit, authenticate, (req, res) => {
+  app.post("/auth/logout", logoutRouteRateLimit, logoutRateLimit, authenticate, (req, res) => {
     try {
       const users = loadUsers({ failOnDatabaseError: true, allowJsonFallback: false });
       const user = users.find((entry) => entry.username === req.user.username);
@@ -551,10 +571,17 @@ function registerAuthRoutes(app, context) {
     } catch {
       return sensitiveAuthResponse(res).status(503).json({ error: "Sessao nao pode ser revogada agora." });
     }
-    res.clearCookie("rootark_session", sessionCookieOptions);
-    res.clearCookie("rootark_csrf", sessionCookieOptions);
+    try {
+      auditLog("auth.logout", getAuditActor(req), { type: "user", id: req.user.username }, "logged_out", "success");
+    } catch (error) {
+      console.error("[auth.logout] audit persistence failed:", error?.code || "operation_failed");
+    } finally {
+      res.clearCookie("rootark_session", sessionCookieOptions);
+      res.clearCookie("rootark_csrf", sessionCookieOptions);
+    }
     res.status(204).end();
   });
 }
 
 module.exports = registerAuthRoutes;
+module.exports.outranksActor = outranksActor;

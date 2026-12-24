@@ -124,22 +124,28 @@
     const saveAccess = document.getElementById("save-file-access");
     const createGrid = document.getElementById("create-permissions");
 
+    // Mirrors the server: a delegated manager only grants permissions they hold.
+    const canGrant = (key) => user.role === "admin" || key === "listFiles" || Boolean(user.permissions[key]);
+    const unheldTitle = "Você só pode conceder permissões que possui.";
     function renderCreatePermissions() {
       const admin = document.getElementById("new-role").value === "admin";
-      createGrid.innerHTML = PERMISSIONS.map(([key, label]) => `<label class="checkbox-row permission-option" for="create-perm-${key}"><input id="create-perm-${key}" name="permission-${key}" type="checkbox" ${admin || key === "listFiles" ? "checked" : ""} ${admin ? "disabled" : ""} /><span>${esc(label)}</span></label>`).join("");
+      createGrid.innerHTML = PERMISSIONS.map(([key, label]) => `<label class="checkbox-row permission-option" for="create-perm-${key}"><input id="create-perm-${key}" name="permission-${key}" type="checkbox" ${admin || key === "listFiles" ? "checked" : ""} ${admin || !canGrant(key) ? "disabled" : ""} /><span>${esc(label)}${canGrant(key) ? "" : " (você não possui)"}</span></label>`).join("");
     }    function renderUsers() {
       if (!users.length) { usersBody.innerHTML = tableState(4, "Nenhuma conta cadastrada.", "empty"); return; }
       usersBody.innerHTML = users.map((account, index) => {
         const username = String(account.username || "");
         const isSelf = username === user.username;
         const isAdmin = account.role === "admin";
+        const restrictionNote = PERMISSIONS.some(([key]) => !account.permissions?.[key] && !canGrant(key))
+          ? `<span class="muted">${esc(unheldTitle)}</span>` : "";
         const chips = PERMISSIONS.map(([key, label]) => {
           const enabled = Boolean(account.permissions && account.permissions[key]);
-          const disabled = isAdmin || (isSelf && key === "manageUsers");
-          const title = isAdmin ? "As permissões de administrador são definidas pelo servidor." : isSelf && key === "manageUsers" ? "Você não pode remover sua própria permissão de administração." : `${enabled ? "Remover" : "Conceder"} ${label}`;
+          const unheld = !enabled && !canGrant(key);
+          const disabled = isAdmin || (isSelf && key === "manageUsers") || unheld;
+          const title = isAdmin ? "As permissões de administrador são definidas pelo servidor." : isSelf && key === "manageUsers" ? "Você não pode remover sua própria permissão de administração." : unheld ? unheldTitle : `${enabled ? "Remover" : "Conceder"} ${label}`;
           return `<button type="button" class="button button-small permission-chip ${enabled ? "button-primary" : "button-quiet"}" data-action="toggle-permission" data-user-index="${index}" data-permission="${key}" aria-pressed="${enabled}" title="${esc(title)}" ${disabled ? "disabled" : ""}>${esc(label)}</button>`;
         }).join("");
-        return `<tr><th scope="row">${esc(username)}${isSelf ? ' <span class="badge badge-primary">Você</span>' : ""}</th><td>${esc(ui.roleLabel(account.role))}${account.disabled ? ' <span class="badge badge-warning">Desativada</span>' : ""}</td><td><div class="row-actions permission-chip-list">${chips}</div></td><td>${isSelf ? '<span class="muted">Conta atual</span>' : isAdmin && user.role !== "admin" ? '<span class="muted">Somente administradores</span>' : `<button type="button" class="button button-danger button-small" data-action="delete-user" data-user-index="${index}">Excluir conta</button>`}</td></tr>`;
+        return `<tr><th scope="row">${esc(username)}${isSelf ? ' <span class="badge badge-primary">Você</span>' : ""}</th><td>${esc(ui.roleLabel(account.role))}${account.disabled ? ' <span class="badge badge-warning">Desativada</span>' : ""}</td><td><div class="row-actions permission-chip-list">${chips}${restrictionNote}</div></td><td>${isSelf ? '<span class="muted">Conta atual</span>' : isAdmin && user.role !== "admin" ? '<span class="muted">Somente administradores</span>' : `<button type="button" class="button button-danger button-small" data-action="delete-user" data-user-index="${index}">Excluir conta</button>`}</td></tr>`;
       }).join("");
     }
     function renderGroups() {
@@ -460,7 +466,7 @@
           <div class="section-heading"><div><h2>Filtros</h2><p>Filtre eventos pelo usuário, tipo, resultado ou período.</p></div></div>
           <div class="form-grid audit-filter-grid">
             <div class="field-row"><label for="audit-username">Usuário</label><input class="field" id="audit-username" name="username" type="text" autocomplete="off" /></div>
-            <div class="field-row"><label for="audit-event-type">Evento</label><select class="field" id="audit-event-type" name="eventType"><option value="">Todos os eventos</option><option value="auth.login.success">Login bem-sucedido</option><option value="auth.login.failed">Login falho</option><option value="file.upload">Envio de arquivo</option><option value="file.download">Download</option><option value="file.delete">Exclusão de arquivo</option><option value="file.approve">Aprovação</option><option value="user.permission.changed">Permissão alterada</option><option value="user.deleted">Conta excluída</option><option value="system.anomaly.detected">Anomalia</option><optgroup label="Backup e restauração"><option value="backup.created">Backup criado</option><option value="backup.failed">Falha no backup</option><option value="backup.deleted">Backup excluído</option><option value="backup.downloaded">Backup baixado</option><option value="backup.restore.started">Restauração iniciada</option><option value="backup.restore.completed">Restauração concluída</option><option value="backup.restore.failed">Falha na restauração</option></optgroup></select></div>
+            <div class="field-row"><label for="audit-event-type">Evento</label><select class="field" id="audit-event-type" name="eventType"><option value="">Todos os eventos</option><option value="auth.login.success">Login bem-sucedido</option><option value="auth.login.failed">Login falho</option><option value="auth.logout">Sessão encerrada</option><option value="file.upload">Envio de arquivo</option><option value="file.download">Download</option><option value="file.delete">Exclusão de arquivo</option><option value="file.approve">Aprovação</option><option value="user.permission.changed">Permissão alterada</option><option value="user.deleted">Conta excluída</option><option value="system.anomaly.detected">Anomalia</option><optgroup label="Backup e restauração"><option value="backup.created">Backup criado</option><option value="backup.failed">Falha no backup</option><option value="backup.deleted">Backup excluído</option><option value="backup.downloaded">Backup baixado</option><option value="backup.manifest.viewed">Manifesto consultado</option><option value="backup.restore.started">Restauração iniciada</option><option value="backup.restore.completed">Restauração concluída</option><option value="backup.restore.failed">Falha na restauração</option></optgroup></select></div>
             <div class="field-row"><label for="audit-severity">Severidade</label><select class="field" id="audit-severity" name="severity"><option value="">Todas</option><option value="info">Informação</option><option value="warning">Aviso</option><option value="error">Erro</option><option value="critical">Crítica</option></select></div>
             <div class="field-row"><label for="audit-result">Resultado</label><select class="field" id="audit-result" name="result"><option value="">Todos</option><option value="success">Sucesso</option><option value="failure">Falha</option><option value="partial">Parcial</option></select></div>
             <div class="field-row"><label for="audit-start-date">De</label><input class="field" id="audit-start-date" name="startDate" type="date" /></div>
