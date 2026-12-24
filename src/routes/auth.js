@@ -410,9 +410,27 @@ function registerAuthRoutes(app, context) {
   });
 
   app.post("/auth/2fa/enroll", authRouteRateLimit, sessionRateLimit, authenticate, async (req, res) => {
-    const users = loadUsers();
-    const user = users.find((entry) => entry.username === req.user.username);
+    let users = loadUsers();
+    let user = users.find((entry) => entry.username === req.user.username);
     if (!user || user.totpEnabled) return sensitiveAuthResponse(res).status(409).json({ error: "2FA ja configurado." });
+    // An enrollment token is issued right after the password check; a regular session must prove the password again.
+    if (!req.user.enrollmentOnly) {
+      const password = String(req.body?.password || "");
+      if (!password) return genericTotpFailure(res);
+      // Same guess limits as the login form.
+      const security = getLoginSecurityState(req, user.username, getAuditActor);
+      if (getLoginRejection(security)) return genericTotpFailure(res, 429);
+      const reservation = reserveLoginAttempt(security);
+      const verifiedHash = user.password;
+      const verifiedVersion = user.sessionVersion || 0;
+      let passwordOk = false;
+      try { passwordOk = await bcrypt.compare(password, verifiedHash || DUMMY_PASSWORD_HASH); } catch { passwordOk = false; }
+      if (passwordOk) reservation.success();
+      else reservation.failure();
+      users = loadUsers();
+      user = users.find((entry) => entry.username === req.user.username);
+      if (!passwordOk || !user || user.disabled || user.totpEnabled || user.password !== verifiedHash || (user.sessionVersion || 0) !== verifiedVersion) return genericTotpFailure(res);
+    }
     try {
       const secret = generateSecret();
       user.totpPendingSecret = { ...encryptSecret(secret, totpKey(), `Root.ark/TOTP/${user.username}`), createdAt: Date.now() };

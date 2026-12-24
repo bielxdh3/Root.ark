@@ -137,7 +137,7 @@ test("cross-origin TOTP challenge cannot create a browser session", async () => 
 
 test("issue 203 2FA confirmation hashes recovery codes without synchronous scrypt", async () => {
   const harness = createHarness([user("async-confirm")]);
-  await harness.call("POST", "/auth/2fa/enroll", {}, "async-confirm");
+  await harness.call("POST", "/auth/2fa/enroll", { password: RANDOM_TEST_PASSWORD_1 }, "async-confirm");
   const account = harness.users.find((entry) => entry.username === "async-confirm");
   const pendingSecret = decryptSecret(account.totpPendingSecret, harness.key, "Root.ark/TOTP/async-confirm");
   const code = hotp(pendingSecret, Math.floor(Date.now() / 1000 / 30));
@@ -214,7 +214,7 @@ test("TOTP enrollment, challenge, recovery single-use, disable, and admin reset 
   const admin = user("admin", "admin");
   const harness = createHarness([alice, admin]);
   try {
-    const enrolled = await harness.call("POST", "/auth/2fa/enroll", {}, "alice");
+    const enrolled = await harness.call("POST", "/auth/2fa/enroll", { password: RANDOM_TEST_PASSWORD_1 }, "alice");
     assert.equal(enrolled.code, 200);
     assertNoStore(enrolled);
     assert.match(enrolled.body.otpauthUri, /^otpauth:\/\/totp\//);
@@ -261,14 +261,14 @@ test("TOTP enrollment, challenge, recovery single-use, disable, and admin reset 
     assert.equal(currentAlice.sessionVersion, 2);
     assert.equal(currentAlice.totpRecoveryHashes.length, 0);
 
-    await harness.call("POST", "/auth/2fa/enroll", {}, "alice");
+    await harness.call("POST", "/auth/2fa/enroll", { password: RANDOM_TEST_PASSWORD_1 }, "alice");
     const unenrolledReset = await harness.call("POST", "/users/:username/2fa/reset", { password: RANDOM_TEST_PASSWORD_1 }, "admin");
     assert.equal(unenrolledReset.code, 200);
     currentAlice = harness.users.find((entry) => entry.username === "alice");
     assert.equal(currentAlice.totpPendingSecret, null);
     assert.equal(currentAlice.sessionVersion, 3);
 
-    await harness.call("POST", "/auth/2fa/enroll", {}, "alice");
+    await harness.call("POST", "/auth/2fa/enroll", { password: RANDOM_TEST_PASSWORD_1 }, "alice");
     const admin = harness.users.find((entry) => entry.username === "admin");
     const adminRecovery = generateRecoveryCodes(1);
     admin.totpEnabled = true;
@@ -334,13 +334,13 @@ test("invalid runtime TOTP policy blocks login with a sanitized configuration er
 
 test("bad confirmation and missing application key fail closed without activating or exposing material", async () => {
   const missingHarness = createHarness([user("carol")], { getTotpKey: () => { throw new Error("missing"); } });
-  const missing = await missingHarness.call("POST", "/auth/2fa/enroll", {}, "carol");
+  const missing = await missingHarness.call("POST", "/auth/2fa/enroll", { password: RANDOM_TEST_PASSWORD_1 }, "carol");
   assert.equal(missing.code, 503);
   assertNoStore(missing);
   assert.equal(missingHarness.users[0].totpPendingSecret, undefined);
 
   const working = createHarness([user("dave")]);
-  const started = await working.call("POST", "/auth/2fa/enroll", {}, "dave");
+  const started = await working.call("POST", "/auth/2fa/enroll", { password: RANDOM_TEST_PASSWORD_1 }, "dave");
   const bad = await working.call("POST", "/auth/2fa/confirm", { code: "000000" }, "dave");
   assert.equal(bad.code, 400);
   assertNoStore(bad);
@@ -355,7 +355,7 @@ test("expired pending enrollment and expired login challenges fail generically",
   process.env.TOTP_CHALLENGE_TTL_MS = "60000";
   const harness = createHarness([user("expiry")]);
   try {
-    await harness.call("POST", "/auth/2fa/enroll", {}, "expiry");
+    await harness.call("POST", "/auth/2fa/enroll", { password: RANDOM_TEST_PASSWORD_1 }, "expiry");
     harness.users[0].totpPendingSecret.createdAt = Date.now() - (10 * 60 * 1000 + 1);
     const pending = await harness.call("POST", "/auth/2fa/confirm", { code: "000000" }, "expiry");
     assert.equal(pending.code, 400);
@@ -382,7 +382,7 @@ test("confirmation, disable, and admin-reset verification paths share bounded th
   process.env.TOTP_CHALLENGE_MAX_ATTEMPTS = "5";
   try {
     const confirmHarness = createHarness([user("confirm-throttle")]);
-    await confirmHarness.call("POST", "/auth/2fa/enroll", {}, "confirm-throttle");
+    await confirmHarness.call("POST", "/auth/2fa/enroll", { password: RANDOM_TEST_PASSWORD_1 }, "confirm-throttle");
     for (let index = 0; index < 5; index += 1) assert.equal((await confirmHarness.call("POST", "/auth/2fa/confirm", { code: "000000" }, "confirm-throttle")).code, 400);
     assert.equal((await confirmHarness.call("POST", "/auth/2fa/confirm", { code: "000000" }, "confirm-throttle")).code, 429);
 
@@ -572,4 +572,31 @@ test("an exhausted challenge is audited on reuse without logging its bearer ID",
   assert.equal(invalidChallenge[1].ip, harness.ip);
   assert.doesNotMatch(JSON.stringify(harness.events), new RegExp(primary.body.challengeId));
   assert.doesNotMatch(JSON.stringify(harness.events), /synthetic-secret-code/);
+});
+
+test("a signed-in session must re-enter the password before enrolling 2FA", async () => {
+  const account = user("enroll-reauth");
+  const harness = createHarness([account]);
+
+  for (const body of [{}, { password: `${RANDOM_TEST_PASSWORD_1}x` }]) {
+    const denied = await harness.call("POST", "/auth/2fa/enroll", body, account.username);
+    assert.equal(denied.code, 401);
+    assert.equal(denied.body.secret, undefined);
+    assert.equal(harness.users[0].totpPendingSecret, undefined);
+  }
+
+  const started = await harness.call("POST", "/auth/2fa/enroll", { password: RANDOM_TEST_PASSWORD_1 }, account.username);
+  assert.equal(started.code, 200);
+  assert.ok(started.body.secret);
+});
+
+test("repeated wrong passwords on enrollment are throttled like login attempts", async () => {
+  const account = user("enroll-guessing");
+  const harness = createHarness([account]);
+  const codes = [];
+  for (let index = 0; index < 3; index += 1) {
+    codes.push((await harness.call("POST", "/auth/2fa/enroll", { password: `${RANDOM_TEST_PASSWORD_1}x` }, account.username)).code);
+  }
+  assert.deepEqual(codes, [401, 401, 429]);
+  assert.equal(harness.users[0].totpPendingSecret, undefined);
 });
