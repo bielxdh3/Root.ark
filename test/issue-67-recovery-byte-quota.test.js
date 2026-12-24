@@ -125,15 +125,22 @@ test("issue 67 quota: a write past the account byte limit is refused and keeps e
 
 test("issue 67 quota: reduced-account cleanup continues when the recovery-audit outbox has one slot", async (t) => {
   const clock = { now: 1700000000000 };
-  let store = await openStore(t, clock, { maxBytes: Number.MAX_SAFE_INTEGER });
+  let store = await openStore(t, clock, {
+    maxBytes: Number.MAX_SAFE_INTEGER,
+    burstGuard: createSyncBurstGuard({ env: {}, maxDestructive: 16, maxPerObject: 100 }),
+  });
   const objectCount = 3;
   const pendingAuditCount = 4095;
   const seeded = await seedExpiredAccountHistories(store, clock, objectCount, pendingAuditCount);
+  clock.now += RETENTION_MS + 1;
+  const preparedState = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
+  preparedState.users.alice.burstCounters = { "d:device-a": { events: Array(15).fill(clock.now), objects: {} } };
+  await fsp.writeFile(store.filePath, JSON.stringify(preparedState));
   store = await reopenStore(store);
   assert.equal(store.pendingRecoveryAudits().length, pendingAuditCount);
-  clock.now += RETENTION_MS + 1;
-  const input = operation(objectCount + 1, 1);
-  store.maxBytes = seeded.bytesBefore - seeded.reclaimableBytes + 2 * recordBytes(input);
+  const input = operation(1, 3, seeded.targets.get(1).second);
+  store.maxBytes = seeded.bytesBefore - seeded.reclaimableBytes + 2 * recordBytes(input)
+    - recordBytes(seeded.targets.get(1).second);
 
   const delivered = [];
   const auditLog = (_eventType, _actor, _target, _action, _result, details, { id }) => {
@@ -145,9 +152,15 @@ test("issue 67 quota: reduced-account cleanup continues when the recovery-audit 
   await store.deliverRecoveryAudits(auditLog);
 
   const state = JSON.parse(await fsp.readFile(store.filePath, "utf8"));
-  assert.equal(Object.values(state.users.alice.versions).every((history) => history.length === 1), true,
+  assert.equal(state.users.alice.versions["object-1"].length, 2,
+    "the written object keeps its latest pre-window checkpoint and new current version");
+  assert.equal(["object-2", "object-3"].every((objectId) => state.users.alice.versions[objectId].length === 1), true,
     "each expired first version may be reclaimed while its latest pre-window checkpoint stays");
-  assert.equal(store.history("alice", input.objectId)[0].versionId, input.versionId);
+  assert.equal(store.history("alice", input.objectId).at(-1).versionId, input.versionId);
+  assert.equal(state.users.alice.burstCounters["d:device-a"].events.length, 16,
+    "one destructive write that internally drains multiple audit batches counts once");
+  assert.equal(state.users.alice.pausedDevices?.["d:device-a"], undefined,
+    "re-entering the write after audit delivery must not pause the device");
   assert.equal(delivered.length, pendingAuditCount + objectCount);
   assert.equal(new Set(delivered.map((event) => event.objectId)).size, pendingAuditCount + objectCount);
   assert.equal((await store.pendingRecoveryAudits()).length, 0);
@@ -202,7 +215,7 @@ test("issue 67 quota: signed batch recovery drains audit batches before its atom
   assert.equal(afterAuditFailure.users.alice.seen[inputs[0].operationId], undefined);
   assert.equal(afterAuditFailure.users.alice.seen[inputs[1].operationId], undefined);
   assert.deepEqual(afterAuditFailure.users.alice.burstCounters["d:device-a"].events,
-    [clock.now, clock.now], "audit backpressure must not discard the destructive-attempt counters");
+    [clock.now], "one signed batch request is counted once even when it is rejected by audit backpressure");
   assert.equal(Object.keys(afterAuditFailure.recoveryAuditOutbox).length, 4096);
 
   const delivered = [];
@@ -216,6 +229,8 @@ test("issue 67 quota: signed batch recovery drains audit batches before its atom
   assert.equal(store.history("alice", second.objectId).at(-1).versionId, inputs[1].versionId);
   assert.equal(store.readSnapshot().users.alice.seen[inputs[0].operationId], true);
   assert.equal(store.readSnapshot().users.alice.seen[inputs[1].operationId], true);
+  assert.deepEqual(store.readSnapshot().users.alice.burstCounters["d:device-a"].events,
+    [clock.now, clock.now], "the successful retry request counts once, including its internal audit-drain re-entry");
   await store.deliverRecoveryAudits(auditLog);
 
   assert.equal(delivered.length, pendingAuditCount + objectCount);

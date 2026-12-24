@@ -132,6 +132,7 @@ const audit = require(path.join(project, "repositories", "auditRepository"));
 const protocol = require(path.join(project, "sync-client", "rootark-sync-protocol"));
 const { createAuthorizationProof } = require(path.join(project, "sync-client", "rootark-sync-authorization"));
 const { registerSyncRoutes } = require(path.join(project, "src", "routes", "sync"));
+const { createSyncBurstGuard } = require(path.join(project, "src", "services", "syncBurstGuard"));
 const retentionMs = 24 * 60 * 60 * 1000;
 const key = crypto.randomBytes(32);
 function operation(index, counter, previous, kind) {
@@ -279,10 +280,6 @@ function auditLogBatch(events) {
 
   const signer = crypto.generateKeyPairSync("ed25519");
   const publicKey = signer.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
-  const input = operation(99, 1, null, "create");
-  input.authorization = await createAuthorizationProof(input, {
-    username: "alice", publicKey, privateKey: signer.privateKey, expiresAt: Date.now() + 60000,
-  });
   const objectCount = 3;
   const pendingAuditCount = 4095;
   let bytesBefore = 0;
@@ -296,7 +293,12 @@ function auditLogBatch(events) {
     bytesBefore += recordBytes(first) + 2 * recordBytes(second);
     reclaimableBytes += recordBytes(first);
   }
-  process.env.SYNC_RECOVERY_MAX_BYTES = String(bytesBefore - reclaimableBytes + 2 * recordBytes(input));
+  const input = operation(1, 3, histories["object-1"].second, "update");
+  input.authorization = await createAuthorizationProof(input, {
+    username: "alice", publicKey, privateKey: signer.privateKey, expiresAt: Date.now() + 60000,
+  });
+  process.env.SYNC_RECOVERY_MAX_BYTES = String(bytesBefore - reclaimableBytes + 2 * recordBytes(input)
+    - recordBytes(histories["object-1"].second));
 
   const app = express();
   app.use("/sync/v1", express.json({ limit: "9mb" }));
@@ -307,12 +309,14 @@ function auditLogBatch(events) {
   const requirePermission = () => (_req, _res, next) => next();
   const route = registerSyncRoutes({ app, authenticate, requirePermission,
     storagePath: path.join(process.env.ROOTARK_ISSUE67_AUDIT_SYNC_ROOT, "sync-objects.json"),
-    requireDeviceAuthorization: true, atomicDeviceRegistry: true, auditLog, auditLogBatch });
+    requireDeviceAuthorization: true, atomicDeviceRegistry: true, auditLog, auditLogBatch,
+    burstGuard: createSyncBurstGuard({ env: {}, maxDestructive: 16, maxPerObject: 100 }) });
   await route.ready;
   await route.store.enrollDevice({ username: "alice", deviceId: "device-a", publicKey, expectedEpoch: 0 });
 
   const state = JSON.parse(fs.readFileSync(route.store.filePath, "utf8"));
-  const user = { objects: {}, versions: {}, revisions: {}, seen: {}, versionTimes: {} };
+  const user = { objects: {}, versions: {}, revisions: {}, seen: {}, versionTimes: {},
+    burstCounters: { "d:device-a": { events: Array(15).fill(now), objects: {} } } };
   const recoveryAuditOutbox = {};
   for (const [objectId, pair] of Object.entries(histories)) {
     user.objects[objectId] = pair.second;
@@ -349,6 +353,11 @@ function auditLogBatch(events) {
     const response = await request(server.address().port, input);
     assert.equal(response.status, 201, JSON.stringify(response.body));
     assert.equal(route.store.history("alice", input.objectId).at(-1).versionId, input.versionId);
+    const durableUser = route.store.readSnapshot().users.alice;
+    assert.equal(durableUser.burstCounters["d:device-a"].events.length, 16,
+      "the route counts one destructive attempt across the audit-drain re-entry");
+    assert.equal(durableUser.pausedDevices?.["d:device-a"], undefined,
+      "re-entry must not turn one request into a burst pause");
     assert.equal(route.store.pendingRecoveryAudits().length, 0);
     const sidecarAfter = new Database(sidecarPath, { readonly: true, fileMustExist: true });
     try {

@@ -602,6 +602,15 @@ function recoveryAuditUnavailable(cause) {
   });
 }
 
+function createBurstAttemptState() {
+  return { deviceRecorded: false, objectIds: new Set() };
+}
+
+function mergeBurstAttemptState(target, source) {
+  target.deviceRecorded ||= source.deviceRecorded;
+  for (const objectId of source.objectIds) target.objectIds.add(objectId);
+}
+
 function validRecoveryAuditEvent(id, event) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id || "")
     || !event || typeof event !== "object" || Array.isArray(event) || event.id !== id
@@ -923,7 +932,7 @@ class SyncObjectStore {
     return current;
   }
 
-  recordDurableBurst(user, deviceId, objectId, at) {
+  recordDurableBurst(user, deviceId, objectId, at, { recordDevice = true, recordObject = true } = {}) {
     const { maxDestructive, maxPerObject, windowMs, maxKeys } = this.burstGuard.config;
     const buckets = ensureOwnMap(user, "burstCounters");
     const deviceKey = pausedKey(deviceId);
@@ -962,14 +971,14 @@ class SyncObjectStore {
     if (!Array.isArray(bucket.events) || !bucket.objects || typeof bucket.objects !== "object"
       || Array.isArray(bucket.objects)) throw new Error("Invalid persisted sync burst state");
     const events = live(bucket.events);
-    events.push(at);
+    if (recordDevice) events.push(at);
     // Keep the full persisted live window if the process reopened with a lower
     // device threshold. Clipping to the new limit here would make the pause's
     // device total smaller than the per-object evidence still in the window.
     bucket.events = events;
     const objectKey = `o:${String(objectId)}`;
     let objectEvents = ownRecord(bucket.objects, objectKey);
-    if (!objectEvents) {
+    if (!objectEvents && recordObject) {
       const objectCount = () => Object.values(buckets)
         .reduce((total, entry) => total + Object.keys(entry.objects).length, 0);
       if (objectCount() >= maxKeys) pruneExpired();
@@ -979,10 +988,10 @@ class SyncObjectStore {
       }
       objectEvents = [];
     }
-    objectEvents = live(objectEvents);
-    objectEvents.push(at);
+    objectEvents = live(objectEvents || []);
+    if (recordObject) objectEvents.push(at);
     // Preserve the live window for the pause summary when a reopened store has a lower limit.
-    setOwnRecord(bucket.objects, objectKey, objectEvents);
+    if (recordObject) setOwnRecord(bucket.objects, objectKey, objectEvents);
     const deviceExceeded = bucket.events.length > maxDestructive;
     const objectExceeded = objectEvents.length > maxPerObject;
     return { exceeded: deviceExceeded || objectExceeded,
@@ -993,8 +1002,9 @@ class SyncObjectStore {
   }
 
   async put(username, input, { actorRole = null, actorSessionVersion = undefined, auditLog = null, auditLogBatch = null,
-    deferRecoveryAuditDrain = false } = {}) {
+    deferRecoveryAuditDrain = false, burstAttempt = null } = {}) {
     const sessionVersion = syncAuditSessionVersion(actorSessionVersion);
+    const requestBurstAttempt = burstAttempt || createBurstAttemptState();
     let protectedWritePrepared = false;
     const assertProtectedFreshBeforeRename = () => {
       // File fsync happens after the last awaited verifier. A device grant
@@ -1006,6 +1016,7 @@ class SyncObjectStore {
       }
     };
     while (true) {
+      const burstDelta = createBurstAttemptState();
       const result = await this.transact(async (next) => {
       // A signed Sync v2 operation is protected data, even when a legacy
       // route/worker forgot to request device authorization. A separate
@@ -1088,7 +1099,11 @@ class SyncObjectStore {
       if (current && !input.baseRevision) return { kind: "conflict", current };
       if (current && compareRevisions(input.revision, current.revision) <= 0) return { kind: "stale", current };
       if (destructive) {
-        const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at);
+        const countDevice = !requestBurstAttempt.deviceRecorded && !burstDelta.deviceRecorded;
+        const countObject = !requestBurstAttempt.objectIds.has(input.objectId)
+          && !burstDelta.objectIds.has(input.objectId);
+        const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at,
+          { recordDevice: countDevice, recordObject: countObject });
         if (burst.exceeded) {
           const limit = burst.limit;
           ensureOwnMap(user, "pausedDevices");
@@ -1102,6 +1117,8 @@ class SyncObjectStore {
           };
           return { kind: "paused", newlyPaused: true, deviceId: input.deviceId, limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
         }
+        if (countDevice) burstDelta.deviceRecorded = true;
+        if (countObject) burstDelta.objectIds.add(input.objectId);
       }
       const record = publicRecord(input);
       // Keep timestamp alignment; a missing legacy time is unknown, not proof of expiry.
@@ -1152,6 +1169,7 @@ class SyncObjectStore {
       return { kind: "stored", record, historyPrunedCount };
       }, { beforeRename: assertProtectedFreshBeforeRename });
       if (result.kind !== "recovery_audit_batch") return result;
+      mergeBurstAttemptState(requestBurstAttempt, burstDelta);
       if (deferRecoveryAuditDrain) return result;
       await this.flushRecoveryAuditBatch(auditLog, auditLogBatch);
     }
@@ -1161,8 +1179,9 @@ class SyncObjectStore {
   // commit together in one transaction. Expired-history cleanup may commit
   // separately with its audit intents, but never either client operation.
   async putSignedBatch(username, inputs, { actorRole = null, actorSessionVersion = undefined, auditLog = null, auditLogBatch = null,
-    deferRecoveryAuditDrain = false } = {}) {
+    deferRecoveryAuditDrain = false, burstAttempt = null } = {}) {
     const sessionVersion = syncAuditSessionVersion(actorSessionVersion);
+    const requestBurstAttempt = burstAttempt || createBurstAttemptState();
     if (!this.atomicDeviceRegistry) throw invalidRegistry();
     if (!Array.isArray(inputs) || inputs.length !== 2) throw signedBatchFailure("invalid");
     // The trusted atomic-registry feature flag is authoritative; unsigned
@@ -1194,6 +1213,7 @@ class SyncObjectStore {
       }
     };
     while (true) {
+      const burstDelta = createBurstAttemptState();
       const result = await this.transact(async (next) => {
       const registry = assertAtomicDeviceRegistry(next.deviceRegistry);
       const committedUser = this.user(next, username);
@@ -1253,7 +1273,11 @@ class SyncObjectStore {
         if (isPausedDevice(user, input.deviceId)) {
           return { kind: "paused", newlyPaused: false, deviceId: input.deviceId };
         }
-        const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at);
+        const countDevice = !requestBurstAttempt.deviceRecorded && !burstDelta.deviceRecorded;
+        const countObject = !requestBurstAttempt.objectIds.has(input.objectId)
+          && !burstDelta.objectIds.has(input.objectId);
+        const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at,
+          { recordDevice: countDevice, recordObject: countObject });
         if (burst.exceeded) {
           const limit = burst.limit;
           // Persist the sticky protective pause and attempt counters ONLY,
@@ -1272,6 +1296,8 @@ class SyncObjectStore {
           return { kind: "paused", newlyPaused: true, deviceId: input.deviceId,
             limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
         }
+        if (countDevice) burstDelta.deviceRecorded = true;
+        if (countObject) burstDelta.objectIds.add(input.objectId);
         const record = publicRecord(input);
         const previousTimes = ownRecord(user.versionTimes, input.objectId) || [];
         const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(null);
@@ -1333,6 +1359,7 @@ class SyncObjectStore {
       return records;
       }, { beforeRename: assertSignedBatchFresh });
       if (result?.kind !== "recovery_audit_batch") return result;
+      mergeBurstAttemptState(requestBurstAttempt, burstDelta);
       if (deferRecoveryAuditDrain) return result;
       await this.flushRecoveryAuditBatch(auditLog, auditLogBatch);
     }
@@ -1852,11 +1879,12 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   // allow HTTP to return a bounded 503 rather than an unhandled rejection.
   ready.catch(() => {});
   async function persistWithRecoveryAuditDrain(user, operation, persist, lease = null) {
+    const burstAttempt = createBurstAttemptState();
     for (;;) {
       lease?.assertActive();
       const result = persistUnderAccountFence
-        ? await persistUnderAccountFence(user, operation, persist)
-        : await persist();
+        ? await persistUnderAccountFence(user, operation, () => persist(burstAttempt))
+        : await persist(burstAttempt);
       if (result?.kind !== "recovery_audit_batch") return result;
       await store.flushRecoveryAuditBatch(auditLog, auditLogBatch);
     }
@@ -1912,9 +1940,10 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       // across store.put and not authorize a concurrent account cutover.
       lease?.assertActive();
       result = await persistWithRecoveryAuditDrain(req.user, operation,
-        () => store.put(req.user.username, operation, {
+        (burstAttempt) => store.put(req.user.username, operation, {
           actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion,
           auditLog, auditLogBatch, deferRecoveryAuditDrain: true,
+          burstAttempt,
         }), lease);
     } catch (error) {
       if (error?.code === "SYNC_ATOMIC_DEVICE_AUTH_REJECTED"
@@ -2176,9 +2205,10 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     let outcome;
     try {
       outcome = await persistWithRecoveryAuditDrain(req.user, deleted,
-        () => store.putSignedBatch(req.user.username, operations, {
+        (burstAttempt) => store.putSignedBatch(req.user.username, operations, {
           actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion,
           auditLog, auditLogBatch, deferRecoveryAuditDrain: true,
+          burstAttempt,
         }));
     } catch (error) {
       if (error?.code === "SYNC_SIGNED_BATCH_REJECTED") {
