@@ -60,10 +60,13 @@ const ISSUE67_AUDIT_FENCE_CODES = new Set(["ERR_ASSERTION", "SYNC_RECOVERY_AUDIT
   "SQLITE_BUSY_SNAPSHOT", "SQLITE_IOERR_LOCK", "ETIMEDOUT", "EACCES", "EPERM", "ENOENT",
   "AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID", "SYNC_RECOVERY_AUDIT_OUTBOX_FULL",
   "SYNC_COMMIT_INDETERMINATE", "OTHER", "NONE"]);
+const ISSUE67_AUDIT_FENCE_MESSAGE_CLASSES = new Set(["windows-acl-untrusted-ancestor", "private-journal-permissions",
+  "private-journal-inode", "private-journal-unavailable", "audit-schema", "sqlite-configuration", "sqlite-lock",
+  "filesystem-missing", "timeout", "audit-integrity", "other"]);
 const ISSUE67_AUDIT_FENCE_ASSERT_VALUES = /^(?:null|undefined|boolean:(?:true|false)|number:-?(?:0|[1-9][0-9]{0,18})|string-length:(?:0|[1-9][0-9]{0,5})|array-length:(?:0|[1-9][0-9]{0,5})|object|number-list:(?:empty|(?:0|[1-9][0-9]{0,8})(?:,(?:0|[1-9][0-9]{0,8})){0,7}))$/;
 const ISSUE67_AUDIT_FENCE_PROCESS_DIAGNOSTIC = /^    ROOTARK_ISSUE67_AUDIT_FENCE_PROCESS_V1 exit=(none|0|[1-9][0-9]{0,9}) signal=(none|other|SIGABRT|SIGINT|SIGKILL|SIGQUIT|SIGSEGV|SIGTERM|SIGBREAK) spawn=(none|other|ETIMEDOUT|ENOENT|EACCES|EPERM|EPIPE|EAGAIN|EINTR|EMFILE|ENOBUFS|ENOMEM) stderrBytes=(0|[1-9][0-9]{0,7})$/;
 const ISSUE67_AUDIT_FENCE_STDERR_DIAGNOSTIC = /^    ROOTARK_ISSUE67_AUDIT_FENCE_STDERR_V1 code=([A-Z0-9_]{1,64}) causeCode=([A-Z0-9_]{1,64}) deferredAuditCalls=(0|[1-9][0-9]{0,6}) appendedAuditCalls=(0|[1-9][0-9]{0,6}) causeClass=(none|journal-permissions|audit-integrity|journal-capacity|other) messageClass=(capacity|writer|journal|other)$/;
-const ISSUE67_AUDIT_FENCE_ASSERT_DIAGNOSTIC = /^    ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=(AssertionError|Error|TypeError|RangeError|ReferenceError|SyntaxError|TimeoutError|other) code=([A-Z0-9_]{1,64}) operator=(none|strictEqual|deepStrictEqual|throws|rejects|match|ok|notStrictEqual) expected=([^ ]{1,64}) actual=([^ ]{1,64})$/;
+const ISSUE67_AUDIT_FENCE_ASSERT_DIAGNOSTIC = /^    ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=(AssertionError|Error|TypeError|RangeError|ReferenceError|SyntaxError|TimeoutError|other) code=([A-Z0-9_]{1,64}) operator=(none|strictEqual|deepStrictEqual|throws|rejects|match|ok|notStrictEqual) expected=([^ ]{1,64}) actual=([^ ]{1,64}) messageClass=([a-z-]{1,80}) frame=(none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6})$/;
 const BACKUP_POLICY_RENAME_TITLE_HASH = hash("abrupt exit after provider-orphan policy rename restores the prior pair before provider work and listener resume");
 const BACKUP_POLICY_RENAME_PATH_HASH = hash("test/backup-restore-transaction-boundary.test.js");
 const ISSUE392_AUDIT_TEMP_CHILD_TAIL = /^    CHILD_TAIL_HASH_V1 observed=(0|[1-9][0-9]{0,6}) subtests=(0|[1-9][0-9]{0,6}) lastResultSha256=([a-f0-9]{24}|none) lastSubtestSha256=([a-f0-9]{24}|none) hintOnly=1$/;
@@ -407,7 +410,8 @@ function createTapProgressRecorder(write) {
       if (detail.assertion) {
         write(`FAIL issue67 account-fence child assertion type=${detail.assertion.type}`
           + ` code=${detail.assertion.code} operator=${detail.assertion.operator}`
-          + ` expected=${detail.assertion.expected} actual=${detail.assertion.actual}`);
+          + ` expected=${detail.assertion.expected} actual=${detail.assertion.actual}`
+          + ` messageClass=${detail.assertion.messageClass} frame=${detail.assertion.frame}`);
       }
     }
     pending = null;
@@ -691,12 +695,13 @@ function createTapProgressRecorder(write) {
                   if (pending.issue67AuditFenceDiagnostic.assertion
                     || !ISSUE67_AUDIT_FENCE_CODES.has(assertion[2])
                     || !ISSUE67_AUDIT_FENCE_ASSERT_VALUES.test(assertion[4])
-                    || !ISSUE67_AUDIT_FENCE_ASSERT_VALUES.test(assertion[5])) {
+                    || !ISSUE67_AUDIT_FENCE_ASSERT_VALUES.test(assertion[5])
+                    || !ISSUE67_AUDIT_FENCE_MESSAGE_CLASSES.has(assertion[6])) {
                     pending.issue67AuditFenceDiagnostic.ambiguous = true;
                   } else {
                     pending.issue67AuditFenceDiagnostic.assertion = {
                       type: assertion[1], code: assertion[2], operator: assertion[3],
-                      expected: assertion[4], actual: assertion[5],
+                      expected: assertion[4], actual: assertion[5], messageClass: assertion[6], frame: assertion[7],
                     };
                   }
                 }

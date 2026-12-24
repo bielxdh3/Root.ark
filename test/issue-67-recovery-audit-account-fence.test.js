@@ -21,6 +21,9 @@ const SAFE_CHILD_ERROR_TYPES = new Set(["AssertionError", "Error", "TypeError", 
   "SyntaxError", "TimeoutError", "other"]);
 const SAFE_ASSERTION_OPERATORS = new Set(["strictEqual", "deepStrictEqual", "throws", "rejects", "match", "ok",
   "notStrictEqual", "none"]);
+const SAFE_CHILD_MESSAGE_CLASSES = new Set(["windows-acl-untrusted-ancestor", "private-journal-permissions",
+  "private-journal-inode", "private-journal-unavailable", "audit-schema", "sqlite-configuration", "sqlite-lock",
+  "filesystem-missing", "timeout", "audit-integrity", "other"]);
 const SAFE_ASSERTION_VALUE_PATTERN = /^(?:null|undefined|boolean:(?:true|false)|number:-?(?:0|[1-9][0-9]{0,18})|string-length:(?:0|[1-9][0-9]{0,5})|array-length:(?:0|[1-9][0-9]{0,5})|object|number-list:(?:empty|(?:0|[1-9][0-9]{0,8})(?:,(?:0|[1-9][0-9]{0,8})){0,7}))$/;
 
 function diagnosticValue(value) {
@@ -41,7 +44,8 @@ function parseSafeChildStderr(stderr) {
   const result = {
     audit: { code: "NONE", causeCode: "NONE", deferredAuditCalls: 0, appendedAuditCalls: 0,
       causeClass: "none", messageClass: "other" },
-    assertion: { type: "other", code: "NONE", operator: "none", expected: "undefined", actual: "undefined" },
+    assertion: { type: "other", code: "NONE", operator: "none", expected: "undefined", actual: "undefined",
+      messageClass: "other", frame: "none" },
   };
   let foundAudit = false;
   let foundAssertion = false;
@@ -64,12 +68,13 @@ function parseSafeChildStderr(stderr) {
       } catch {}
     }
     if (!foundAssertion) {
-      const match = /^ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=(AssertionError|Error|TypeError|RangeError|ReferenceError|SyntaxError|TimeoutError|other) code=([A-Z0-9_]{1,64}) operator=(none|strictEqual|deepStrictEqual|throws|rejects|match|ok|notStrictEqual) expected=([^ ]{1,64}) actual=([^ ]{1,64})$/.exec(line);
+      const match = /^ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=(AssertionError|Error|TypeError|RangeError|ReferenceError|SyntaxError|TimeoutError|other) code=([A-Z0-9_]{1,64}) operator=(none|strictEqual|deepStrictEqual|throws|rejects|match|ok|notStrictEqual) expected=([^ ]{1,64}) actual=([^ ]{1,64}) messageClass=([a-z-]{1,80}) frame=(none|[A-Za-z0-9_.-]{1,80}\.js:[1-9][0-9]{0,6})$/.exec(line);
       if (match && SAFE_CHILD_ERROR_TYPES.has(match[1]) && SAFE_AUDIT_DIAGNOSTIC_CODES.has(match[2])
         && SAFE_ASSERTION_OPERATORS.has(match[3])
-        && SAFE_ASSERTION_VALUE_PATTERN.test(match[4]) && SAFE_ASSERTION_VALUE_PATTERN.test(match[5])) {
+        && SAFE_ASSERTION_VALUE_PATTERN.test(match[4]) && SAFE_ASSERTION_VALUE_PATTERN.test(match[5])
+        && SAFE_CHILD_MESSAGE_CLASSES.has(match[6])) {
         result.assertion = { type: match[1], code: match[2], operator: match[3],
-          expected: match[4], actual: match[5] };
+          expected: match[4], actual: match[5], messageClass: match[6], frame: match[7] };
         foundAssertion = true;
       }
     }
@@ -92,7 +97,7 @@ function childFailureDiagnostic(result) {
   return [
     `ROOTARK_ISSUE67_AUDIT_FENCE_PROCESS_V1 exit=${status} signal=${signal} spawn=${spawn} stderrBytes=${Math.min(stderrBytes, 10000000)}`,
     `ROOTARK_ISSUE67_AUDIT_FENCE_STDERR_V1 code=${details.audit.code} causeCode=${details.audit.causeCode} deferredAuditCalls=${details.audit.deferredAuditCalls} appendedAuditCalls=${details.audit.appendedAuditCalls} causeClass=${details.audit.causeClass} messageClass=${details.audit.messageClass}`,
-    `ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=${details.assertion.type} code=${details.assertion.code} operator=${details.assertion.operator} expected=${details.assertion.expected} actual=${details.assertion.actual}`,
+    `ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=${details.assertion.type} code=${details.assertion.code} operator=${details.assertion.operator} expected=${details.assertion.expected} actual=${details.assertion.actual} messageClass=${details.assertion.messageClass} frame=${details.assertion.frame}`,
   ].join("\n");
 }
 
@@ -150,6 +155,32 @@ function childDiagnosticValue(value) {
   }
   return "object";
 }
+function childErrorMessageClass(error) {
+  const message = String(error?.message || "");
+  if (/Untrusted principal can replace chunk staging path/.test(message)) return "windows-acl-untrusted-ancestor";
+  if (/Private audit journal directory is not owner-only|Unsafe pending audit file owner or mode/.test(message)) {
+    return "private-journal-permissions";
+  }
+  if (/Unsafe pending audit database \/ WAL \/ SHM inode/.test(message)) return "private-journal-inode";
+  if (/audit journal.*(?:unavailable|corrupt|missing)|(?:unavailable|corrupt|missing).*audit journal/i.test(message)) {
+    return "private-journal-unavailable";
+  }
+  if (/Invalid durable audit table|audit table .*schema/i.test(message)) return "audit-schema";
+  if (/trusted_schema|WAL\/FULL|strict Sync requires authoritative SQLite/i.test(message)) return "sqlite-configuration";
+  if (/SQLITE_(?:BUSY|LOCKED)|writer|locked/i.test(message)) return "sqlite-lock";
+  if (/ENOENT|not found|missing/i.test(message)) return "filesystem-missing";
+  if (/ETIMEDOUT|timeout|timed out/i.test(message)) return "timeout";
+  if (/integrity|HMAC/i.test(message)) return "audit-integrity";
+  return "other";
+}
+function childErrorFrame(error) {
+  const frames = String(error?.stack || "").split(/\r?\n/).slice(1, 21);
+  for (const entry of frames) {
+    const match = /(?:^|[\\/])([A-Za-z0-9_.-]{1,80}\.js):([1-9][0-9]{0,6}):[0-9]{1,6}\)?$/.exec(entry.trim());
+    if (match) return match[1] + ":" + match[2];
+  }
+  return "none";
+}
 function childErrorDiagnostic(error) {
   const types = new Set(["AssertionError", "Error", "TypeError", "RangeError", "ReferenceError",
     "SyntaxError", "TimeoutError"]);
@@ -163,7 +194,8 @@ function childErrorDiagnostic(error) {
   const operator = operators.has(error?.operator) ? error.operator : "none";
   return "ROOTARK_ISSUE67_AUDIT_FENCE_ASSERT_V1 type=" + type + " code=" + code
     + " operator=" + operator + " expected=" + childDiagnosticValue(error?.expected)
-    + " actual=" + childDiagnosticValue(error?.actual);
+    + " actual=" + childDiagnosticValue(error?.actual)
+    + " messageClass=" + childErrorMessageClass(error) + " frame=" + childErrorFrame(error);
 }
 function request(port, body) {
   return new Promise((resolve, reject) => {
