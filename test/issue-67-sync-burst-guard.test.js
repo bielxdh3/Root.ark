@@ -706,7 +706,9 @@ test("issue 67 route: service pruning of expired history emits a content-free au
   assert.doesNotMatch(JSON.stringify(event), /f9\.txt|private expired bytes|current private bytes|ciphertext|nonce|tag|fileKey/);
   const history = route.store.history("alice", "object-9");
   assert.equal(history.length, 32);
-  assert.equal(history[0].versionId, "version-9-2", "the newest pre-window checkpoint remains available");
+  assert.equal(history[0].versionId, "version-9-2");
+  assert.ok(history.some((entry) => entry.versionId === "version-9-32"),
+    "the latest expired checkpoint across the full history remains available");
   assert.equal(history.at(-1).versionId, "version-9-33");
 });
 
@@ -999,6 +1001,9 @@ test("issue 67 store: in-window history is retained and overflow waits for safe 
   clock += retentionMs + 2;
   assert.equal((await store.put("alice", overflow)).kind, "stored");
   assert.equal(store.history("alice", "object-1").length, 32);
+  assert.equal(store.history("alice", "object-1")[0].versionId, "version-1-2");
+  assert.ok(store.history("alice", "object-1").some((entry) => entry.versionId === "version-1-32"),
+    "the latest expired checkpoint is retained inside the newest 32 entries");
   assert.equal(store.history("alice", "object-1").at(-1).versionId, overflow.versionId);
 });
 
@@ -1121,6 +1126,8 @@ test("issue 67 store: the newest expired checkpoint survives safe pruning", asyn
   const history = store.history("alice", "object-1");
   assert.equal(history.length, 32);
   assert.equal(history[0].versionId, "version-1-2");
+  assert.ok(history.some((entry) => entry.versionId === "version-1-32"),
+    "the latest expired checkpoint across the full history remains available");
   assert.equal(history[history.length - 1].versionId, overflow.versionId);
 });
 
@@ -1188,9 +1195,9 @@ test("issue 67 store: paused-device versions return to ordinary pruning after re
   assert.equal((await store.put("alice", overflow)).kind, "stored");
   const resumedHistory = store.history("alice", "object-1").map((entry) => entry.versionId);
   assert.equal(resumedHistory.length, 32);
-  assert.ok(resumedHistory.includes("version-1-2"), "the newest expired checkpoint remains recoverable");
+  assert.ok(resumedHistory.includes("version-1-2"), "the recent window remains at full capacity after pruning");
   assert.ok(!resumedHistory.includes("version-1-1"), "ordinary pruning can remove an expired version after resume");
-  assert.ok(resumedHistory.includes("version-1-3"));
+  assert.ok(resumedHistory.includes("version-1-3"), "the latest expired checkpoint remains recoverable");
   assert.equal(resumedHistory.at(-1), "version-1-33");
 });
 
@@ -1911,4 +1918,23 @@ test("issue 65 resume: stale CAS cannot overwrite a newer durable intent or anot
   const restarted = await new SyncObjectStore(path.join(dir, "objects.json")).open();
   assert.deepEqual(restarted.pendingResume("alice"), newer);
   assert.deepEqual(restarted.pendingResume("bob"), old);
+});
+
+test("issue 67 route: SYNC_RECOVERY_MAX_BYTES caps an account's protected storage with 507", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-route-quota-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const previous = process.env.SYNC_RECOVERY_MAX_BYTES;
+  const key = crypto.randomBytes(32);
+  // One stored record fits, two do not.
+  process.env.SYNC_RECOVERY_MAX_BYTES = String(Math.floor(2.5 * Buffer.byteLength(JSON.stringify(createFor(1, key)), "utf8")));
+  t.after(() => {
+    if (previous === undefined) delete process.env.SYNC_RECOVERY_MAX_BYTES;
+    else process.env.SYNC_RECOVERY_MAX_BYTES = previous;
+  });
+  const { port } = await startServer(t, { storagePath: path.join(dir, "objects.json") });
+
+  assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", createFor(1, key))).status, 201);
+  const rejected = await jsonRequest(port, "/sync/v1/objects", "POST", createFor(2, key));
+  assert.equal(rejected.status, 507);
+  assert.equal(rejected.body.code, "SYNC_RECOVERY_CAPACITY");
 });

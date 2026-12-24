@@ -521,6 +521,14 @@ Os endpoints autenticados `POST/PUT /sync/v1/objects`, `GET
 /sync/v1/objects[:objectId]` e `DELETE /sync/v1/objects/:objectId` sao
 server-blind, limitados a 9 MiB por requisicao (8 MiB de ciphertext), escopados
 ao usuario autenticado e persistidos atomicamente em `data/sync-objects.json`.
+O historico retido por conta e limitado por `SYNC_RECOVERY_MAX_BYTES`
+(padrao 268435456 bytes UTF-8 dos registros armazenados,
+incluindo a copia atual de cada objeto). Acima do limite, so versoes
+substituidas antes da janela de retencao sao liberadas; se nao bastar, a escrita
+recebe HTTP 507 `SYNC_RECOVERY_CAPACITY` e nada muda. DELETE com o envelope
+ciphertext do tombstone padrao `{}` (3 caracteres base64url) pode ultrapassar o
+limite em ate 16 MiB. Como o servidor nao descriptografa, ele verifica apenas o
+comprimento do ciphertext, nao o conteudo em plaintext.
 DELETE grava um tombstone validado com revisao base, rejeitando replay, stale e
 conflitos.
 Ele nao e uma substituicao das rotas existentes de upload.

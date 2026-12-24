@@ -28,6 +28,12 @@ const MAX_SEEN_OPERATIONS = 10000;
 const MAX_RECOVERY_AUDIT_OUTBOX = 4096;
 const MAX_REQUEST_BYTES = 9 * 1024 * 1024;
 const MAX_CIPHERTEXT_BYTES = 8 * 1024 * 1024;
+// Per account. Every account shares one JSON store, which cannot outgrow V8's maximum string (~512 MiB).
+const DEFAULT_RECOVERY_MAX_BYTES = 256 * 1024 * 1024;
+// Extra room past the account limit, for deletes only, so a full account can still delete.
+const DEFAULT_TOMBSTONE_RESERVE_BYTES = 16 * 1024 * 1024;
+// The default `{}` tombstone encrypts to 3 base64url chars. A blind server can check length, not plaintext.
+const DEFAULT_TOMBSTONE_CIPHERTEXT_CHARS = 3;
 const WINDOWS_RENAME_MAX_ATTEMPTS = 3;
 const WINDOWS_RENAME_RETRY_DELAY_MS = 10;
 const SYNC_LOCK_WAIT_MS = 2000;
@@ -469,34 +475,141 @@ function isPausedDevice(user, deviceId) {
   return Boolean(pausedDevices && Object.hasOwn(pausedDevices, pausedKey(deviceId)));
 }
 
-// Keeps the newest cap-1 versions plus the newest pre-window checkpoint (the last version whose store time is
-// older than the retention cutoff). Versions created by a currently paused device are never pruned. Callers must
-// reject a mutation if preserving every in-window or paused-device version would exceed the cap.
+// The one rule for dropping a stored version, shared by the per-object cap and the account byte reclaim: its own
+// store time must prove it left the retention window. Store times come from the wall clock, which can move
+// backwards, so the position in history proves nothing.
+function isExpired(time, cutoff) {
+  return Number.isFinite(time) && time > 0 && time < cutoff;
+}
+
+function mayDiscard(record, time, cutoff, pausedDevices) {
+  return isExpired(time, cutoff) && !Object.hasOwn(pausedDevices, pausedKey(record.deviceId));
+}
+
+// Keeps the newest pre-window checkpoint (the last version whose store time is older than the retention cutoff),
+// the current version, and as many recent versions as fit. Unknown-time, in-window and paused-device versions are
+// never pruned; callers reject if preserving them and the checkpoint would exceed the cap.
 // `times` is a parallel array of store timestamps kept outside the records (records are attested strictly).
 function pruneObjectHistory(history, times, cutoff, pausedDevices) {
   if (history.length <= MAX_HISTORY_PER_OBJECT) {
     return { versions: history, times, capacityReached: false };
   }
-  const recentStart = history.length - (MAX_HISTORY_PER_OBJECT - 1);
-  // Anchor: newest version older than the retention window; if every version is inside the window,
-  // the oldest version in history (so the earliest recovery point is never dropped).
-  let checkpoint = -1;
-  for (let index = recentStart - 1; index >= 0; index -= 1) {
-    if (times[index] < cutoff) { checkpoint = index; break; }
-  }
+  const recentStart = history.length - MAX_HISTORY_PER_OBJECT;
+  // Anchor: newest version older than the retention window, wherever a wall-clock rollback placed it.
+  let checkpoint = history.findLastIndex((_, index) => isExpired(times[index], cutoff));
   if (checkpoint === -1) checkpoint = 0;
-  const keep = (index) => index >= recentStart || index === checkpoint || Object.hasOwn(pausedDevices, pausedKey(history[index].deviceId));
-  const versions = history.filter((_, index) => keep(index));
-  const nextTimes = times.filter((_, index) => keep(index));
-  const wouldDiscardProtectedVersion = history.some((record, index) => !keep(index)
-    && (typeof times[index] !== "number" || !Number.isFinite(times[index])
-      || times[index] >= cutoff
-      || Object.hasOwn(pausedDevices, pausedKey(record.deviceId))));
+  const keep = history.map((record, index) => index >= recentStart || index === checkpoint
+    || index === history.length - 1 || !mayDiscard(record, times[index], cutoff, pausedDevices));
+  let keptCount = keep.filter(Boolean).length;
+  for (let index = 0; index < history.length && keptCount > MAX_HISTORY_PER_OBJECT; index += 1) {
+    if (keep[index] && index !== checkpoint && index !== history.length - 1
+      && mayDiscard(history[index], times[index], cutoff, pausedDevices)) {
+      keep[index] = false;
+      keptCount -= 1;
+    }
+  }
+  const versions = history.filter((_, index) => keep[index]);
+  const nextTimes = times.filter((_, index) => keep[index]);
+  const wouldDiscardProtectedVersion = history.some((record, index) => !keep[index]
+    && !mayDiscard(record, times[index], cutoff, pausedDevices));
   return {
     versions,
     times: nextTimes,
     capacityReached: versions.length > MAX_HISTORY_PER_OBJECT || wouldDiscardProtectedVersion,
   };
+}
+
+function payloadBytes(records) {
+  // Whole serialized records: metadata (repeated in aad and authorization) takes room even for empty files.
+  return records.reduce((total, record) => total + Buffer.byteLength(JSON.stringify(record), "utf8"), 0);
+}
+
+function storedBytes(history) {
+  // The newest version is written twice: in `versions` and as the current record in `objects`.
+  return payloadBytes(history) + payloadBytes(history.slice(-1));
+}
+
+// Aggregate limit on the retained records of one account, where `versions` and `times` are the history about to be
+// written for `objectId`. Returns that history plus the other objects' histories to shrink, or null when the limit
+// cannot be met. Only versions that mayDiscard allows are reclaimed, and each object also keeps its checkpoint (the
+// last version in history stored before the cutoff).
+function planByteReclaim(user, objectId, { versions, times }, cutoff, maxBytes, reserveBytes) {
+  const unchanged = { versions, times, others: [] };
+  const newest = versions.at(-1);
+  // A delete without content is measured like any record, against a limit that includes the reserve.
+  const bareDelete = newest.tombstone && newest.ciphertext?.length === DEFAULT_TOMBSTONE_CIPHERTEXT_CHARS;
+  const limit = bareDelete ? maxBytes + reserveBytes : maxBytes;
+  const others = Object.entries(user.versions).filter(([id]) => id !== objectId);
+  let total = others.reduce((sum, [, history]) => sum + storedBytes(history), storedBytes(versions));
+  const pausedDevices = ownRecord(user, "pausedDevices") || {};
+  const reclaim = (history, stored) => {
+    const at = [...Array(Math.max(0, history.length - stored.length)).fill(null), ...stored];
+    const checkpoint = at.findLastIndex((time) => isExpired(time, cutoff));
+    // The newest version is either unexpired or the checkpoint, so the current record always stays.
+    const keep = (index) => index === checkpoint
+      || !mayDiscard(history[index], at[index], cutoff, pausedDevices);
+    const kept = history.filter((_, index) => keep(index));
+    total -= payloadBytes(history) - payloadBytes(kept);
+    return { versions: kept, times: at.filter((_, index) => keep(index)), versionCount: history.length - kept.length };
+  };
+  const own = total > limit ? reclaim(versions, times) : unchanged;
+  const plan = { versions: own.versions, times: own.times, others: [] };
+  for (const [id, history] of others) {
+    if (total <= limit) break;
+    const shrunk = reclaim(history, ownRecord(user.versionTimes, id) || []);
+    if (shrunk.versionCount) plan.others.push({ objectId: id, ...shrunk });
+  }
+  return total <= limit ? plan : null;
+}
+
+function applyByteReclaim(user, others) {
+  for (const { objectId, versions, times } of others) {
+    setOwnRecord(user.versions, objectId, versions);
+    setOwnRecord(user.versionTimes, objectId, times);
+  }
+}
+
+function recoveryAuditCapacity(state) {
+  const outbox = ownRecord(state, "recoveryAuditOutbox") || {};
+  return MAX_RECOVERY_AUDIT_OUTBOX - Object.keys(outbox).length;
+}
+
+function enqueueRecoveryAuditReclaims(next, reclaims, { username, role, sessionVersion, deviceId, at }) {
+  for (const { objectId, versionCount } of reclaims) {
+    enqueueRecoveryAudit(next, {
+      username, role, sessionVersion, deviceId,
+      eventType: "sync.recovery.expired", action: "expire", at,
+      details: { objectId, versionCount },
+    });
+  }
+}
+
+// Expired history reclamation can be its own durable transaction when the
+// outbox cannot hold every intent needed by this client operation. The
+// caller revalidates and commits the client mutation separately after drain.
+function commitRecoveryReclaimBatch(next, username, baselineUser, burstCounters, reclaims, capacity, auditContext) {
+  const batch = reclaims.slice(0, capacity);
+  const cleanupUser = JSON.parse(JSON.stringify(baselineUser));
+  if (burstCounters) setOwnRecord(cleanupUser, "burstCounters", burstCounters);
+  if (batch.length) applyByteReclaim(cleanupUser, batch);
+  setOwnRecord(next.users, username, cleanupUser);
+  if (batch.length) enqueueRecoveryAuditReclaims(next, batch, auditContext);
+  return batch.length > 0;
+}
+
+function recoveryAuditUnavailable(cause) {
+  return Object.assign(new Error("Sync recovery audit delivery is unavailable", { cause }), {
+    code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE",
+  });
+}
+
+function createBurstAttemptState() {
+  return { operationIds: new Set(), objectIds: new Set() };
+}
+
+function mergeBurstAttemptState(target, source) {
+  for (const operationId of source.operationIds) target.operationIds.add(operationId);
+  for (const objectId of source.objectIds) target.objectIds.add(objectId);
 }
 
 function validRecoveryAuditEvent(id, event) {
@@ -570,7 +683,8 @@ function readRecoveryAuditOutbox(state) {
 
 class SyncObjectStore {
   constructor(filePath, { burstGuard = createSyncBurstGuard(), retentionMs = DEFAULT_RECOVERY_RETENTION_MS,
-    now = () => Date.now(), atomicDeviceRegistry = false } = {}) {
+    now = () => Date.now(), atomicDeviceRegistry = false, maxBytes = DEFAULT_RECOVERY_MAX_BYTES,
+    tombstoneReserveBytes = DEFAULT_TOMBSTONE_RESERVE_BYTES } = {}) {
     this.filePath = path.resolve(filePath);
     this.atomicDeviceRegistry = atomicDeviceRegistry === true;
     this.state = { version: STORE_VERSION, users: {},
@@ -579,6 +693,8 @@ class SyncObjectStore {
     this.commitIndeterminate = false;
     this.burstGuard = burstGuard;
     this.retentionMs = retentionMs;
+    this.maxBytes = maxBytes;
+    this.tombstoneReserveBytes = tombstoneReserveBytes;
     this.now = now;
     // At most two positive metadata indexes (64 MiB of serialized entries
     // combined), never ciphertext; each read rechecks the durable file stamp.
@@ -736,34 +852,71 @@ class SyncObjectStore {
     return readRecoveryAuditOutbox(current);
   }
 
-  async acknowledgeRecoveryAudit(id) {
+  async acknowledgeRecoveryAudits(ids) {
     return this.transact((next) => {
       const outbox = ownRecord(next, "recoveryAuditOutbox");
-      if (!outbox || !ownRecord(outbox, id)) return false;
-      delete outbox[id];
-      return true;
+      if (!outbox) return 0;
+      let acknowledged = 0;
+      for (const id of ids) {
+        if (!ownRecord(outbox, id)) continue;
+        delete outbox[id];
+        acknowledged += 1;
+      }
+      return acknowledged;
     });
   }
 
-  async deliverRecoveryAudits(auditLog, { force = false } = {}) {
-    if (typeof auditLog !== "function" || (!force && !this.recoveryAuditPending)) return 0;
-    let delivered = 0;
-    for (const event of this.pendingRecoveryAudits()) {
-      const details = syncAuditDetails(event.details, { sessionVersion: event.sessionVersion });
-      const accepted = await auditLog(event.eventType,
-        syncAuditActor({ username: event.username, role: event.role, sessionVersion: event.sessionVersion }),
-        { type: "sync_device", id: event.deviceId },
-        event.action, event.result, details,
-        { id: event.id, timestamp: event.timestamp });
-      if (accepted === false) {
+  async deliverRecoveryAudits(auditLog, { force = false, auditLogBatch = null } = {}) {
+    if ((typeof auditLog !== "function" && typeof auditLogBatch !== "function")
+      || (!force && !this.recoveryAuditPending)) return 0;
+    const pending = this.pendingRecoveryAudits();
+    const deliveredIds = [];
+    if (typeof auditLogBatch === "function") {
+      const batch = pending.map((event) => ({
+        eventType: event.eventType,
+        actor: syncAuditActor({ username: event.username, role: event.role, sessionVersion: event.sessionVersion }),
+        target: { type: "sync_device", id: event.deviceId },
+        action: event.action,
+        result: event.result,
+        details: syncAuditDetails(event.details, { sessionVersion: event.sessionVersion }),
+        options: { id: event.id, timestamp: event.timestamp },
+      }));
+      if (batch.length && await auditLogBatch(batch) === false) {
         throw Object.assign(new Error("Sync recovery audit delivery was not accepted"), {
           code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE",
         });
       }
-      await this.acknowledgeRecoveryAudit(event.id);
-      delivered += 1;
+      deliveredIds.push(...pending.map((event) => event.id));
+    } else {
+      for (const event of pending) {
+        const details = syncAuditDetails(event.details, { sessionVersion: event.sessionVersion });
+        const accepted = await auditLog(event.eventType,
+          syncAuditActor({ username: event.username, role: event.role, sessionVersion: event.sessionVersion }),
+          { type: "sync_device", id: event.deviceId },
+          event.action, event.result, details,
+          { id: event.id, timestamp: event.timestamp });
+        if (accepted === false) {
+          throw Object.assign(new Error("Sync recovery audit delivery was not accepted"), {
+            code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE",
+          });
+        }
+        deliveredIds.push(event.id);
+      }
     }
-    return delivered;
+    if (deliveredIds.length) await this.acknowledgeRecoveryAudits(deliveredIds);
+    return deliveredIds.length;
+  }
+
+  async flushRecoveryAuditBatch(auditLog, auditLogBatch = null) {
+    if (typeof auditLog !== "function" && typeof auditLogBatch !== "function") {
+      throw recoveryAuditUnavailable();
+    }
+    try {
+      await this.deliverRecoveryAudits(auditLog, { force: true, auditLogBatch });
+    } catch (error) {
+      if (error?.code === "SYNC_RECOVERY_AUDIT_UNAVAILABLE") throw error;
+      throw recoveryAuditUnavailable(error);
+    }
   }
 
   async assertWritable() {
@@ -780,7 +933,7 @@ class SyncObjectStore {
     return current;
   }
 
-  recordDurableBurst(user, deviceId, objectId, at) {
+  recordDurableBurst(user, deviceId, objectId, at, { recordDevice = true, recordObject = true } = {}) {
     const { maxDestructive, maxPerObject, windowMs, maxKeys } = this.burstGuard.config;
     const buckets = ensureOwnMap(user, "burstCounters");
     const deviceKey = pausedKey(deviceId);
@@ -819,14 +972,14 @@ class SyncObjectStore {
     if (!Array.isArray(bucket.events) || !bucket.objects || typeof bucket.objects !== "object"
       || Array.isArray(bucket.objects)) throw new Error("Invalid persisted sync burst state");
     const events = live(bucket.events);
-    events.push(at);
+    if (recordDevice) events.push(at);
     // Keep the full persisted live window if the process reopened with a lower
     // device threshold. Clipping to the new limit here would make the pause's
     // device total smaller than the per-object evidence still in the window.
     bucket.events = events;
     const objectKey = `o:${String(objectId)}`;
     let objectEvents = ownRecord(bucket.objects, objectKey);
-    if (!objectEvents) {
+    if (!objectEvents && recordObject) {
       const objectCount = () => Object.values(buckets)
         .reduce((total, entry) => total + Object.keys(entry.objects).length, 0);
       if (objectCount() >= maxKeys) pruneExpired();
@@ -836,10 +989,10 @@ class SyncObjectStore {
       }
       objectEvents = [];
     }
-    objectEvents = live(objectEvents);
-    objectEvents.push(at);
+    objectEvents = live(objectEvents || []);
+    if (recordObject) objectEvents.push(at);
     // Preserve the live window for the pause summary when a reopened store has a lower limit.
-    setOwnRecord(bucket.objects, objectKey, objectEvents);
+    if (recordObject) setOwnRecord(bucket.objects, objectKey, objectEvents);
     const deviceExceeded = bucket.events.length > maxDestructive;
     const objectExceeded = objectEvents.length > maxPerObject;
     return { exceeded: deviceExceeded || objectExceeded,
@@ -849,8 +1002,10 @@ class SyncObjectStore {
       windowMs, objectLimit: maxPerObject };
   }
 
-  async put(username, input, { actorRole = null, actorSessionVersion = undefined } = {}) {
+  async put(username, input, { actorRole = null, actorSessionVersion = undefined, auditLog = null, auditLogBatch = null,
+    deferRecoveryAuditDrain = false, burstAttempt = null } = {}) {
     const sessionVersion = syncAuditSessionVersion(actorSessionVersion);
+    const requestBurstAttempt = burstAttempt || createBurstAttemptState();
     let protectedWritePrepared = false;
     const assertProtectedFreshBeforeRename = () => {
       // File fsync happens after the last awaited verifier. A device grant
@@ -861,7 +1016,9 @@ class SyncObjectStore {
         throw atomicDeviceAuthError();
       }
     };
-    return this.transact(async (next) => {
+    while (true) {
+      const burstDelta = createBurstAttemptState();
+      const result = await this.transact(async (next) => {
       // A signed Sync v2 operation is protected data, even when a legacy
       // route/worker forgot to request device authorization. A separate
       // JSON/callback registry cannot fence revocation against durableWrite.
@@ -913,6 +1070,7 @@ class SyncObjectStore {
       }
       const at = this.now();
       const user = this.user(next, username);
+      const baselineUser = JSON.parse(JSON.stringify(user));
       if (ownRecord(user.seen, input.operationId)) return { kind: "replay", record: null };
       const current = ownRecord(user.objects, input.objectId) || null;
       const previousVersions = ownRecord(user.versions, input.objectId) || [];
@@ -942,7 +1100,12 @@ class SyncObjectStore {
       if (current && !input.baseRevision) return { kind: "conflict", current };
       if (current && compareRevisions(input.revision, current.revision) <= 0) return { kind: "stale", current };
       if (destructive) {
-        const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at);
+        const countDevice = !requestBurstAttempt.operationIds.has(input.operationId)
+          && !burstDelta.operationIds.has(input.operationId);
+        const countObject = !requestBurstAttempt.objectIds.has(input.objectId)
+          && !burstDelta.objectIds.has(input.objectId);
+        const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at,
+          { recordDevice: countDevice, recordObject: countObject });
         if (burst.exceeded) {
           const limit = burst.limit;
           ensureOwnMap(user, "pausedDevices");
@@ -956,18 +1119,35 @@ class SyncObjectStore {
           };
           return { kind: "paused", newlyPaused: true, deviceId: input.deviceId, limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
         }
+        if (countDevice) burstDelta.operationIds.add(input.operationId);
+        if (countObject) burstDelta.objectIds.add(input.objectId);
       }
       const record = publicRecord(input);
-      // Legacy history without timestamps is padded with 0 (treated as older than any retention cutoff).
+      // Keep timestamp alignment; a missing legacy time is unknown, not proof of expiry.
       const previousTimes = ownRecord(user.versionTimes, input.objectId) || [];
-      const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(0);
+      const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(null);
       const pruned = pruneObjectHistory([...previousVersions, record], [...padding, ...previousTimes, at], at - this.retentionMs, ownRecord(user, "pausedDevices") || {});
       if (pruned.capacityReached) return { kind: "retention_capacity" };
-      const historyPrunedCount = previousVersions.length + 1 - pruned.versions.length;
+      const retained = planByteReclaim(user, input.objectId, pruned, at - this.retentionMs,
+        this.maxBytes, this.tombstoneReserveBytes);
+      if (!retained) return { kind: "retention_capacity" };
+      const reclaimed = retained.others;
+      const historyPrunedCount = previousVersions.length + 1 - retained.versions.length;
+      const expired = historyPrunedCount > 0
+        ? [{ objectId: input.objectId, versionCount: historyPrunedCount }, ...reclaimed] : reclaimed;
+      const restoreAudit = input.operation === "update" && input.operationId.startsWith("histrestore-");
+      if (expired.length + Number(restoreAudit) > recoveryAuditCapacity(next)) {
+        commitRecoveryReclaimBatch(next, username, baselineUser, ownRecord(user, "burstCounters"), reclaimed,
+          recoveryAuditCapacity(next), {
+            username, role: actorRole, sessionVersion, deviceId: input.deviceId, at,
+          });
+        return { kind: "recovery_audit_batch" };
+      }
+      applyByteReclaim(user, reclaimed);
       setOwnRecord(user.objects, input.objectId, record);
-      setOwnRecord(user.versions, input.objectId, pruned.versions);
+      setOwnRecord(user.versions, input.objectId, retained.versions);
       user.versionTimes ||= {};
-      setOwnRecord(user.versionTimes, input.objectId, pruned.times);
+      setOwnRecord(user.versionTimes, input.objectId, retained.times);
       setOwnRecord(user.revisions, input.objectId, input.revision);
       setOwnRecord(user.seen, input.operationId, true);
       const seenIds = Object.keys(user.seen);
@@ -978,14 +1158,10 @@ class SyncObjectStore {
         throw atomicDeviceAuthError();
       }
       protectedWritePrepared = this.atomicDeviceRegistry;
-      if (historyPrunedCount > 0) {
-        enqueueRecoveryAudit(next, {
-          username, role: actorRole, sessionVersion, deviceId: input.deviceId,
-          eventType: "sync.recovery.expired", action: "expire", at,
-          details: { objectId: input.objectId, versionCount: historyPrunedCount },
-        });
-      }
-      if (input.operation === "update" && input.operationId.startsWith("histrestore-")) {
+      enqueueRecoveryAuditReclaims(next, expired, {
+        username, role: actorRole, sessionVersion, deviceId: input.deviceId, at,
+      });
+      if (restoreAudit) {
         enqueueRecoveryAudit(next, {
           username, role: actorRole, sessionVersion, deviceId: input.deviceId,
           eventType: "sync.recovery.restore_operation", action: "restore_operation", at,
@@ -993,15 +1169,21 @@ class SyncObjectStore {
         });
       }
       return { kind: "stored", record, historyPrunedCount };
-    }, { beforeRename: assertProtectedFreshBeforeRename });
+      }, { beforeRename: assertProtectedFreshBeforeRename });
+      if (result.kind !== "recovery_audit_batch") return result;
+      mergeBurstAttemptState(requestBurstAttempt, burstDelta);
+      if (deferRecoveryAuditDrain) return result;
+      await this.flushRecoveryAuditBatch(auditLog, auditLogBatch);
+    }
   }
 
-  // DEV-OFF bounded compound Sync v2 mutation: the account SQLite writer
-  // fence is held by the HTTP caller, and transact() owns ONE cross-process
-  // file writer lock, ONE fresh registry snapshot and ONE durableWrite.
-  // Do not call put() twice: the first DELETE must never outlive a failed MOVE.
-  async putSignedBatch(username, inputs, { actorRole = null, actorSessionVersion = undefined } = {}) {
+  // DEV-OFF bounded compound Sync v2 mutation: the signed DELETE and MOVE
+  // commit together in one transaction. Expired-history cleanup may commit
+  // separately with its audit intents, but never either client operation.
+  async putSignedBatch(username, inputs, { actorRole = null, actorSessionVersion = undefined, auditLog = null, auditLogBatch = null,
+    deferRecoveryAuditDrain = false, burstAttempt = null } = {}) {
     const sessionVersion = syncAuditSessionVersion(actorSessionVersion);
+    const requestBurstAttempt = burstAttempt || createBurstAttemptState();
     if (!this.atomicDeviceRegistry) throw invalidRegistry();
     if (!Array.isArray(inputs) || inputs.length !== 2) throw signedBatchFailure("invalid");
     // The trusted atomic-registry feature flag is authoritative; unsigned
@@ -1032,7 +1214,9 @@ class SyncObjectStore {
         throw atomicDeviceAuthError();
       }
     };
-    return this.transact(async (next) => {
+    while (true) {
+      const burstDelta = createBurstAttemptState();
+      const result = await this.transact(async (next) => {
       const registry = assertAtomicDeviceRegistry(next.deviceRegistry);
       const committedUser = this.user(next, username);
       // Keep the destructive batch staged until BOTH revisions and burst
@@ -1050,6 +1234,8 @@ class SyncObjectStore {
       const at = this.now();
       const records = [];
       const historyPruned = [];
+      const batchTargets = new Set([deleted.objectId, moved.objectId]);
+      const externalReclaimIds = new Set();
       for (const input of [deleted, moved]) {
         // Repeat verification for BOTH operations against the same registry
         // loaded INSIDE the exclusive writer lock, after any prior revoke.
@@ -1089,7 +1275,12 @@ class SyncObjectStore {
         if (isPausedDevice(user, input.deviceId)) {
           return { kind: "paused", newlyPaused: false, deviceId: input.deviceId };
         }
-        const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at);
+        const countDevice = !requestBurstAttempt.operationIds.has(input.operationId)
+          && !burstDelta.operationIds.has(input.operationId);
+        const countObject = !requestBurstAttempt.objectIds.has(input.objectId)
+          && !burstDelta.objectIds.has(input.objectId);
+        const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at,
+          { recordDevice: countDevice, recordObject: countObject });
         if (burst.exceeded) {
           const limit = burst.limit;
           // Persist the sticky protective pause and attempt counters ONLY,
@@ -1108,23 +1299,32 @@ class SyncObjectStore {
           return { kind: "paused", newlyPaused: true, deviceId: input.deviceId,
             limit, windowMs: burst.windowMs, objectLimit: burst.objectLimit };
         }
+        if (countDevice) burstDelta.operationIds.add(input.operationId);
+        if (countObject) burstDelta.objectIds.add(input.objectId);
         const record = publicRecord(input);
         const previousTimes = ownRecord(user.versionTimes, input.objectId) || [];
-        const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(0);
+        const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(null);
         const pruned = pruneObjectHistory([...previousVersions, record],
           [...padding, ...previousTimes, at], at - this.retentionMs,
           ownRecord(user, "pausedDevices") || {});
-        if (pruned.capacityReached) {
+        const retained = pruned.capacityReached ? null : planByteReclaim(user, input.objectId,
+          pruned, at - this.retentionMs, this.maxBytes, this.tombstoneReserveBytes);
+        if (!retained) {
           // Keep only the attempt counters from the staged user. Neither
           // member of the atomic object batch may partially commit.
           setOwnRecord(committedUser, "burstCounters", user.burstCounters);
           return { kind: "retention_capacity" };
         }
-        const prunedCount = previousVersions.length + 1 - pruned.versions.length;
+        applyByteReclaim(user, retained.others);
+        for (const { objectId, versionCount } of retained.others) {
+          historyPruned.push({ objectId, versionCount });
+          if (!batchTargets.has(objectId)) externalReclaimIds.add(objectId);
+        }
+        const prunedCount = previousVersions.length + 1 - retained.versions.length;
         if (prunedCount > 0) historyPruned.push({ objectId: input.objectId, versionCount: prunedCount });
         setOwnRecord(user.objects, input.objectId, record);
-        setOwnRecord(user.versions, input.objectId, pruned.versions);
-        setOwnRecord(user.versionTimes, input.objectId, pruned.times);
+        setOwnRecord(user.versions, input.objectId, retained.versions);
+        setOwnRecord(user.versionTimes, input.objectId, retained.times);
         setOwnRecord(user.revisions, input.objectId, input.revision);
         setOwnRecord(user.seen, input.operationId, true);
         const seenIds = Object.keys(user.seen);
@@ -1133,20 +1333,39 @@ class SyncObjectStore {
         }
         records.push(record);
       }
+      const externalReclaims = [...externalReclaimIds].map((objectId) => {
+        const original = ownRecord(committedUser.versions, objectId) || [];
+        const versions = ownRecord(user.versions, objectId) || [];
+        const versionCount = original.length - versions.length;
+        return versionCount > 0 ? {
+          objectId,
+          versions,
+          times: ownRecord(user.versionTimes, objectId) || [],
+          versionCount,
+        } : null;
+      }).filter(Boolean);
+      if (historyPruned.length > recoveryAuditCapacity(next)) {
+        commitRecoveryReclaimBatch(next, username, committedUser, ownRecord(user, "burstCounters"), externalReclaims,
+          recoveryAuditCapacity(next), {
+            username, role: actorRole, sessionVersion, deviceId: deleted.deviceId, at,
+          });
+        return { kind: "recovery_audit_batch" };
+      }
       // The signatures may have expired during the second verifier's awaits.
       // No await remains before transact()'s single durableWrite.
       assertSignedBatchFresh();
       setOwnRecord(next.users, username, user);
-      for (const expired of historyPruned) {
-        enqueueRecoveryAudit(next, {
-          username, role: actorRole, sessionVersion, deviceId: deleted.deviceId,
-          eventType: "sync.recovery.expired", action: "expire", at,
-          details: expired,
-        });
-      }
+      enqueueRecoveryAuditReclaims(next, historyPruned, {
+        username, role: actorRole, sessionVersion, deviceId: deleted.deviceId, at,
+      });
       Object.defineProperty(records, "historyPruned", { value: historyPruned });
       return records;
-    }, { beforeRename: assertSignedBatchFresh });
+      }, { beforeRename: assertSignedBatchFresh });
+      if (result?.kind !== "recovery_audit_batch") return result;
+      mergeBurstAttemptState(requestBurstAttempt, burstDelta);
+      if (deferRecoveryAuditDrain) return result;
+      await this.flushRecoveryAuditBatch(auditLog, auditLogBatch);
+    }
   }
 
   // These methods are for server-owned, already-authorized enrollment and
@@ -1513,7 +1732,7 @@ const RESUME_TRACKED_USERS_MAX = 10000;
 // Same public placeholder hash used by the auth route so unknown users cost one bcrypt compare too.
 const DUMMY_PASSWORD_HASH = "$2a$10$C8U56P8wZK.G7zWKmqF88e3f64PIxJ1xdTJN9WxiHcSVkYCfaSeDG";
 
-function registerSyncRoutes({ app, authenticate, requirePermission, storagePath = process.env.SYNC_OBJECTS_FILE || "./data/sync-objects.json", deviceAuthorization = null, requireDeviceAuthorization = false, deviceRegistryPath = process.env.SYNC_DEVICE_REGISTRY || "", atomicDeviceRegistry = false, burstGuard = null, auditLog = null, bcrypt = null, loadUsers = null, saveUsers = null, commitSyncResumeProof = null, getTotpKey = null, legacyCutoverStrict = false, legacyCutoverFence = null }) {
+function registerSyncRoutes({ app, authenticate, requirePermission, storagePath = process.env.SYNC_OBJECTS_FILE || "./data/sync-objects.json", deviceAuthorization = null, requireDeviceAuthorization = false, deviceRegistryPath = process.env.SYNC_DEVICE_REGISTRY || "", atomicDeviceRegistry = false, burstGuard = null, auditLog = null, auditLogBatch = null, bcrypt = null, loadUsers = null, saveUsers = null, commitSyncResumeProof = null, getTotpKey = null, legacyCutoverStrict = false, legacyCutoverFence = null }) {
   if (typeof atomicDeviceRegistry !== "boolean") {
     throw Object.assign(new Error("Invalid atomic sync device registry mode"), {
       code: "SYNC_ATOMIC_DEVICE_CONFIGURATION",
@@ -1634,7 +1853,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       action, result, syncAuditDetails(details, req.user));
   };
   const recoveryAuditReady = Promise.resolve().then(() => ready)
-    .then(() => store.deliverRecoveryAudits(auditLog, { force: true }))
+    .then(() => store.deliverRecoveryAudits(auditLog, { force: true, auditLogBatch }))
     .catch(() => false);
   // In-memory, per-user resume re-authentication limiter. `count` is confirmed wrong passwords;
   // `pending` is password checks in flight. Both count toward the limit, and a reservation is taken
@@ -1670,11 +1889,23 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     });
   } : null));
   const retentionMs = positiveEnvInteger(process.env.SYNC_RECOVERY_RETENTION_MS, DEFAULT_RECOVERY_RETENTION_MS);
-  const store = new SyncObjectStore(storagePath, { burstGuard: burstGuard || createSyncBurstGuard(), retentionMs, atomicDeviceRegistry });
+  const maxBytes = positiveEnvInteger(process.env.SYNC_RECOVERY_MAX_BYTES, DEFAULT_RECOVERY_MAX_BYTES);
+  const store = new SyncObjectStore(storagePath, { burstGuard: burstGuard || createSyncBurstGuard(), retentionMs, atomicDeviceRegistry, maxBytes });
   const ready = store.open();
   // Keep the rejected startup promise observable to boot supervisors, but
   // allow HTTP to return a bounded 503 rather than an unhandled rejection.
   ready.catch(() => {});
+  async function persistWithRecoveryAuditDrain(user, operation, persist, lease = null) {
+    const burstAttempt = createBurstAttemptState();
+    for (;;) {
+      lease?.assertActive();
+      const result = persistUnderAccountFence
+        ? await persistUnderAccountFence(user, operation, () => persist(burstAttempt))
+        : await persist(burstAttempt);
+      if (result?.kind !== "recovery_audit_batch") return result;
+      await store.flushRecoveryAuditBatch(auditLog, auditLogBatch);
+    }
+  }
   const sizeGuard = (req, res, next) => {
     const length = Number(req.headers["content-length"]);
     if (Number.isSafeInteger(length) && length > MAX_REQUEST_BYTES) return errorResponse(res, 413, "Sync payload too large");
@@ -1725,13 +1956,12 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       // storage call; the external authority MUST hold an atomic write lease
       // across store.put and not authorize a concurrent account cutover.
       lease?.assertActive();
-      result = persistUnderAccountFence
-        ? await persistUnderAccountFence(req.user, operation, () => store.put(req.user.username, operation, {
+      result = await persistWithRecoveryAuditDrain(req.user, operation,
+        (burstAttempt) => store.put(req.user.username, operation, {
           actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion,
-        }))
-        : await store.put(req.user.username, operation, {
-          actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion,
-        });
+          auditLog, auditLogBatch, deferRecoveryAuditDrain: true,
+          burstAttempt,
+        }), lease);
     } catch (error) {
       if (error?.code === "SYNC_ATOMIC_DEVICE_AUTH_REJECTED"
         || error?.code === "SYNC_ATOMIC_ACCOUNT_AUTH_REJECTED") {
@@ -1751,7 +1981,8 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
         return errorResponse(res, 503, "Sync writer lock unavailable",
           { code: "SYNC_STORE_LOCK_BUSY" });
       }
-      if (error?.code === "SYNC_RECOVERY_AUDIT_OUTBOX_FULL") {
+      if (error?.code === "SYNC_RECOVERY_AUDIT_OUTBOX_FULL"
+        || error?.code === "SYNC_RECOVERY_AUDIT_UNAVAILABLE") {
         return errorResponse(res, 503, "Sync recovery audit unavailable",
           { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
       }
@@ -1761,7 +1992,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     // legacy metadata. Do not emit them after a bounded lease has expired.
     lease?.assertActive();
     if (store.recoveryAuditPending) {
-      try { await store.deliverRecoveryAudits(auditLog); } catch {
+      try { await store.deliverRecoveryAudits(auditLog, { auditLogBatch }); } catch {
         return errorResponse(res, 503, "Sync recovery audit unavailable",
           { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
       }
@@ -1983,21 +2214,23 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       return errorResponse(res, 403, "Sync delete permission required");
     }
     if (store.recoveryAuditPending) {
-      try { await store.deliverRecoveryAudits(auditLog); } catch {
+      try { await store.deliverRecoveryAudits(auditLog, { auditLogBatch }); } catch {
         return errorResponse(res, 503, "Sync recovery audit unavailable",
           { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
       }
     }
     let outcome;
     try {
-      outcome = await persistUnderAccountFence(req.user, deleted,
-        () => store.putSignedBatch(req.user.username, operations, {
+      outcome = await persistWithRecoveryAuditDrain(req.user, deleted,
+        (burstAttempt) => store.putSignedBatch(req.user.username, operations, {
           actorRole: req.user?.role, actorSessionVersion: req.user?.sessionVersion,
+          auditLog, auditLogBatch, deferRecoveryAuditDrain: true,
+          burstAttempt,
         }));
     } catch (error) {
       if (error?.code === "SYNC_SIGNED_BATCH_REJECTED") {
         if (error.kind === "replay") {
-          try { await store.deliverRecoveryAudits(auditLog, { force: true }); } catch {
+          try { await store.deliverRecoveryAudits(auditLog, { force: true, auditLogBatch }); } catch {
             return errorResponse(res, 503, "Sync recovery audit unavailable",
               { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
           }
@@ -2024,14 +2257,15 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
         return errorResponse(res, 503, "Sync writer lock unavailable",
           { code: "SYNC_STORE_LOCK_BUSY" });
       }
-      if (error?.code === "SYNC_RECOVERY_AUDIT_OUTBOX_FULL") {
+      if (error?.code === "SYNC_RECOVERY_AUDIT_OUTBOX_FULL"
+        || error?.code === "SYNC_RECOVERY_AUDIT_UNAVAILABLE") {
         return errorResponse(res, 503, "Sync recovery audit unavailable",
           { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
       }
       throw error;
     }
     if (store.recoveryAuditPending) {
-      try { await store.deliverRecoveryAudits(auditLog); } catch {
+      try { await store.deliverRecoveryAudits(auditLog, { auditLogBatch }); } catch {
         return errorResponse(res, 503, "Sync recovery audit unavailable",
           { code: "SYNC_RECOVERY_AUDIT_UNAVAILABLE" });
       }

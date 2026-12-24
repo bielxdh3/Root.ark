@@ -1966,6 +1966,81 @@ function appendAuditLog(log) {
   return appendAuditLogUnlocked(log, true);
 }
 
+function appendAuditLogBatch(logs) {
+  if (!Array.isArray(logs)) throw new TypeError("Audit events must be an array");
+  if (!logs.length) return [];
+  if (!shouldUseDatabase()) {
+    return auditRepository.withJsonAuditLock(() => appendAuditLogBatchUnlocked(logs, false));
+  }
+  return appendAuditLogBatchUnlocked(logs, true);
+}
+
+function appendAuditLogBatchUnlocked(logs, sqliteAudit) {
+  if (sqliteAudit && auditRepository.deferIfStrictSyncWriter(logs[0])) {
+    for (const log of logs.slice(1)) auditRepository.deferAuditLog(log);
+    broadcastDataChanged("audit");
+    return logs.map(({ id }) => id);
+  }
+
+  const entries = loadAuditLogs(AUDIT_LOGS_FILE, !sqliteAudit, { forAppend: sqliteAudit });
+  const known = new Map(entries.logs.map((entry) => [entry?.id, entry]));
+  const additions = [];
+  for (const log of logs) {
+    const existing = known.get(log.id);
+    if (existing) {
+      if (!sqliteAudit && JSON.stringify(existing) !== JSON.stringify(log)) {
+        throw new Error("Audit event identity collision");
+      }
+      continue;
+    }
+    known.set(log.id, log);
+    additions.push(log);
+  }
+  if (!additions.length) {
+    if (sqliteAudit) {
+      auditRepository.appendAuditLogs(entries.legacyJsonFallback ? [...entries.logs, ...logs] : logs);
+    }
+    return logs.map(({ id }) => id);
+  }
+
+  const cutoff = Date.now() - AUDIT_RETENTION_MS;
+  const expired = [];
+  const retained = entries.logs.filter((entry) => {
+    const time = new Date(entry.timestamp).getTime();
+    if (Number.isFinite(time) && time >= cutoff) return true;
+    if (sqliteAudit) expired.push(entry);
+    return false;
+  });
+  retained.push(...additions);
+  if (retained.length > MAX_AUDIT_LOGS) {
+    expired.push(...retained.slice(0, retained.length - MAX_AUDIT_LOGS));
+    entries.logs = retained.slice(-MAX_AUDIT_LOGS);
+  } else {
+    entries.logs = retained;
+  }
+
+  try {
+    if (sqliteAudit) {
+      archiveAuditLogs(expired, false, { appendOnly: true });
+      auditRepository.appendAuditLogs(entries.legacyJsonFallback ? [...entries.logs, ...logs] : logs);
+      if (shouldWriteLegacyJson()) fs.writeFileSync(AUDIT_LOGS_FILE, JSON.stringify({ logs: entries.logs }, null, 2));
+      broadcastDataChanged("audit");
+    } else {
+      archiveAuditLogs(expired, false);
+      saveAuditLogs(entries);
+    }
+  } catch (error) {
+    const busyCodes = ["SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_BUSY_SNAPSHOT"];
+    const writerContention = busyCodes.includes(error?.code) || error?.auditWriterBusy === true
+      || (error?.code === "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE"
+        && (error?.cause?.auditWriterBusy === true || busyCodes.includes(error?.cause?.code)));
+    if (!sqliteAudit || !writerContention) throw error;
+    for (const log of logs) auditRepository.deferAuditLog(log);
+    broadcastDataChanged("audit");
+  }
+  return logs.map(({ id }) => id);
+}
+
 function appendAuditLogUnlocked(log, sqliteAudit) {
   // The strict Sync account fence reserves the main SQLite writer across
   // physical durability. Persist this event to the independent FULL sidecar
@@ -2025,7 +2100,7 @@ function appendAuditLogUnlocked(log, sqliteAudit) {
   }
 }
 
-function auditLog(eventType, actor, target, action, result, details = {}, options = {}) {
+function createAuditLogRecord(eventType, actor, target, action, result, details = {}, options = {}) {
   if (options?.id !== undefined
     && (typeof options.id !== "string" || !options.id || options.id.length > 128)) {
     throw new TypeError("Invalid audit event ID");
@@ -2048,7 +2123,11 @@ function auditLog(eventType, actor, target, action, result, details = {}, option
     result: result === "failure" || result === "partial" ? result : "success",
     details: sanitizeAuditValue(details),
   };
+  return log;
+}
 
+function auditLog(eventType, actor, target, action, result, details = {}, options = {}) {
+  const log = createAuditLogRecord(eventType, actor, target, action, result, details, options);
   appendAuditLog(log);
   if (log.severity === "critical" || log.severity === "error") {
     console.error(`[AUDIT ${log.severity.toUpperCase()}]`, {
@@ -2060,6 +2139,25 @@ function auditLog(eventType, actor, target, action, result, details = {}, option
     });
   }
   return log.id;
+}
+
+function auditLogBatch(events) {
+  if (!Array.isArray(events)) throw new TypeError("Audit event batch must be an array");
+  const logs = events.map(({ eventType, actor, target, action, result, details, options }) =>
+    createAuditLogRecord(eventType, actor, target, action, result, details, options));
+  appendAuditLogBatch(logs);
+  for (const log of logs) {
+    if (log.severity === "critical" || log.severity === "error") {
+      console.error(`[AUDIT ${log.severity.toUpperCase()}]`, {
+        id: log.id,
+        timestamp: log.timestamp,
+        eventType: log.eventType,
+        severity: log.severity,
+        result: log.result,
+      });
+    }
+  }
+  return logs.map(({ id }) => id);
 }
 
 function addActionHistory(action, fileName, actor, details = {}) {
@@ -7598,6 +7696,7 @@ registerSyncRoutes({
   deviceRegistryPath: process.env.SYNC_DEVICE_REGISTRY || "",
   atomicDeviceRegistry: process.env.SYNC_ATOMIC_DEVICE_REGISTRY === "true",
   auditLog,
+  auditLogBatch,
   bcrypt,
   loadUsers,
   saveUsers,

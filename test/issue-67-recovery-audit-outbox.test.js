@@ -93,6 +93,8 @@ test("sync put commits prune and restore audit intents with replay state and red
   assert.equal((await store.put("alice", restored, { actorRole: "user" })).kind, "stored");
   const durableState = JSON.parse(await fs.readFile(store.filePath, "utf8"));
   assert.equal(durableState.users.alice.seen[restored.operationId], true);
+  assert.equal(durableState.users.alice.versions["object-a"].length, 32,
+    "pruning one excess version should retain the full per-object history cap");
   assert.equal(Object.keys(durableState.recoveryAuditOutbox || {}).length, 2,
     "the pruning and restore intents must commit with the operation replay marker");
   const pending = await store.pendingRecoveryAudits();

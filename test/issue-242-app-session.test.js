@@ -1,9 +1,19 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { writeFileSync } = require('node:fs');
+const { readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { fixture } = require('./support/issue242-app-fixture');
 const WebSocket = require('ws');
+
+test('successful login persists the authenticated user audit event', { timeout: 90_000 }, async t => {
+  const f = await fixture({ enabled: false });
+  t.after(f.close);
+  await f.login('alice');
+  const { logs } = JSON.parse(readFileSync(join(f.directory, 'data', 'audit-logs.json'), 'utf8'));
+  assert.equal(logs.filter(log => log.eventType === 'auth.login.success' &&
+    log.actor.username === 'alice').length, 1);
+});
 
 test('real Root.ark session, CSRF, recipient ACL and revocation protect the app P2P path', { timeout: 110_000 }, async t => {
   const f = await fixture();
