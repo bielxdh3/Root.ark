@@ -142,7 +142,8 @@ function getRequestIp(req) {
   return String(resolveClientIp(req) || "unknown");
 }
 
-function verificationRateLimit(req, username, onFirstRejection) {
+// The attempt budget is shared; the "already audited" marker is kept per operation.
+function verificationRateLimit(req, username, operation, onFirstRejection) {
   const now = Date.now();
   const maxAttempts = Math.max(5, Math.min(100, Number(process.env.TOTP_CHALLENGE_MAX_ATTEMPTS) || 10));
   cleanupVerificationRateStore(verificationAttemptsByIp, now, 5 * 60 * 1000);
@@ -151,8 +152,8 @@ function verificationRateLimit(req, username, onFirstRejection) {
   const userState = username ? getChallengeRateState(verificationAttemptsByUsername, String(username).toLowerCase(), now) : null;
   const limitedStates = [ipState, userState].filter((state) => state?.attempts >= maxAttempts);
   if (limitedStates.length) {
-    if (onFirstRejection && limitedStates.some((state) => !state.rateLimitAuditLogged)) {
-      limitedStates.forEach((state) => { state.rateLimitAuditLogged = true; });
+    if (onFirstRejection && limitedStates.some((state) => !state.auditedOperations?.has(operation))) {
+      limitedStates.forEach((state) => { (state.auditedOperations ||= new Set()).add(operation); });
       onFirstRejection();
     }
     return false;
@@ -361,7 +362,7 @@ function registerAuthRoutes(app, context) {
       }
       return genericTotpFailure(res);
     }
-    if (!verificationRateLimit(req, challenge.username, () => {
+    if (!verificationRateLimit(req, challenge.username, "login_challenge", () => {
       auditLog("auth.login.challenge.failed", getAuditActor(req, "anonymous"), { type: "auth", id: "login/2fa" }, "attempted", "failure", {
         reason: "rate_limited",
         ip: getRequestIp(req),
@@ -504,7 +505,7 @@ function registerAuthRoutes(app, context) {
     let users = loadUsers();
     let user = users.find((entry) => entry.username === req.user.username);
     const auditDisableFailure = (reason) => auditLog("auth.2fa.disable.failed", getAuditActor(req), { type: "user", id: req.user.username }, "disabled", "failure", { reason });
-    if (!verificationRateLimit(req, user?.username, () => auditDisableFailure("rate_limited"))) return genericTotpFailure(res, 429);
+    if (!verificationRateLimit(req, user?.username, "disable", () => auditDisableFailure("rate_limited"))) return genericTotpFailure(res, 429);
     const verifiedHash = user?.password;
     const verifiedVersion = user?.sessionVersion || 0;
     let passwordOk = false;
@@ -557,7 +558,7 @@ function registerAuthRoutes(app, context) {
     if (outranksActor(actor, user, normalizeUserPermissions)) return sensitiveAuthResponse(res).status(403).json(outranked);
     const totpPolicy = getRuntimeTotpPolicy(res);
     if (!totpPolicy) return;
-    if (!verificationRateLimit(req, actor?.username, () => {
+    if (!verificationRateLimit(req, actor?.username, `admin_reset:${user.username}`, () => {
       auditLog("auth.2fa.admin_reset", getAuditActor(req), { type: "user", id: user.username }, "reset", "failure", { reason: "rate_limited" });
     })) return genericTotpFailure(res, 429);
     const actorVersion = actor?.sessionVersion || 0;

@@ -660,3 +660,19 @@ test("throttled admin 2FA reset is audited once", async () => {
   assert.equal(auditedAs(harness.events, "auth.2fa.admin_reset").filter((reason) => reason === "rate_limited").length, 1);
   assertNoSecretsAudited(harness.events, wrongPassword);
 });
+
+test("each throttled 2FA operation gets its own audit record in a shared window", async () => {
+  for (const order of [["disable", "reset"], ["reset", "disable"]]) {
+    const admin = user(`shared-window-${order[0]}`, "admin");
+    const harness = createHarness([admin, user("alice")]);
+    const attempt = (operation) => harness.call("POST", operation === "disable" ? "/auth/2fa/disable" : "/users/:username/2fa/reset",
+      { password: `${RANDOM_TEST_PASSWORD_1}x` }, admin.username);
+    for (let index = 0; index < 11; index += 1) await attempt(order[0]);
+    assert.equal((await attempt(order[1])).code, 429);
+    await attempt(order[1]);
+
+    for (const type of ["auth.2fa.disable.failed", "auth.2fa.admin_reset"]) {
+      assert.equal(auditedAs(harness.events, type).filter((reason) => reason === "rate_limited").length, 1, `${order.join(" then ")}: ${type}`);
+    }
+  }
+});
