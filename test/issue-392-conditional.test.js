@@ -312,16 +312,13 @@ const purged = {
   status: "remote_delete_pending", restoreMetadata: { versions: history("doc.v1", "doc") },
 };
 
+// The registry belongs to this file's private runtime: overwrite, then empty it.
 function withTrashRegistry(entries, run) {
   const registry = path.resolve("data", "trash-items.json");
-  const previous = fs.existsSync(registry) ? fs.readFileSync(registry) : null;
   fs.mkdirSync(path.dirname(registry), { recursive: true });
   fs.writeFileSync(registry, typeof entries === "string" ? entries : JSON.stringify(entries));
   try { return run(); }
-  finally {
-    if (previous) fs.writeFileSync(registry, previous);
-    else fs.rmSync(registry);
-  }
+  finally { fs.writeFileSync(registry, "[]"); }
 }
 
 test("unclaimed names include the current object and its versions", () => {
