@@ -1332,21 +1332,22 @@ function snapshotMap(value) {
   return value;
 }
 
-// Every source that can claim an uploads object of the purged file's folder.
-// All reads are strict: an unreadable owner aborts the purge for a later retry.
+// Every source that can claim an uploads object of the purged item's folder.
+// It fails closed: any read error propagates and aborts the purge for a later retry.
 function claimedNames(item, loaders) {
   const folderId = item.originalFolderId || "root";
   const prefix = `${folderId}/`;
   const claimed = [];
   const claimKey = (key) => { if (key.startsWith(prefix)) claimed.push(key.slice(prefix.length)); };
-  const replaced = hasLiveReplacement(item, loaders);
+  const isFile = item.itemType !== "folder";
+  const replaced = isFile && hasLiveReplacement(item, loaders);
   // 1. A new live file under the same name.
   if (replaced) claimed.push(item.originalFileName);
   // 2. Live file permissions.
   Object.keys(loaders.loadFilePermissions({ strict: true })).forEach(claimKey);
   // 3. Live version histories. The purged file's own history stays behind in the
   // catalog and only counts once a new file has taken its place.
-  const staleKey = replaced ? null : `${prefix}${item.originalFileName}`;
+  const staleKey = !isFile || replaced ? null : `${prefix}${item.originalFileName}`;
   for (const [key, history] of Object.entries(loaders.loadFileVersions({ strict: true }))) {
     if (key.startsWith(prefix) && key !== staleKey) claimed.push(...historyNames(history));
   }
@@ -1367,6 +1368,11 @@ function claimedNames(item, loaders) {
     }
   }
   return claimed.filter((name) => typeof name === "string" && name).map(safeName);
+}
+
+// Provider keys a folder purge has to leave in place.
+function claimedFolderNames(item, loaders) {
+  return new Set(claimedNames(item, loaders));
 }
 
 // Two spellings are one object only where the storage itself says so.
@@ -1719,6 +1725,7 @@ module.exports = {
   moveFileToTrash,
   moveFolderToTrash,
   reconcilePendingTrashMoves,
+  claimedFolderNames,
   ownedCloudNames,
   ownedVersionNames,
   permanentlyDelete,

@@ -6844,7 +6844,13 @@ async function deleteCloudTrashItem(item) {
   assertZk10LegacyBackupNotStrict();
   if (!isCloudStorageEnabled()) return false;
   if (item.itemType === "folder") {
-    await deleteCloudPrefix(getCloudKey(item.originalFolderId, "", "uploads"));
+    const claimed = trashService.claimedFolderNames(item, getTrashLoaders());
+    if (!claimed.size) await deleteCloudPrefix(getCloudKey(item.originalFolderId, "", "uploads"));
+    else {
+      for (const file of await listCloudFiles(item.originalFolderId, "uploads")) {
+        if (!claimed.has(file.name)) await deleteFileFromCloud(item.originalFolderId, file.name, "uploads");
+      }
+    }
     await deleteCloudPrefix(getCloudKey(item.originalFolderId, "", "temp"));
     return true;
   }
@@ -6907,7 +6913,8 @@ async function processPendingCloudTrashItems() {
 function deleteCloudTrashItemLater(item) {
   if (!item) return;
   if (item.itemType === "folder") {
-    deleteCloudFolderLater(item.originalFolderId);
+    // A whole-folder removal cannot spare objects; claimed ones keep the prefix.
+    if (!trashService.claimedFolderNames(item, getTrashLoaders()).size) deleteCloudFolderLater(item.originalFolderId);
     return;
   }
 

@@ -317,8 +317,13 @@ function withTrashRegistry(entries, run) {
   const registry = path.resolve("data", "trash-items.json");
   fs.mkdirSync(path.dirname(registry), { recursive: true });
   fs.writeFileSync(registry, typeof entries === "string" ? entries : JSON.stringify(entries));
-  try { return run(); }
-  finally { fs.writeFileSync(registry, "[]"); }
+  const clear = () => fs.writeFileSync(registry, "[]");
+  let result;
+  try { result = run(); }
+  catch (error) { clear(); throw error; }
+  if (result instanceof Promise) return result.finally(clear);
+  clear();
+  return result;
 }
 
 test("unclaimed names include the current object and its versions", () => {
@@ -411,5 +416,84 @@ test("remote names are compared by provider key, not by local disk equivalence",
     const loaders = memoryLoaders({ fileVersions: { "claims/x": history("case.V1") } });
     assert.deepEqual(trashService.ownedVersionNames(item, loaders), []);
     assert.deepEqual(trashService.ownedCloudNames(item, loaders), ["doc", "Case.v1"]);
+  });
+});
+
+// Each read behind claimedNames() must abort the purge when it fails.
+const failingReads = {
+  "live permissions": () => { const l = emptyLoaders(); l.loadFilePermissions = () => { throw new Error("read failed"); }; return l; },
+  "live version histories": () => { const l = emptyLoaders(); l.loadFileVersions = () => { throw new Error("read failed"); }; return l; },
+};
+for (const [name, loaders] of Object.entries(failingReads)) {
+  test(`a failed read of ${name} aborts the purge`, () => {
+    withTrashRegistry([], () => assert.throws(() => trashService.ownedCloudNames(purged, loaders()), /read failed/));
+  });
+}
+
+test("a failed read of the upload directory aborts the purge", () => {
+  fs.mkdirSync("uploads", { recursive: true });
+  const item = { ...purged, originalFolderId: "not-a-directory" };
+  fs.writeFileSync("uploads/not-a-directory", "x");
+  withTrashRegistry([], () => assert.throws(() => trashService.ownedCloudNames(item, emptyLoaders())));
+});
+
+// SQLite holds the registry and the JSON mirror is absent.
+for (const [name, failsOn] of [["table probe", /sqlite_master/], ["trash rows", /FROM trash_items/]]) {
+  test(`a failed SQLite ${name} aborts the purge instead of falling back to JSON`, () => {
+    const db = require("../db");
+    const original = { getDb: db.getDb, isDbEnabled: db.isDbEnabled };
+    const modules = ["../repositories/trashRepository", "../services/trashService"].map((id) => require.resolve(id));
+    const cached = modules.map((id) => require.cache[id]);
+    db.isDbEnabled = () => true;
+    db.getDb = () => ({ prepare: (sql) => {
+      if (failsOn.test(sql)) throw new Error("database is locked");
+      return { get: () => ({ name: "trash_items" }), all: () => [] };
+    } });
+    modules.forEach((id) => delete require.cache[id]);
+    try {
+      const service = require("../services/trashService");
+      fs.rmSync(path.resolve("data", "trash-items.json"), { force: true });
+      assert.throws(() => service.ownedCloudNames(purged, emptyLoaders()), /database is locked/);
+    } finally {
+      Object.assign(db, original);
+      modules.forEach((id, index) => { require.cache[id] = cached[index]; });
+    }
+  });
+}
+
+const trashedFolder = {
+  id: "95959595-9595-4595-8595-959595959595", itemType: "folder", originalFolderId: "claims", originalFileName: "Claims",
+  status: "remote_delete_pending", restoreMetadata: {},
+};
+const trashedSibling = otherItem("96969696-9696-4696-8696-969696969696", { originalFileName: "doc", restoreMetadata: { versions: history("doc.v1") } });
+
+async function purgeFolderInCloud(loaders, objects = ["doc", "doc.v1", "gone.txt"]) {
+  const source = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
+  const body = source.match(/^async function deleteCloudTrashItem\([\s\S]*?^}/m)[0];
+  const calls = [];
+  const context = {
+    assertZk10LegacyBackupNotStrict() {}, isCloudStorageEnabled: () => true, trashService, getTrashLoaders: () => loaders, ROOT_FOLDER_ID: "root",
+    getCloudKey: (folderId, _name, area) => `${area}/${folderId}`,
+    deleteCloudPrefix: async (prefix) => calls.push(`prefix ${prefix}`),
+    listCloudFiles: async () => objects.map((name) => ({ name })),
+    deleteFileFromCloud: async (folderId, name) => calls.push(`file ${folderId}/${name}`),
+  };
+  const run = new Function(...Object.keys(context), `${body}; return deleteCloudTrashItem;`)(...Object.values(context));
+  await run(trashedFolder);
+  return calls;
+}
+
+test("a folder purge keeps the cloud objects that trashed files still need", async () => {
+  await withTrashRegistry([trashedSibling], async () => {
+    assert.deepEqual(await purgeFolderInCloud(emptyLoaders()), ["file claims/gone.txt", "prefix temp/claims"]);
+  });
+  await withTrashRegistry([], async () => {
+    assert.deepEqual(await purgeFolderInCloud(emptyLoaders()), ["prefix uploads/claims", "prefix temp/claims"]);
+  });
+});
+
+test("a folder purge deletes nothing when a claim source cannot be read", async () => {
+  await withTrashRegistry("{broken", async () => {
+    await assert.rejects(purgeFolderInCloud(emptyLoaders()), /malformed/);
   });
 });
