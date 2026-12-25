@@ -129,14 +129,8 @@ function loadNativeRootSessionAddon() {
   if (cachedAddon) return cachedAddon;
   const addonPath = path.resolve(__dirname, "..", "native", "build",
     `rootark_root_session_${process.platform}_${process.arch}.node`);
-  if (!fs.existsSync(addonPath)) {
-    try {
-      const { buildAddon } = require("../scripts/build-root-session-addon");
-      buildAddon();
-    } catch {
-      throw new RootSessionUnavailableError(ROOT_SESSION_ERROR.NATIVE_UNAVAILABLE);
-    }
-  }
+  // Runtime never compiles or downloads native code. The operator builds it
+  // explicitly with `npm run build:native`; until then this stays closed.
   if (!fs.existsSync(addonPath)) {
     throw new RootSessionUnavailableError(ROOT_SESSION_ERROR.NATIVE_UNAVAILABLE);
   }

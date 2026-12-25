@@ -463,6 +463,10 @@ node sync-client/rootark-sync-v2.js unpin --config E:\sync-private\.rootark-sync
 
 Para listar a pagina seguinte, substitua `<nextCursor>` pelo valor `nextCursor` da resposta anterior. Quando nao houver proximo cursor, a listagem terminou. Se o inventario mudar durante a navegacao (HTTP 409), reinicie a listagem sem `--cursor`.
 
+O addon nativo nunca e compilado durante a execucao. Em uma maquina confiavel,
+compile-o explicitamente com `npm run build:native`; sem o binario, os caminhos
+que o exigem falham com `root_session_native_unavailable`.
+
 **Restricao S0 atual:** sem RootSession nativa com custodia independente e
 publicacao atomica sem substituir arquivos estrangeiros, **toda operacao
 remota selecionada que percorra `SyncEngine._apply()` no modo
