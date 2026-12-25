@@ -31,7 +31,8 @@ function registerTrashRoutes(app, context) {
     trashService,
     listCloudFiles,
     downloadFileFromCloud,
-    uploadFileToCloud,
+    prepareCloudUploadMutations,
+    processCloudUploadMutationsLater,
   } = context;
 
   const listVisibleItems = () => trashRepository.listTrashItems({ status: "*" })
@@ -99,6 +100,7 @@ function registerTrashRoutes(app, context) {
 
     try {
       let restored;
+      let cloudCopy;
       if (currentItem.itemType === "file") {
         const folder = getFolderById(currentItem.originalFolderId) || getFolderById(rootFolderId);
         const paths = ensureFolderDirectories(folder.id);
@@ -114,15 +116,13 @@ function registerTrashRoutes(app, context) {
           folder: destination,
           restoredBy: req.user.username,
           loaders: getTrashLoaders(),
+          publish: isCloudStorageEnabled() ? (folderId, names) => {
+            const publication = prepareCloudUploadMutations(folderId, names);
+            cloudCopy = "pending";
+            return publication;
+          } : null,
         });
-        if (isCloudStorageEnabled()) {
-          try {
-            await trashService.publishRestoredFile(restored, destination, getTrashLoaders(), (source, folderId, name) => uploadFileToCloud(source, folderId, name, "uploads"));
-          } catch (error) {
-            // The restore is done and local; the copy at the provider is what is missing.
-            auditLog("trash.restore.cloud_copy_failed", getAuditActor(req), { type: "trash", id }, "restore", "failure", { category: error.code || "provider_error" });
-          }
-        }
+        if (cloudCopy) processCloudUploadMutationsLater();
         auditLog("trash.file.restored", getAuditActor(req), { type: "trash", id }, "restored", "success", {
           originalFolderId: currentItem.originalFolderId,
           fileName: currentItem.originalFileName,
@@ -140,12 +140,15 @@ function registerTrashRoutes(app, context) {
       }
       addActionHistory(currentItem.itemType === "file" ? "trash_file_restored" : "trash_folder_restored", currentItem.originalFileName || currentItem.originalFolderName, req.user.username, { trashId: id });
       broadcastDataChanged("trash", { id, action: "restored" });
-      res.json({ message: "Item restaurado", item: serializeTrashItemForUser(restored) });
+      res.json({ message: "Item restaurado", item: serializeTrashItemForUser(restored), ...(cloudCopy ? { cloudCopy } : {}) });
     } catch (error) {
       auditLog("trash.restore.failed", getAuditActor(req), { type: "trash", id }, "restore", "failure", {
         itemType: item.itemType,
         error: error.message,
       });
+      if (error.code === "TRASH_VERSION_UNAVAILABLE") {
+        return res.status(409).json({ error: "Restauracao recusada: uma versao deste arquivo nao esta disponivel. O item continua na lixeira." });
+      }
       res.status(500).json({ error: "Erro ao restaurar item" });
     }
     };

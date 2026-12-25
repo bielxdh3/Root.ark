@@ -13689,7 +13689,8 @@ registerTrashRoutes(app, {
   serializeTrashItemForUser,
   listCloudFiles,
   downloadFileFromCloud,
-  uploadFileToCloud,
+  prepareCloudUploadMutations,
+  processCloudUploadMutationsLater,
   trashRepository,
   trashService,
 });

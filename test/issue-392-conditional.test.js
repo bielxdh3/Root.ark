@@ -12,6 +12,7 @@ const runtime = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-conditional-"));
 process.chdir(runtime);
 process.env.DB_ENABLED = "false";
 const trashService = require("../services/trashService");
+const { createCloudTempMutationQueue } = require("../services/cloudTempMutationQueue");
 const { createCloudStorage } = require("../services/cloudStorage");
 const { getLoginSecurityState } = require("../src/services/loginProtection");
 const { runSyncCycles, tightenTrustedDevicePolicy } = require("../sync-client/rootark-sync-v2");
@@ -590,9 +591,68 @@ test("cloud: versions that exist only at the provider follow the file to its new
     const root = rootFolder();
     const restored = trashService.restoreFile({ item, folder: root, restoredBy: "tester", loaders });
     assertRestored(loaders, restored);
-    await trashService.publishRestoredFile(restored, root, loaders, async (source, folderId, name) => cloud.set(`${folderId}/${name}`, fs.readFileSync(source, "utf8")));
-    const versions = loaders.state.fileVersions[`root/${restored.metadata.restoredName}`].versions;
-    assert.deepEqual(versions.map((v) => cloud.get(`root/${v.storedAs}`)), ["one", "two", "three"]);
+  });
+});
+
+function cloudOnlyItem(folderId) {
+  const { folder, loaders } = folderWithHistory(folderId);
+  const item = trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+  fs.rmSync(path.resolve("data", "trash", "file-versions", item.id, "plan.txt.v2"));
+  return { item, loaders };
+}
+
+test("a version that cannot be obtained refuses the restore and records nothing", async () => {
+  await withTrashRegistry([], async () => {
+    const { item, loaders } = cloudOnlyItem("vanished");
+    // Listed by the provider, gone by the time it is read.
+    await trashService.hydrateTrashedVersions(item, { list: async () => [{ name: "plan.txt.v2" }], download: async () => false });
+    const root = rootFolder();
+    const before = fs.readdirSync("uploads").sort();
+    assert.throws(() => trashService.restoreFile({ item, folder: root, restoredBy: "tester", loaders }), { code: "TRASH_VERSION_UNAVAILABLE" });
+    assert.equal(item.status, "trashed");
+    assert.deepEqual(loaders.state.fileVersions, {});
+    assert.deepEqual(fs.readdirSync("uploads").sort(), before);
+    assert.equal(fs.existsSync(path.resolve("data", "trash", item.trashPath)), true);
+  });
+});
+
+test("a restore whose provider copies cannot be queued is rolled back and can be repeated", () => {
+  withTrashRegistry([], () => {
+    const { folder, loaders } = folderWithHistory("unqueued");
+    const item = trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+    const root = rootFolder();
+    assert.throws(() => trashService.restoreFile({ item, folder: root, restoredBy: "tester", loaders,
+      publish: () => { throw new Error("queue unavailable"); } }), /queue unavailable/);
+    assert.equal(item.status, "trashed");
+    assertRestored(loaders, trashService.restoreFile({ item, folder: root, restoredBy: "tester", loaders }));
+  });
+});
+
+test("queued provider copies resume after a failed upload", async () => {
+  await withTrashRegistry([], async () => {
+    const { folder, loaders } = folderWithHistory("resumed");
+    const item = trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+    const root = rootFolder();
+    const cloud = new Map();
+    let uploads = 0;
+    const queue = () => createCloudTempMutationQueue({
+      area: "uploads", directory: path.resolve("data", "restore-queue"), lifecycleLock: { run: async (_f, _n, work) => work() },
+      localPathFor: (_folderId, name) => path.join(root.uploadDir, name), remove: async () => {},
+      upload: async (source, folderId, name) => {
+        uploads += 1;
+        if (uploads === 2) throw new Error("provider down");
+        cloud.set(`${folderId}/${name}`, fs.readFileSync(source, "utf8"));
+      },
+    });
+    const first = queue();
+    let names;
+    trashService.restoreFile({ item, folder: root, restoredBy: "tester", loaders,
+      publish: (folderId, stored) => { names = stored; stored.forEach((name) => first.setDesired(folderId, name, "present")); return { rollback() {} }; } });
+    assert.equal(names.length, 3);
+    await assert.rejects(first.processAll());
+    assert.equal(cloud.size, 2);
+    await queue().processAll();
+    assert.deepEqual(names.map((name) => cloud.get(`root/${name}`)).sort(), ["one", "three", "two"]);
   });
 });
 

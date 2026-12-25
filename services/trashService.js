@@ -1182,7 +1182,9 @@ function getTrashAbsolutePath(item) {
   return ensureInside(TRASH_STORAGE_DIR, path.join(TRASH_STORAGE_DIR, String(item.trashPath || "")));
 }
 
-function restoreFile({ item, folder, restoredBy, loaders }) {
+// publish(folderId, names) must durably queue the provider copies of a file that
+// lands under new keys, and return { rollback }.
+function restoreFile({ item, folder, restoredBy, loaders, publish = null }) {
   if (item.metadata?.permanentDeletion?.state === "pending") {
     throw new Error("File permanent deletion is pending");
   }
@@ -1194,13 +1196,31 @@ function restoreFile({ item, folder, restoredBy, loaders }) {
   const previousMetadata = buildFileRestoreRollbackMetadata({ folder, fileName: restoredName, loaders });
   const created = [];
   let metadata = item.restoreMetadata || {};
+  const previousItem = { status: item.status, restoredBy: item.restoredBy, restoredAt: item.restoredAt, metadata: item.metadata };
+  const destination = path.join(destinationDir, restoredName);
+  let moved = false;
+  let publication = null;
+  let saved;
   try {
     metadata = { ...metadata, versions: placeRestoredVersions(item, folder, restoredName, created) };
     restoreFileMetadata(context, metadata, restoredName);
-    movePath(sourcePath, path.join(destinationDir, restoredName));
+    movePath(sourcePath, destination);
+    moved = true;
+    if (publish && (folder.id !== item.originalFolderId || restoredName !== item.originalFileName)) {
+      publication = publish(folder.id, [...new Set([restoredName,
+        ...(metadata.versions?.versions || []).map((version) => version.storedAs)])]);
+    }
+    item.status = "restored";
+    item.restoredBy = restoredBy;
+    item.restoredAt = new Date().toISOString();
+    item.metadata = { ...item.metadata, restoredName };
+    saved = trashRepository.saveTrashItem(item);
   } catch (restoreError) {
-    for (const file of created) fs.rmSync(file, { force: true });
+    Object.assign(item, previousItem);
     try {
+      publication?.rollback();
+      if (moved) movePath(destination, sourcePath);
+      for (const file of created) fs.rmSync(file, { force: true });
       restoreFileMetadataSnapshot(context, previousMetadata, restoredName, metadata);
     } catch (rollbackError) {
       throw new AggregateError([restoreError, rollbackError],
@@ -1208,11 +1228,6 @@ function restoreFile({ item, folder, restoredBy, loaders }) {
     }
     throw restoreError;
   }
-  item.status = "restored";
-  item.restoredBy = restoredBy;
-  item.restoredAt = new Date().toISOString();
-  item.metadata = { ...item.metadata, restoredName };
-  const saved = trashRepository.saveTrashItem(item);
   const carried = carriedVersionsDir(item);
   if (carried) fs.rmSync(carried, { recursive: true, force: true });
   return saved;
@@ -1528,18 +1543,6 @@ async function hydrateTrashedVersions(item, { list, download }) {
   }
 }
 
-// Cloud mode: a file restored elsewhere needs objects under its new keys.
-async function publishRestoredFile(item, folder, loaders, upload) {
-  const name = item.metadata?.restoredName;
-  if (item.itemType !== "file" || !name
-    || (folder.id === item.originalFolderId && name === item.originalFileName)) return;
-  const history = loaders.loadFileVersions()[`${folder.id}/${name}`];
-  for (const stored of new Set([name, ...(history?.versions || []).map((version) => safeName(version.storedAs))])) {
-    const source = path.join(folder.uploadDir, stored);
-    if (stored && isRegularFile(source)) await upload(source, folder.id, stored);
-  }
-}
-
 // Places the versions next to the restored file, under names nobody else is
 // using there, and returns the history that points at them.
 function placeRestoredVersions(item, folder, restoredName, created) {
@@ -1552,7 +1555,8 @@ function placeRestoredVersions(item, folder, restoredName, created) {
   const versions = history.versions.map((version) => {
     const stored = version.storedAs;
     if (stored === item.originalFileName) return { ...version, storedAs: restoredName };
-    if (typeof stored !== "string" || !stored || stored !== safeName(stored)) return version;
+    const unavailable = () => Object.assign(new Error("A stored version of this file is unavailable"), { code: "TRASH_VERSION_UNAVAILABLE" });
+    if (typeof stored !== "string" || !stored || stored !== safeName(stored)) throw unavailable();
     const source = sources.map((base) => path.join(base, stored)).find(isRegularFile);
     const wanted = restoredName === item.originalFileName ? stored : `${restoredName}.v${version.version}`;
     const destination = path.join(folder.uploadDir, wanted);
@@ -1560,19 +1564,19 @@ function placeRestoredVersions(item, folder, restoredName, created) {
       taken.add(wanted);
       return { ...version, storedAs: wanted };
     }
-    // Not on this disk and not moving: the provider still has it under this key.
+    // A new reference is never written without its bytes. Back in place, the
+    // entry is the one the file already had.
     if (!source && sameFile) return version;
+    if (!source) throw unavailable();
     let name = wanted;
     for (let index = 1; taken.has(name) || fs.existsSync(path.join(folder.uploadDir, name)); index += 1) {
       name = `${wanted} (restored ${index})`;
     }
     taken.add(name);
-    if (source) {
-      const target = path.join(folder.uploadDir, name);
-      fs.mkdirSync(folder.uploadDir, { recursive: true });
-      fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
-      created.push(target);
-    }
+    const target = path.join(folder.uploadDir, name);
+    fs.mkdirSync(folder.uploadDir, { recursive: true });
+    fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+    created.push(target);
     return { ...version, storedAs: name };
   });
   return { ...history, versions };
@@ -1875,7 +1879,6 @@ module.exports = {
   reconcilePendingTrashMoves,
   claimedFolderNames,
   hydrateTrashedVersions,
-  publishRestoredFile,
   ownedCloudNames,
   ownedVersionNames,
   permanentlyDelete,
