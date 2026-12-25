@@ -164,7 +164,9 @@ function normalizeTrustedDevicePolicy(config) {
 
 // Applies a freshly read local policy to a running client. Trust only narrows:
 // revocations accumulate and keys that were removed or replaced are dropped.
-function tightenTrustedDevicePolicy(config, fresh) {
+function tightenTrustedDevicePolicy(config, raw) {
+  const fresh = normalizeTrustedDevicePolicy(raw);
+  if (ownDataValue(raw, "deviceRevoked") === true) config.deviceRevoked = true;
   const revoked = [...config.revokedDeviceIds];
   for (const deviceId of fresh.revokedDeviceIds) {
     if (!revoked.includes(deviceId)) revoked.push(deviceId);
@@ -177,6 +179,28 @@ function tightenTrustedDevicePolicy(config, fresh) {
   }
   config.revokedDeviceIds = nativeObjectFreeze(revoked);
   config.trustedDevicePublicKeys = nativeObjectFreeze(keys);
+}
+
+async function runSyncCycles({ config, engine, once, readPolicy, wait }) {
+  do {
+    let current = true;
+    try {
+      tightenTrustedDevicePolicy(config, readPolicy());
+    } catch (error) {
+      // Usually the config being rewritten under us: sync nothing on a policy
+      // that could not be read, and read it again next cycle.
+      if (once) throw error;
+      current = false;
+      console.error("Sync v2 policy could not be read; skipping this cycle");
+    }
+    if (current) {
+      const summary = await engine.syncOnce();
+      const report = syncCycleReport(summary, config.filesOnDemand);
+      console.log(nativeCanonicalJson(report));
+      if (once) assertOneShotSyncComplete(report);
+    }
+    if (!once) await wait(Number(config.scanIntervalMs) || 5000);
+  } while (!once);
 }
 
 function args(argv, strict = false) {
@@ -567,14 +591,9 @@ async function start(options = {}) {
     return engine;
   }
   const once = options.once === true || options.once === "true";
-  do {
-    tightenTrustedDevicePolicy(config, normalizeTrustedDevicePolicy(readPrivateV2Config(configPath)));
-    const summary = await engine.syncOnce();
-    const report = syncCycleReport(summary, config.filesOnDemand);
-    console.log(nativeCanonicalJson(report));
-    if (once) assertOneShotSyncComplete(report);
-    if (!once) await new Promise((resolve) => setTimeout(resolve, Number(config.scanIntervalMs) || 5000));
-  } while (!once);
+  await runSyncCycles({ config, engine, once,
+    readPolicy: () => readPrivateV2Config(configPath),
+    wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
   return engine;
 }
 
@@ -837,4 +856,4 @@ module.exports = { args, fileKeyResolver, normalizeTrustedDevicePolicy,
   trustedAtomicBatchWitnessOptions, assertPinnedStrictLocalDeviceIdentity,
   syncCycleReport, assertOneShotSyncComplete,
   start, history, resume, reviewPause, readResumeCredentials, previewPlan, readHistoricalRestorePlanInput,
-  tightenTrustedDevicePolicy };
+  runSyncCycles, tightenTrustedDevicePolicy };

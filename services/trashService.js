@@ -1326,6 +1326,9 @@ function ownedVersionNames(item, loaders) {
       && !/[\\/]/.test(name) && name !== item.originalFileName);
   if (!names.length) return [];
   const prefix = `${item.originalFolderId || "root"}/`;
+  // The trashed file's own history stays behind in the catalog; it claims these
+  // names only when a new file has taken its place.
+  const staleKey = hasLiveReplacement(item, loaders) ? null : `${prefix}${item.originalFileName}`;
   // Compared without case: on Windows both spellings are the same file.
   const claimed = new Set();
   const claim = (name) => claimed.add(safeName(name).toLowerCase());
@@ -1333,12 +1336,35 @@ function ownedVersionNames(item, loaders) {
     if (key.startsWith(prefix)) claim(key.slice(prefix.length));
   }
   for (const [key, history] of Object.entries(loaders.loadFileVersions({ strict: true }))) {
-    if (!key.startsWith(prefix)) continue;
+    if (!key.startsWith(prefix) || key === staleKey) continue;
     const versions = history?.versions ?? [];
     if (!Array.isArray(versions)) throw new Error("Version history has an invalid shape");
     for (const version of versions) claim(version?.storedAs);
   }
+  // Another restorable item (same folder) may carry these names in its snapshot.
+  for (const other of trashRepository.listTrashItems({ status: "*" })) {
+    if (other.id === item.id || !["trashed", "move_pending"].includes(other.status)
+      || `${other.originalFolderId || "root"}/` !== prefix) continue;
+    for (const version of other.restoreMetadata?.versions?.versions || []) claim(version?.storedAs);
+  }
   return names.filter((name) => !claimed.has(name.toLowerCase()));
+}
+
+function hasLiveReplacement(item, loaders) {
+  const folderId = item.originalFolderId || "root";
+  const name = safeName(item.originalFileName);
+  return Boolean(loaders.loadFilePermissions({ strict: true })[`${folderId}/${name}`])
+    || lstatIfPresentSync(resolveRuntimePath("uploads", folderId === "root" ? "" : folderId, name)) !== null;
+}
+
+function removeStaleVersionHistory(item, loaders) {
+  if (!item.restoreMetadata?.versions?.versions?.length || typeof loaders.loadFileVersions !== "function"
+    || hasLiveReplacement(item, loaders)) return;
+  const key = `${item.originalFolderId || "root"}/${item.originalFileName}`;
+  const entries = loaders.loadFileVersions({ strict: true });
+  if (!entries[key]) return;
+  delete entries[key];
+  loaders.saveFileVersions(entries);
 }
 
 function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) {
@@ -1383,6 +1409,7 @@ function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) 
   if (item.itemType === "file") {
     const uploadDir = resolveRuntimePath("uploads", item.originalFolderId === "root" ? "" : item.originalFolderId);
     for (const name of versionNames) fs.rmSync(path.join(uploadDir, name), { force: true });
+    removeStaleVersionHistory(item, loaders);
   } else if (item.itemType === "folder") {
     if (!originalFolderIsPresent) {
       removeFolderMetadata({ folderId: item.originalFolderId, loaders });

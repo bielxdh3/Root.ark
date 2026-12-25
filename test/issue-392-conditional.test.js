@@ -14,7 +14,10 @@ process.env.DB_ENABLED = "false";
 const trashService = require("../services/trashService");
 const { createCloudStorage } = require("../services/cloudStorage");
 const { getLoginSecurityState } = require("../src/services/loginProtection");
-const { tightenTrustedDevicePolicy } = require("../sync-client/rootark-sync-v2");
+const { runSyncCycles, tightenTrustedDevicePolicy } = require("../sync-client/rootark-sync-v2");
+const spki = () => require("node:crypto").generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64url");
+const keyA = spki();
+const keyB = spki();
 
 test.after(() => {
   process.chdir(originalCwd);
@@ -135,16 +138,87 @@ test("cloud trash deletion uses the same version ownership check", () => {
 });
 
 test("a running sync client adopts later revocations and never restores trust", () => {
-  const config = { revokedDeviceIds: ["old"], trustedDevicePublicKeys: { a: "key-a", b: "key-b" } };
-  tightenTrustedDevicePolicy(config, {
-    revokedDeviceIds: ["a"], trustedDevicePublicKeys: { a: "key-a", c: "key-c" },
-  });
+  const config = { revokedDeviceIds: ["old"], trustedDevicePublicKeys: { a: keyA, b: keyB } };
+  tightenTrustedDevicePolicy(config, { revokedDeviceIds: ["a"], trustedDevicePublicKeys: { a: keyA, c: keyB } });
   assert.deepEqual([...config.revokedDeviceIds], ["old", "a"]);
-  assert.deepEqual({ ...config.trustedDevicePublicKeys }, { a: "key-a" });
+  assert.deepEqual({ ...config.trustedDevicePublicKeys }, { a: keyA });
+  assert.notEqual(config.deviceRevoked, true);
 
-  const source = fs.readFileSync(path.join(__dirname, "..", "sync-client", "rootark-sync-v2.js"), "utf8");
-  assert.match(source, /tightenTrustedDevicePolicy\(config,\s*normalizeTrustedDevicePolicy\(readPrivateV2Config\(configPath\)\)\);\s*const summary = await engine\.syncOnce\(\)/);
+  tightenTrustedDevicePolicy(config, { revokedDeviceIds: [], trustedDevicePublicKeys: { a: keyA }, deviceRevoked: true });
+  assert.equal(config.deviceRevoked, true);
+  tightenTrustedDevicePolicy(config, { revokedDeviceIds: [], trustedDevicePublicKeys: { a: keyA } });
+  assert.equal(config.deviceRevoked, true);
 });
+
+async function cycles(reads, once = false) {
+  const config = { revokedDeviceIds: [], trustedDevicePublicKeys: { a: keyA } };
+  const seen = [];
+  const stop = new Error("stop");
+  let waits = 0;
+  await assert.rejects(runSyncCycles({
+    config, once,
+    engine: { syncOnce: async () => { seen.push(config.deviceRevoked === true); return { pushed: 0, pulled: 0, conflicts: [], offline: false }; } },
+    readPolicy: () => { const next = reads.shift(); if (next instanceof Error) throw next; return next; },
+    wait: async () => { waits += 1; if (!reads.length) throw stop; },
+  }));
+  return { seen, waits };
+}
+
+test("a config rewritten mid-read skips that cycle and is read again", async () => {
+  const policy = { revokedDeviceIds: [], trustedDevicePublicKeys: { a: keyA } };
+  const result = await cycles([policy, new Error("unsafe config"), { ...policy, deviceRevoked: true }]);
+  assert.deepEqual(result, { seen: [false, true], waits: 3 });
+  const oneShot = await cycles([new Error("unsafe config")], true);
+  assert.deepEqual(oneShot, { seen: [], waits: 0 });
+});
+
+test("trashing and purging a file removes its own stored versions", () => {
+  const folder = { id: "e2e", name: "End to end", uploadDir: path.resolve("uploads", "e2e") };
+  fs.mkdirSync(folder.uploadDir, { recursive: true });
+  const at = (name) => path.join(folder.uploadDir, name);
+  for (const name of ["plan.txt", "plan.txt.v1", "plan.txt.v2"]) fs.writeFileSync(at(name), name);
+  const history = { versions: ["plan.txt.v1", "plan.txt.v2", "plan.txt"].map((storedAs, index) => ({ version: index + 1, storedAs })) };
+  const loaders = memoryLoaders({ fileVersions: { "e2e/plan.txt": history }, filePermissions: { "e2e/plan.txt": { owner: "tester" } } });
+  const item = trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+  trashService.permanentlyDelete({ item, deletedBy: "tester", loaders });
+  assert.equal(fs.existsSync(at("plan.txt.v1")), false);
+  assert.equal(fs.existsSync(at("plan.txt.v2")), false);
+  assert.equal(loaders.state.fileVersions["e2e/plan.txt"], undefined);
+});
+
+test("purge keeps versions that a replacement or another trashed item still needs", () => {
+  const folder = { id: "kept", name: "Kept", uploadDir: path.resolve("uploads", "kept") };
+  fs.mkdirSync(folder.uploadDir, { recursive: true });
+  const at = (name) => path.join(folder.uploadDir, name);
+  const history = { versions: [{ version: 1, storedAs: "memo.txt.v1" }, { version: 2, storedAs: "memo.txt" }] };
+  const loaders = memoryLoaders({ fileVersions: { "kept/memo.txt": history }, filePermissions: { "kept/memo.txt": { owner: "tester" } } });
+  fs.writeFileSync(at("memo.txt.v1"), "v1");
+  const trash = () => {
+    fs.writeFileSync(at("memo.txt"), "current");
+    return trashService.moveFileToTrash({ folder, fileName: "memo.txt", deletedBy: "tester", loaders });
+  };
+  const first = trash();
+  const second = trash();
+  trashService.permanentlyDelete({ item: first, deletedBy: "tester", loaders });
+  assert.equal(fs.existsSync(at("memo.txt.v1")), true, "the second trashed item still cites it");
+
+  fs.writeFileSync(at("memo.txt"), "replacement");
+  loaders.state.fileVersions["kept/memo.txt"] = history;
+  trashService.permanentlyDelete({ item: second, deletedBy: "tester", loaders });
+  assert.equal(fs.existsSync(at("memo.txt.v1")), true, "the live replacement still cites it");
+  assert.ok(loaders.state.fileVersions["kept/memo.txt"]);
+});
+
+function memoryLoaders(initial) {
+  const state = { folders: [], filePermissions: {}, fileExpirations: {}, fileVersions: {}, encryptedFiles: {}, publicLinks: {}, ...structuredClone(initial) };
+  const loaders = { state };
+  for (const name of Object.keys(state)) {
+    const suffix = name[0].toUpperCase() + name.slice(1);
+    loaders[`load${suffix}`] = () => structuredClone(state[name]);
+    loaders[`save${suffix}`] = (entries) => { state[name] = structuredClone(entries); };
+  }
+  return loaders;
+}
 
 function trashedFile(id, storedNames) {
   const relative = path.join("files", id, "report.txt");
