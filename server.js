@@ -13687,6 +13687,9 @@ registerTrashRoutes(app, {
   runCloudFolderLifecycleMutation,
   rootFolderId: ROOT_FOLDER_ID,
   serializeTrashItemForUser,
+  listCloudFiles,
+  downloadFileFromCloud,
+  uploadFileToCloud,
   trashRepository,
   trashService,
 });

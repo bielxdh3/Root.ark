@@ -187,25 +187,29 @@ test("trashing and purging a file removes its own stored versions", () => {
 });
 
 test("purge keeps versions that a replacement or another trashed item still needs", () => {
-  const folder = { id: "kept", name: "Kept", uploadDir: path.resolve("uploads", "kept") };
-  fs.mkdirSync(folder.uploadDir, { recursive: true });
-  const at = (name) => path.join(folder.uploadDir, name);
-  const history = { versions: [{ version: 1, storedAs: "memo.txt.v1" }, { version: 2, storedAs: "memo.txt" }] };
-  const loaders = memoryLoaders({ fileVersions: { "kept/memo.txt": history }, filePermissions: { "kept/memo.txt": { owner: "tester" } } });
-  fs.writeFileSync(at("memo.txt.v1"), "v1");
-  const trash = () => {
-    fs.writeFileSync(at("memo.txt"), "current");
-    return trashService.moveFileToTrash({ folder, fileName: "memo.txt", deletedBy: "tester", loaders });
+  const directory = path.resolve("uploads", "kept");
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, "memo.txt.v1"), "v1");
+  const versions = history("memo.txt.v1", "memo.txt");
+  // Items already in the trash in the earlier format: versions stayed in uploads.
+  const legacy = (id) => {
+    const relative = path.posix.join("files", id, "memo.txt");
+    fs.mkdirSync(path.dirname(path.resolve("data", "trash", relative)), { recursive: true });
+    fs.writeFileSync(path.resolve("data", "trash", relative), "current");
+    return require("../repositories/trashRepository").saveTrashItem({
+      id, itemType: "file", originalFolderId: "kept", originalFileName: "memo.txt", trashPath: relative, restoreMetadata: { versions }, status: "trashed",
+    });
   };
-  const first = trash();
-  const second = trash();
+  const first = legacy("a1a1a1a1-a1a1-41a1-81a1-a1a1a1a1a1a1");
+  const second = legacy("b2b2b2b2-b2b2-42b2-82b2-b2b2b2b2b2b2");
+  const loaders = memoryLoaders({});
   trashService.permanentlyDelete({ item: first, deletedBy: "tester", loaders });
-  assert.equal(fs.existsSync(at("memo.txt.v1")), true, "the second trashed item still cites it");
+  assert.equal(fs.existsSync(path.join(directory, "memo.txt.v1")), true, "the second trashed item still cites it");
 
-  fs.writeFileSync(at("memo.txt"), "replacement");
-  loaders.state.fileVersions["kept/memo.txt"] = history;
+  fs.writeFileSync(path.join(directory, "memo.txt"), "replacement");
+  loaders.state.fileVersions["kept/memo.txt"] = versions;
   trashService.permanentlyDelete({ item: second, deletedBy: "tester", loaders });
-  assert.equal(fs.existsSync(at("memo.txt.v1")), true, "the live replacement still cites it");
+  assert.equal(fs.existsSync(path.join(directory, "memo.txt.v1")), true, "the live replacement still cites it");
   assert.ok(loaders.state.fileVersions["kept/memo.txt"]);
 });
 
@@ -391,6 +395,7 @@ test("a purge that fails after deleting bytes stays unrestorable and can be repe
   for (const name of ["log.txt", "log.txt.v1"]) fs.writeFileSync(path.join(folder.uploadDir, name), name);
   const loaders = memoryLoaders({ fileVersions: { "retry/log.txt": history("log.txt.v1", "log.txt") } });
   const item = trashService.moveFileToTrash({ folder, fileName: "log.txt", deletedBy: "tester", loaders });
+  loaders.state.fileVersions["retry/log.txt"] = history("log.txt.v1", "log.txt");
   const save = loaders.saveFileVersions;
   loaders.saveFileVersions = () => { throw new Error("catalog write failed"); };
   assert.throws(() => trashService.permanentlyDelete({ item, deletedBy: "tester", loaders }), /catalog write failed/);
@@ -495,5 +500,122 @@ test("a folder purge keeps the cloud objects that trashed files still need", asy
 test("a folder purge deletes nothing when a claim source cannot be read", async () => {
   await withTrashRegistry("{broken", async () => {
     await assert.rejects(purgeFolderInCloud(emptyLoaders()), /malformed/);
+  });
+});
+
+function folderWithHistory(folderId) {
+  const folder = { id: folderId, name: folderId, uploadDir: path.resolve("uploads", folderId), tempDir: path.resolve("temp", folderId) };
+  fs.mkdirSync(folder.uploadDir, { recursive: true });
+  fs.writeFileSync(path.join(folder.uploadDir, "plan.txt"), "three");
+  fs.writeFileSync(path.join(folder.uploadDir, "plan.txt.v1"), "one");
+  fs.writeFileSync(path.join(folder.uploadDir, "plan.txt.v2"), "two");
+  const versions = { versions: ["plan.txt.v1", "plan.txt.v2", "plan.txt"].map((storedAs, index) => ({ version: index + 1, storedAs })) };
+  const loaders = memoryLoaders({ folders: [folder], fileVersions: { [`${folderId}/plan.txt`]: versions }, filePermissions: { [`${folderId}/plan.txt`]: { owner: "tester" } } });
+  return { folder, loaders };
+}
+
+function rootFolder() {
+  const folder = { id: "root", name: "root", uploadDir: path.resolve("uploads") };
+  fs.mkdirSync(folder.uploadDir, { recursive: true });
+  for (const name of ["plan.txt", "plan.txt.v1", "plan.txt.v2"]) fs.writeFileSync(path.join(folder.uploadDir, name), "occupied");
+  return folder;
+}
+
+function assertRestored(loaders, restored) {
+  const name = restored.metadata.restoredName;
+  assert.notEqual(name, "plan.txt");
+  const versions = loaders.state.fileVersions[`root/${name}`].versions;
+  assert.deepEqual(versions.map((v) => fs.readFileSync(path.resolve("uploads", v.storedAs), "utf8")), ["one", "two", "three"]);
+  for (const occupied of ["plan.txt", "plan.txt.v1", "plan.txt.v2"]) {
+    assert.equal(fs.readFileSync(path.resolve("uploads", occupied), "utf8"), "occupied");
+  }
+}
+
+// An item trashed in the earlier format: the versions stay in the folder.
+function trashLegacy(folder, loaders) {
+  const id = require("node:crypto").randomUUID();
+  const relative = path.posix.join("files", id, "plan.txt");
+  fs.mkdirSync(path.dirname(path.resolve("data", "trash", relative)), { recursive: true });
+  fs.renameSync(path.join(folder.uploadDir, "plan.txt"), path.resolve("data", "trash", relative));
+  const versions = loaders.state.fileVersions[`${folder.id}/plan.txt`];
+  delete loaders.state.fileVersions[`${folder.id}/plan.txt`];
+  delete loaders.state.filePermissions[`${folder.id}/plan.txt`];
+  return require("../repositories/trashRepository").saveTrashItem({
+    id, itemType: "file", originalFolderId: folder.id, originalFileName: "plan.txt", trashPath: relative, restoreMetadata: { versions }, status: "trashed",
+  });
+}
+
+for (const [format, trashFile] of [
+  ["current", (folder, loaders) => trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders })],
+  ["earlier", trashLegacy],
+]) {
+  test(`${format} format: delete file, delete folder, purge folder, restore file`, () => {
+    withTrashRegistry([], () => {
+      const { folder, loaders } = folderWithHistory(`purge-${format}`);
+      const item = trashFile(folder, loaders);
+      const folderItem = trashService.moveFolderToTrash({ folder, deletedBy: "tester", loaders });
+      trashService.permanentlyDelete({ item: folderItem, deletedBy: "tester", loaders });
+      const restored = trashService.restoreFile({ item, folder: rootFolder(), restoredBy: "tester", loaders });
+      assertRestored(loaders, restored);
+    });
+  });
+
+  test(`${format} format: restore while the folder is still in the trash`, () => {
+    withTrashRegistry([], () => {
+      const { folder, loaders } = folderWithHistory(`held-${format}`);
+      const item = trashFile(folder, loaders);
+      trashService.moveFolderToTrash({ folder, deletedBy: "tester", loaders });
+      assertRestored(loaders, trashService.restoreFile({ item, folder: rootFolder(), restoredBy: "tester", loaders }));
+    });
+  });
+}
+
+test("cloud: versions that exist only at the provider follow the file to its new folder", async () => {
+  await withTrashRegistry([], async () => {
+    const { folder, loaders } = folderWithHistory("cloudy");
+    const cloud = new Map(["plan.txt", "plan.txt.v1", "plan.txt.v2"].map((name) => [`cloudy/${name}`, fs.readFileSync(path.join(folder.uploadDir, name), "utf8")]));
+    fs.rmSync(path.join(folder.uploadDir, "plan.txt.v1"));
+    fs.rmSync(path.join(folder.uploadDir, "plan.txt.v2"));
+    const item = trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+    const folderItem = trashService.moveFolderToTrash({ folder, deletedBy: "tester", loaders });
+    trashService.permanentlyDelete({ item: folderItem, deletedBy: "tester", loaders });
+    const kept = trashService.claimedFolderNames(folderItem, loaders);
+    for (const key of [...cloud.keys()]) if (!kept.has(key.split("/")[1])) cloud.delete(key);
+    assert.equal(cloud.size, 3);
+
+    await trashService.hydrateTrashedVersions(item, {
+      list: async (folderId) => [...cloud.keys()].filter((key) => key.startsWith(`${folderId}/`)).map((key) => ({ name: key.split("/")[1] })),
+      download: async (folderId, name, target) => { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, cloud.get(`${folderId}/${name}`)); },
+    });
+    const root = rootFolder();
+    const restored = trashService.restoreFile({ item, folder: root, restoredBy: "tester", loaders });
+    assertRestored(loaders, restored);
+    await trashService.publishRestoredFile(restored, root, loaders, async (source, folderId, name) => cloud.set(`${folderId}/${name}`, fs.readFileSync(source, "utf8")));
+    const versions = loaders.state.fileVersions[`root/${restored.metadata.restoredName}`].versions;
+    assert.deepEqual(versions.map((v) => cloud.get(`root/${v.storedAs}`)), ["one", "two", "three"]);
+  });
+});
+
+test("a purge intent is only recorded for items still in the trash", () => {
+  withTrashRegistry([], () => {
+    for (const [id, itemType] of [["c3c3c3c3-c3c3-43c3-83c3-c3c3c3c3c3c3", "file"], ["d4d4d4d4-d4d4-44d4-84d4-d4d4d4d4d4d4", "folder"]]) {
+      const trashPath = path.posix.join(`${itemType}s`, id, ...(itemType === "file" ? ["x.txt"] : []));
+      const item = require("../repositories/trashRepository").saveTrashItem({
+        id, itemType, originalFolderId: itemType === "file" ? "root" : "gone", originalFileName: "x.txt", trashPath, status: "remote_delete_pending",
+      });
+      const done = trashService.permanentlyDelete({ item, deletedBy: "tester", loaders: memoryLoaders({}) });
+      assert.equal(done.status, "permanently_deleted");
+    }
+  });
+});
+
+test("restoring in place gives the trashed file its versions back", () => {
+  withTrashRegistry([], () => {
+    const { folder, loaders } = folderWithHistory("in-place");
+    const item = trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+    assert.equal(fs.existsSync(path.join(folder.uploadDir, "plan.txt.v1")), false);
+    trashService.restoreFile({ item, folder, restoredBy: "tester", loaders });
+    assert.deepEqual(["plan.txt.v1", "plan.txt.v2", "plan.txt"].map((name) => fs.readFileSync(path.join(folder.uploadDir, name), "utf8")), ["one", "two", "three"]);
+    assert.equal(fs.existsSync(path.resolve("data", "trash", "file-versions", item.id)), false);
   });
 });

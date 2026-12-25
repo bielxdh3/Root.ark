@@ -29,6 +29,9 @@ function registerTrashRoutes(app, context) {
     serializeTrashItemForUser,
     trashRepository,
     trashService,
+    listCloudFiles,
+    downloadFileFromCloud,
+    uploadFileToCloud,
   } = context;
 
   const listVisibleItems = () => trashRepository.listTrashItems({ status: "*" })
@@ -99,12 +102,27 @@ function registerTrashRoutes(app, context) {
       if (currentItem.itemType === "file") {
         const folder = getFolderById(currentItem.originalFolderId) || getFolderById(rootFolderId);
         const paths = ensureFolderDirectories(folder.id);
+        const destination = { ...folder, ...paths };
+        if (isCloudStorageEnabled()) {
+          await trashService.hydrateTrashedVersions(currentItem, {
+            list: (folderId) => listCloudFiles(folderId, "uploads"),
+            download: (folderId, name, target) => downloadFileFromCloud(folderId, name, target, "uploads"),
+          });
+        }
         restored = trashService.restoreFile({
           item: currentItem,
-          folder: { ...folder, ...paths },
+          folder: destination,
           restoredBy: req.user.username,
           loaders: getTrashLoaders(),
         });
+        if (isCloudStorageEnabled()) {
+          try {
+            await trashService.publishRestoredFile(restored, destination, getTrashLoaders(), (source, folderId, name) => uploadFileToCloud(source, folderId, name, "uploads"));
+          } catch (error) {
+            // The restore is done and local; the copy at the provider is what is missing.
+            auditLog("trash.restore.cloud_copy_failed", getAuditActor(req), { type: "trash", id }, "restore", "failure", { category: error.code || "provider_error" });
+          }
+        }
         auditLog("trash.file.restored", getAuditActor(req), { type: "trash", id }, "restored", "success", {
           originalFolderId: currentItem.originalFolderId,
           fileName: currentItem.originalFileName,
