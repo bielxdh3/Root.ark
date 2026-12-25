@@ -1864,7 +1864,9 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     let state = resumeFailures.get(username);
     if (state && now - state.windowStart >= RESUME_ATTEMPT_WINDOW_MS) { resumeFailures.delete(username); state = null; }
     if (state && state.count + state.pending >= RESUME_MAX_FAILED_ATTEMPTS) {
-      return { state: null, retryAfter: Math.ceil((state.windowStart + RESUME_ATTEMPT_WINDOW_MS - now) / 1000) };
+      const firstRejection = !state.lockoutAudited;
+      state.lockoutAudited = true;
+      return { state: null, retryAfter: Math.ceil((state.windowStart + RESUME_ATTEMPT_WINDOW_MS - now) / 1000), firstRejection };
     }
     if (!state) {
       if (resumeFailures.size >= RESUME_TRACKED_USERS_MAX) resumeFailures.delete(resumeFailures.keys().next().value);
@@ -2319,6 +2321,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     // Reserve synchronously (no await since the limit check): concurrent requests see this reservation.
     const reservation = reserveResumeAttempt(username);
     if (reservation.retryAfter) {
+      if (reservation.firstRejection) audit("sync.device.resume.failed", req, deviceId, "resume", "failure", { reason: "rate_limited" });
       res.setHeader("Retry-After", String(reservation.retryAfter));
       return errorResponse(res, 429, "Too many failed re-authentication attempts");
     }

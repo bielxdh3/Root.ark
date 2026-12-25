@@ -898,10 +898,17 @@ test("issue 67 resume: re-authentication is required and the paused device canno
 test("issue 67 resume: five wrong passwords in 15 minutes lock resume for the user", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-limit-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
-  const { port } = await startServer(t, { storagePath: path.join(dir, "objects.json"), burstGuard: createSyncBurstGuard({ env: {} }) });
+  const auditEvents = [];
+  const { port } = await startServer(t, { storagePath: path.join(dir, "objects.json"), burstGuard: createSyncBurstGuard({ env: {} }), auditEvents });
   for (let i = 0; i < 5; i += 1) assert.equal((await resumeRequest(port, { password: "wrong" })).status, 401);
   const limited = await resumeRequest(port, { password: PASSWORD });
   assert.equal(limited.status, 429);
+  assert.equal((await resumeRequest(port, { password: PASSWORD })).status, 429);
+  const lockouts = auditEvents.filter((event) => event.details?.reason === "rate_limited");
+  assert.equal(lockouts.length, 1, "the lockout is audited once per window");
+  assert.equal(lockouts[0].eventType, "sync.device.resume.failed");
+  assert.equal(lockouts[0].result, "failure");
+  assert.equal(JSON.stringify(auditEvents).includes(PASSWORD), false);
 });
 
 test("issue 67 resume: parallel wrong passwords start at most five password checks", async (t) => {

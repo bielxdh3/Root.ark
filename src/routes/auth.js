@@ -413,23 +413,36 @@ function registerAuthRoutes(app, context) {
     let users = loadUsers();
     let user = users.find((entry) => entry.username === req.user.username);
     if (!user || user.totpEnabled) return sensitiveAuthResponse(res).status(409).json({ error: "2FA ja configurado." });
+    const auditEnrollmentFailure = (reason) => auditLog("auth.2fa.enrollment.failed", getAuditActor(req), { type: "user", id: req.user.username }, "started", "failure", { reason });
     // An enrollment token is issued right after the password check; a regular session must prove the password again.
     if (!req.user.enrollmentOnly) {
       const password = String(req.body?.password || "");
       if (!password) return genericTotpFailure(res);
       // Same guess limits as the login form.
       const security = getLoginSecurityState(req, user.username, getAuditActor);
-      if (getLoginRejection(security)) return genericTotpFailure(res, 429);
+      const rejection = getLoginRejection(security);
+      if (rejection) {
+        auditEnrollmentFailure(rejection.reason);
+        return genericTotpFailure(res, 429);
+      }
       const reservation = reserveLoginAttempt(security);
       const verifiedHash = user.password;
       const verifiedVersion = user.sessionVersion || 0;
       let passwordOk = false;
       try { passwordOk = await bcrypt.compare(password, verifiedHash || DUMMY_PASSWORD_HASH); } catch { passwordOk = false; }
       if (passwordOk) reservation.success();
-      else reservation.failure();
+      else {
+        reservation.failure();
+        const blocked = [security.ipState, security.usernameState].some((state) => state?.blockedUntil > security.now);
+        auditEnrollmentFailure(blocked ? "block_threshold" : "invalid_credentials");
+      }
       users = loadUsers();
       user = users.find((entry) => entry.username === req.user.username);
-      if (!passwordOk || !user || user.disabled || user.totpEnabled || user.password !== verifiedHash || (user.sessionVersion || 0) !== verifiedVersion) return genericTotpFailure(res);
+      if (!passwordOk) return genericTotpFailure(res);
+      if (!user || user.disabled || user.totpEnabled || user.password !== verifiedHash || (user.sessionVersion || 0) !== verifiedVersion) {
+        auditEnrollmentFailure("reauthentication_failed");
+        return genericTotpFailure(res);
+      }
     }
     try {
       const secret = generateSecret();
@@ -490,19 +503,29 @@ function registerAuthRoutes(app, context) {
   app.post("/auth/2fa/disable", authRouteRateLimit, sessionRateLimit, authenticate, async (req, res) => {
     let users = loadUsers();
     let user = users.find((entry) => entry.username === req.user.username);
-    if (!verificationRateLimit(req, user?.username)) return genericTotpFailure(res, 429);
+    const auditDisableFailure = (reason) => auditLog("auth.2fa.disable.failed", getAuditActor(req), { type: "user", id: req.user.username }, "disabled", "failure", { reason });
+    if (!verificationRateLimit(req, user?.username, () => auditDisableFailure("rate_limited"))) return genericTotpFailure(res, 429);
     const verifiedHash = user?.password;
     const verifiedVersion = user?.sessionVersion || 0;
     let passwordOk = false;
     try { passwordOk = await bcrypt.compare(String(req.body?.password || ""), user?.password || DUMMY_PASSWORD_HASH); } catch { passwordOk = false; }
-    if (!user?.totpEnabled || !passwordOk) return genericTotpFailure(res);
+    if (!user?.totpEnabled || !passwordOk) {
+      auditDisableFailure("reauthentication_failed");
+      return genericTotpFailure(res);
+    }
     try {
       const key = totpKey();
       const proof = await consumeTotpProof(user, req.body?.code, key);
-      if (!proof) return genericTotpFailure(res);
+      if (!proof) {
+        auditDisableFailure("invalid_proof");
+        return genericTotpFailure(res);
+      }
       const freshUsers = loadUsers();
       const freshUser = freshUsers.find((entry) => entry.username === user.username);
-      if (!freshUser?.totpEnabled || freshUser.disabled || freshUser.password !== verifiedHash || (freshUser.sessionVersion || 0) !== verifiedVersion || !commitTotpProof(freshUser, proof)) return genericTotpFailure(res);
+      if (!freshUser?.totpEnabled || freshUser.disabled || freshUser.password !== verifiedHash || (freshUser.sessionVersion || 0) !== verifiedVersion || !commitTotpProof(freshUser, proof)) {
+        auditDisableFailure("reauthentication_failed");
+        return genericTotpFailure(res);
+      }
       user = freshUser;
       users = freshUsers;
       user.totpEnabled = false;
@@ -534,7 +557,9 @@ function registerAuthRoutes(app, context) {
     if (outranksActor(actor, user, normalizeUserPermissions)) return sensitiveAuthResponse(res).status(403).json(outranked);
     const totpPolicy = getRuntimeTotpPolicy(res);
     if (!totpPolicy) return;
-    if (!verificationRateLimit(req, actor?.username)) return genericTotpFailure(res, 429);
+    if (!verificationRateLimit(req, actor?.username, () => {
+      auditLog("auth.2fa.admin_reset", getAuditActor(req), { type: "user", id: user.username }, "reset", "failure", { reason: "rate_limited" });
+    })) return genericTotpFailure(res, 429);
     const actorVersion = actor?.sessionVersion || 0;
     let proof;
     try { proof = await requireAdminReauthentication(actor, req.body, actor?.totpEnabled ? totpKey() : null, bcrypt); } catch { proof = null; }

@@ -600,3 +600,63 @@ test("repeated wrong passwords on enrollment are throttled like login attempts",
   assert.deepEqual(codes, [401, 401, 429]);
   assert.equal(harness.users[0].totpPendingSecret, undefined);
 });
+
+function assertNoSecretsAudited(events, ...secrets) {
+  const serialized = JSON.stringify(events);
+  for (const secret of secrets) assert.equal(serialized.includes(secret), false);
+}
+
+const auditedAs = (events, type) => events
+  .filter(([eventType, , , , result]) => eventType === type && result === "failure")
+  .map((event) => event[5].reason);
+
+test("rejected passwords and blocks on 2FA enrollment are audited", async () => {
+  const account = user("enroll-audit");
+  const harness = createHarness([account]);
+  const wrongPassword = `${RANDOM_TEST_PASSWORD_1}x`;
+  for (let index = 0; index < 3; index += 1) {
+    await harness.call("POST", "/auth/2fa/enroll", { password: wrongPassword }, account.username);
+  }
+
+  const reasons = auditedAs(harness.events, "auth.2fa.enrollment.failed");
+  assert.equal(reasons.length, 3);
+  assert.deepEqual(reasons.slice(0, 2), ["invalid_credentials", "invalid_credentials"]);
+  assert.match(reasons[2], /^(blocked|rate_limit|progressive_delay)$/);
+  assertNoSecretsAudited(harness.events, wrongPassword, RANDOM_TEST_PASSWORD_1);
+});
+
+test("rejected re-authentication and throttling on 2FA disable are audited", async () => {
+  const account = user("disable-audit");
+  const harness = createHarness([account]);
+  account.totpEnabled = true;
+  account.totpSecret = encryptSecret(generateSecret(), harness.key, `Root.ark/TOTP/${account.username}`);
+  const wrongPassword = `${RANDOM_TEST_PASSWORD_1}x`;
+  const wrongCode = "not-a-code";
+
+  await harness.call("POST", "/auth/2fa/disable", { password: wrongPassword, code: wrongCode }, account.username);
+  await harness.call("POST", "/auth/2fa/disable", { password: RANDOM_TEST_PASSWORD_1, code: wrongCode }, account.username);
+  assert.deepEqual(auditedAs(harness.events, "auth.2fa.disable.failed"), ["reauthentication_failed", "invalid_proof"]);
+
+  let last;
+  for (let index = 0; index < 12; index += 1) {
+    last = await harness.call("POST", "/auth/2fa/disable", { password: wrongPassword }, account.username);
+  }
+  assert.equal(last.code, 429);
+  assert.equal(auditedAs(harness.events, "auth.2fa.disable.failed").filter((reason) => reason === "rate_limited").length, 1);
+  assertNoSecretsAudited(harness.events, wrongPassword, wrongCode, RANDOM_TEST_PASSWORD_1);
+});
+
+test("throttled admin 2FA reset is audited once", async () => {
+  const admin = user("reset-audit-admin", "admin");
+  const target = user("alice");
+  const harness = createHarness([admin, target]);
+  const wrongPassword = `${RANDOM_TEST_PASSWORD_1}x`;
+  let last;
+  for (let index = 0; index < 13; index += 1) {
+    last = await harness.call("POST", "/users/:username/2fa/reset", { password: wrongPassword }, admin.username);
+  }
+
+  assert.equal(last.code, 429);
+  assert.equal(auditedAs(harness.events, "auth.2fa.admin_reset").filter((reason) => reason === "rate_limited").length, 1);
+  assertNoSecretsAudited(harness.events, wrongPassword);
+});
