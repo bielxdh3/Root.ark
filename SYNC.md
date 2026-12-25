@@ -448,6 +448,17 @@ Limitacoes: exclusoes sao controladas pela configuracao; nao ha placeholder nati
 
 Ative `"filesOnDemand": true` na configuracao privada do sync v2. Em `start`, o cliente consulta apenas paginas de metadados (`GET /sync/v1/objects?view=metadata`, ate 64 itens/pagina) e informa `available`, sem baixar ciphertext de todos os arquivos. O inventario remoto e **apenas informativo** e nao autoriza gravar um arquivo ou persistir pins locais. `selectedPaths` e `excludedPaths` continuam valendo.
 
+**Antes de usar este modo, compile o addon nativo.** Ele nunca e compilado durante
+a execucao. Em uma maquina confiavel, rode uma vez:
+
+```powershell
+npm run build:native
+```
+
+Com `filesOnDemand: true`, o cliente abre a sessao nativa antes de qualquer acao.
+Sem o binario, `start`, `browse`, `hydrate`, `evict`, `pin`, `unpin` e `status`
+falham com `root_session_native_unavailable`, inclusive as que apenas leem.
+
 Para listar e baixar um arquivo especifico, use:
 
 ```powershell
@@ -474,8 +485,8 @@ criptografica, mas **antes** de `journal.observeAdmission`, criar conteudo
 inbound, diretorios da carga, temporarios de publicacao, `stageExisting` ou
 `rename` JS da carga. O lock cooperativo da raiz e sua admissao podem ter
 feito I/O de controle anteriormente; S0 **nao** promete ausencia total de I/O
-nem protege esse lock contra escritores hostis. Inventario consultivo e
-`browse` continuam disponiveis. `hydrate`, `pin` que exija hidratacao e
+nem protege esse lock contra escritores hostis. Com o addon compilado,
+o inventario consultivo e `browse` continuam disponiveis. `hydrate`, `pin` que exija hidratacao e
 aplicacao de mutacoes remotas selecionadas ficam indisponiveis; a manutencao
 de metadados remotos fora da selecao nao e uma publicacao local de carga.
 Nao existe fallback inseguro nem ativacao automatica de RootSession. O sync

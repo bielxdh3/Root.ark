@@ -260,13 +260,10 @@ function assertTrustedBuildDirectories(directories, labels = [], validationRoot 
 function findWindowsNodeCache() {
   const cacheRoot = path.join(process.env.LOCALAPPDATA || "", "node-gyp", "Cache");
   if (!fs.existsSync(cacheRoot)) return null;
-  const exact = process.versions.node;
-  const candidates = [exact, ...fs.readdirSync(cacheRoot).filter((v) => v !== exact).sort().reverse()];
-  for (const ver of candidates) {
-    const inc = path.join(cacheRoot, ver, "include", "node");
-    const lib = path.join(cacheRoot, ver, "x64", "node.lib");
-    if (fs.existsSync(path.join(inc, "node_api.h")) && fs.existsSync(lib)) return { inc, lib };
-  }
+  // Only the headers of the running Node version; never another cached one.
+  const inc = path.join(cacheRoot, process.versions.node, "include", "node");
+  const lib = path.join(cacheRoot, process.versions.node, "x64", "node.lib");
+  if (fs.existsSync(path.join(inc, "node_api.h")) && fs.existsSync(lib)) return { inc, lib };
   return null;
 }
 
@@ -363,4 +360,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { buildAddon, OUTPUT, assertTrustedBuildDirectories, configuredWindowsToolchain, guardDiscoveredWindowsToolchain, nodeGypInstallCommand, retryTimedOutInspection, inspectorFailureMessage, resolveWindowsRunnerWorkspaceRoot };
+module.exports = { buildAddon, findWindowsNodeCache, OUTPUT, assertTrustedBuildDirectories, configuredWindowsToolchain, guardDiscoveredWindowsToolchain, nodeGypInstallCommand, retryTimedOutInspection, inspectorFailureMessage, resolveWindowsRunnerWorkspaceRoot };
