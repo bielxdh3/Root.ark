@@ -735,3 +735,20 @@ test("throttled and concurrent 2FA confirmations are audited", async () => {
   assert.equal(auditedAs(harness.events, "auth.2fa.enrollment.failed").filter((reason) => reason === "rate_limited").length, 1);
   assertNoSecretsAudited(harness.events, secret, "not-a-code");
 });
+
+test("one user's lockout does not hide another user's on the same IP", async () => {
+  const first = user("same-ip-first", "admin");
+  const second = user("same-ip-second", "admin");
+  const harness = createHarness([first, second, user("alice")]);
+  for (const path of ["/auth/2fa/disable", "/auth/2fa/confirm", "/users/:username/2fa/reset"]) {
+    for (const actor of [first, second]) {
+      let last;
+      for (let index = 0; index < 11; index += 1) last = await harness.call("POST", path, { password: `${RANDOM_TEST_PASSWORD_1}x` }, actor.username);
+      assert.equal(last.code, 429);
+    }
+  }
+  for (const type of ["auth.2fa.disable.failed", "auth.2fa.enrollment.failed", "auth.2fa.admin_reset"]) {
+    const lockedOut = harness.events.filter((event) => event[0] === type && event[5].reason === "rate_limited").map((event) => event[1].username);
+    assert.deepEqual(lockedOut, [first.username, second.username], type);
+  }
+});

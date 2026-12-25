@@ -160,3 +160,26 @@ test("strict Sync ignores injected untrusted cutover adapters instead of trustin
     }
     assert.equal(log.length, 0, "no unbranded capability may invoke a legacy handler");
   });
+
+test("every refused resume leaves an audit record, including fence and account-store failures",
+  { timeout: 30_000 }, async (t) => {
+    const cases = [
+      ["strict fence", { legacyCutoverStrict: true }, "device-a", 503, "cutover_denied"],
+      ["account store failure", { loadUsers: () => { throw new Error("store down"); } }, "device-a", 500, "unavailable"],
+      ["oversized device id", {}, "d".repeat(600), 400, "invalid_device_id"],
+    ];
+    for (const [name, options, deviceId, status, reason] of cases) {
+      const events = [];
+      const f = await fixture(t, { ...options,
+        auditLog: (eventType, actor, target, action, result, details) => events.push({ eventType, result, details }) });
+      const data = JSON.stringify({ password: RANDOM_TEST_PASSWORD_1 });
+      const response = await fetch(`http://127.0.0.1:${f.port}/sync/v1/devices/${deviceId}/resume`, { method: "POST",
+        headers: { authorization: "Bearer " + f.token, "content-type": "application/json" }, body: data,
+        signal: AbortSignal.timeout(10_000) });
+      await response.text();
+      assert.equal(response.status, status, name);
+      assert.deepEqual(events.map((event) => [event.eventType, event.result, event.details.reason]),
+        [["sync.device.resume.failed", "failure", reason]], name);
+      assert.equal(JSON.stringify(events).includes(RANDOM_TEST_PASSWORD_1), false);
+    }
+  });

@@ -1770,7 +1770,22 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   const strictLegacyCutover = legacyCutoverStrict === true
     || (requestedStrict !== "" && requestedStrict !== "0" && requestedStrict !== "off");
   const fenceLegacySync = (operation, handler) => async (req, res) => {
-    if (!strictLegacyCutover) return handler(req, res);
+    // A refused resume is a refused re-authentication, wherever it is turned down.
+    const auditResumeRefusal = (reason) => {
+      if (operation === "resume") audit("sync.device.resume.failed", req, req.params.deviceId, "resume", "failure", { reason });
+    };
+    const deny = (status, message, extra) => {
+      auditResumeRefusal("cutover_denied");
+      return errorResponse(res, status, message, extra);
+    };
+    if (!strictLegacyCutover) {
+      try {
+        return await handler(req, res);
+      } catch (error) {
+        auditResumeRefusal("unavailable");
+        throw error;
+      }
+    }
     // This capability must be supplied ONLY by server bootstrap after it
     // verifies the immutable account-UUID mapping, owner-signed CURRENT
     // account-wide protected_enforced/migration head or a CURRENT authenticated
@@ -1791,7 +1806,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     } catch { /* uninstalled/unavailable external verifier is denial */ }
     const authorize = legacyCutoverFence?.withCurrentAccountLegacyPolicy;
     if (!authentic || typeof authorize !== "function") {
-      return errorResponse(res, 503, "ZK10 external cutover authority unavailable",
+      return deny(503, "ZK10 external cutover authority unavailable",
         { code: "ZK10_EXTERNAL_AUTHORITY_UNAVAILABLE" });
     }
     let invoked = false;
@@ -1831,7 +1846,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
         }
       });
       if (!invoked && !res.headersSent) {
-        return errorResponse(res, 503, "ZK10 cutover authorization was not established",
+        return deny(503, "ZK10 cutover authorization was not established",
           { code: "ZK10_EXTERNAL_AUTHORITY_UNAVAILABLE" });
       }
     } catch (error) {
@@ -1840,10 +1855,10 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       // protected cutover (403) from unknown/stale/unreachable authority (503).
       // An ordinary error is NEVER proof that an account was never enrolled.
       if (error?.code === "ZK10_LEGACY_ENFORCED") {
-        return errorResponse(res, 403, "Legacy Sync disabled by owner cutover",
+        return deny(403, "Legacy Sync disabled by owner cutover",
           { code: "ZK10_LEGACY_ENFORCED" });
       }
-      return errorResponse(res, 503, "ZK10 external cutover authority unavailable",
+      return deny(503, "ZK10 external cutover authority unavailable",
         { code: "ZK10_EXTERNAL_AUTHORITY_UNAVAILABLE" });
     }
   };
@@ -2313,7 +2328,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     lease?.assertActive();
     if (store.commitIndeterminate) return reject("unavailable", 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
     const deviceId = req.params.deviceId;
-    if (!deviceId || deviceId.length > MAX_DEVICE_ID_LENGTH) return errorResponse(res, 400, "Invalid sync device id");
+    if (!deviceId || deviceId.length > MAX_DEVICE_ID_LENGTH) return reject("invalid_device_id", 400, "Invalid sync device id");
     const username = req.user.username;
     const body = req.body && typeof req.body === "object" ? req.body : {};
     // Convenience check only, NOT a security boundary: the caller declares its device in the body, which a

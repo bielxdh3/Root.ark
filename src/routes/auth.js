@@ -142,7 +142,8 @@ function getRequestIp(req) {
   return String(resolveClientIp(req) || "unknown");
 }
 
-// The attempt budget is shared; the "already audited" marker is kept per operation.
+// The attempt budget is shared; the "already audited" marker is kept per operation and user, so
+// one lockout on a shared IP never hides another.
 function verificationRateLimit(req, username, operation, onFirstRejection) {
   const now = Date.now();
   const maxAttempts = Math.max(5, Math.min(100, Number(process.env.TOTP_CHALLENGE_MAX_ATTEMPTS) || 10));
@@ -152,8 +153,9 @@ function verificationRateLimit(req, username, operation, onFirstRejection) {
   const userState = username ? getChallengeRateState(verificationAttemptsByUsername, String(username).toLowerCase(), now) : null;
   const limitedStates = [ipState, userState].filter((state) => state?.attempts >= maxAttempts);
   if (limitedStates.length) {
-    if (onFirstRejection && limitedStates.some((state) => !state.auditedOperations?.has(operation))) {
-      limitedStates.forEach((state) => { (state.auditedOperations ||= new Set()).add(operation); });
+    const marker = JSON.stringify([operation, String(username || "").toLowerCase()]);
+    if (onFirstRejection && limitedStates.some((state) => !state.auditedOperations?.has(marker))) {
+      limitedStates.forEach((state) => { (state.auditedOperations ||= new Set()).add(marker); });
       onFirstRejection();
     }
     return false;
