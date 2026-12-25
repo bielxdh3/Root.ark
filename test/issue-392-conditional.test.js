@@ -679,3 +679,15 @@ test("restoring in place gives the trashed file its versions back", () => {
     assert.equal(fs.existsSync(path.resolve("data", "trash", "file-versions", item.id)), false);
   });
 });
+
+test("a conflicting restore in the same folder keeps the key a missing version already had", () => {
+  withTrashRegistry([], () => {
+    const { folder, loaders } = folderWithHistory("same-folder");
+    fs.rmSync(path.join(folder.uploadDir, "plan.txt.v1"));
+    const item = trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+    fs.writeFileSync(path.join(folder.uploadDir, "plan.txt"), "replacement");
+    const restored = trashService.restoreFile({ item, folder, restoredBy: "tester", loaders });
+    const versions = loaders.state.fileVersions[`same-folder/${restored.metadata.restoredName}`].versions;
+    assert.equal(versions[0].storedAs, "plan.txt.v1");
+  });
+});

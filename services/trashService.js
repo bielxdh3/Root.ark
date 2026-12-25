@@ -1550,7 +1550,7 @@ function placeRestoredVersions(item, folder, restoredName, created) {
   if (!history?.versions?.length) return history;
   const carried = carriedVersionsDir(item);
   const sources = [...(carried ? [carried] : []), ...versionSources(item)];
-  const sameFile = folder.id === item.originalFolderId && restoredName === item.originalFileName;
+  const sameFolder = folder.id === item.originalFolderId;
   const taken = new Set([restoredName]);
   const versions = history.versions.map((version) => {
     const stored = version.storedAs;
@@ -1564,9 +1564,9 @@ function placeRestoredVersions(item, folder, restoredName, created) {
       taken.add(wanted);
       return { ...version, storedAs: wanted };
     }
-    // A new reference is never written without its bytes. Back in place, the
-    // entry is the one the file already had.
-    if (!source && sameFile) return version;
+    // A new reference is never written without its bytes. In its own folder the
+    // entry keeps the key it already had, unless that name now holds something.
+    if (!source && sameFolder && !taken.has(stored) && !fs.existsSync(path.join(folder.uploadDir, stored))) return version;
     if (!source) throw unavailable();
     let name = wanted;
     for (let index = 1; taken.has(name) || fs.existsSync(path.join(folder.uploadDir, name)); index += 1) {
