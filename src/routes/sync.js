@@ -1859,13 +1859,14 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   // `pending` is password checks in flight. Both count toward the limit, and a reservation is taken
   // synchronously before any await, so parallel requests cannot all pass the check.
   const resumeFailures = new Map();
-  const reserveResumeAttempt = (username) => {
+  const reserveResumeAttempt = (username, deviceId) => {
     const now = Date.now();
     let state = resumeFailures.get(username);
     if (state && now - state.windowStart >= RESUME_ATTEMPT_WINDOW_MS) { resumeFailures.delete(username); state = null; }
     if (state && state.count + state.pending >= RESUME_MAX_FAILED_ATTEMPTS) {
-      const firstRejection = !state.lockoutAudited;
-      state.lockoutAudited = true;
+      const audited = (state.lockoutAudited ||= new Set());
+      const firstRejection = audited.size < 32 && !audited.has(deviceId);
+      if (firstRejection) audited.add(deviceId);
       return { state: null, retryAfter: Math.ceil((state.windowStart + RESUME_ATTEMPT_WINDOW_MS - now) / 1000), firstRejection };
     }
     if (!state) {
@@ -2303,9 +2304,14 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   // the entire async lifecycle, including its final response, with the same
   // externally held account lease as legacy object writes.
   app.post("/sync/v1/devices/:deviceId/resume", authenticate, requirePermission("upload"), fenceLegacySync("resume", async (req, res, lease) => {
+    // Every refusal of a resume attempt is recorded, with a fixed reason and no request data.
+    const reject = (reason, status, message, extra) => {
+      audit("sync.device.resume.failed", req, req.params.deviceId, "resume", "failure", { reason });
+      return errorResponse(res, status, message, extra);
+    };
     await ready;
     lease?.assertActive();
-    if (store.commitIndeterminate) return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
+    if (store.commitIndeterminate) return reject("unavailable", 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
     const deviceId = req.params.deviceId;
     if (!deviceId || deviceId.length > MAX_DEVICE_ID_LENGTH) return errorResponse(res, 400, "Invalid sync device id");
     const username = req.user.username;
@@ -2316,10 +2322,10 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       audit("sync.device.resume.failed", req, deviceId, "resume", "failure", { reason: "self_resume" });
       return errorResponse(res, 403, "Paused device cannot resume itself");
     }
-    if (!bcrypt || typeof loadUsers !== "function") return errorResponse(res, 503, "Sync re-authentication unavailable");
-    if (typeof body.password !== "string" || !body.password) return errorResponse(res, 400, "Password required");
+    if (!bcrypt || typeof loadUsers !== "function") return reject("unavailable", 503, "Sync re-authentication unavailable");
+    if (typeof body.password !== "string" || !body.password) return reject("missing_password", 400, "Password required");
     // Reserve synchronously (no await since the limit check): concurrent requests see this reservation.
-    const reservation = reserveResumeAttempt(username);
+    const reservation = reserveResumeAttempt(username, deviceId);
     if (reservation.retryAfter) {
       if (reservation.firstRejection) audit("sync.device.resume.failed", req, deviceId, "resume", "failure", { reason: "rate_limited" });
       res.setHeader("Retry-After", String(reservation.retryAfter));
@@ -2337,7 +2343,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       const hasPassword = Boolean(snapshot && !snapshot.disabled && typeof snapshot.password === "string" && snapshot.password);
       const matches = await bcrypt.compare(body.password, hasPassword ? snapshot.password : DUMMY_PASSWORD_HASH);
       lease?.assertActive();
-      if (store.commitIndeterminate) return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
+      if (store.commitIndeterminate) return reject("unavailable", 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
       if (!hasPassword || !matches) return fail("reauth_failed");
       const checkedHash = snapshot.password;
       const checkedSessionVersion = snapshot.sessionVersion || 0;
@@ -2345,20 +2351,20 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       const users = loadUsers();
       const user = Array.isArray(users) ? users.find((entry) => entry?.username === username) : null;
       if (!user || user.disabled || user.password !== checkedHash || (user.sessionVersion || 0) !== checkedSessionVersion) {
-        return errorResponse(res, 401, "Re-authentication failed");
+        return reject("account_changed", 401, "Re-authentication failed");
       }
       let stagedResume = null;
       if (user.totpEnabled) {
         // Fail closed: 2FA is required but the key or the persistence helper is not available.
-        if (typeof getTotpKey !== "function" || typeof commitSyncResumeProof !== "function") return errorResponse(res, 503, "Sync re-authentication unavailable");
+        if (typeof getTotpKey !== "function" || typeof commitSyncResumeProof !== "function") return reject("unavailable", 503, "Sync re-authentication unavailable");
         if (typeof body.code !== "string" || body.code.length > 256) return fail("second_factor_failed");
         let key;
-        try { key = getTotpKey(); } catch { return errorResponse(res, 503, "Sync re-authentication unavailable"); }
-        if (!Buffer.isBuffer(key) || key.length !== 32) return errorResponse(res, 503, "Sync re-authentication unavailable");
+        try { key = getTotpKey(); } catch { return reject("unavailable", 503, "Sync re-authentication unavailable"); }
+        if (!Buffer.isBuffer(key) || key.length !== 32) return reject("unavailable", 503, "Sync re-authentication unavailable");
         // A recovery code is irreversibly consumed by saveUsers below. Refuse
         // to spend it if the sync store cannot currently commit a durable write.
         try { lease?.assertActive(); await store.assertWritable(); lease?.assertActive(); } catch {
-          return errorResponse(res, 503, store.commitIndeterminate ? "sync_commit_indeterminate" : "Sync re-authentication unavailable",
+          return reject("unavailable", 503, store.commitIndeterminate ? "sync_commit_indeterminate" : "Sync re-authentication unavailable",
             store.commitIndeterminate ? { code: "SYNC_COMMIT_INDETERMINATE" } : {});
         }
         let pending;
@@ -2366,7 +2372,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
         try {
           pending = store.pendingResume(username);
           pauseFence = store.pauseFence(username, deviceId);
-        } catch { return errorResponse(res, 503, "Sync inventory unavailable"); }
+        } catch { return reject("unavailable", 503, "Sync inventory unavailable"); }
         const pendingMatches = Boolean(pending
           && pending.deviceId === deviceId && pending.pauseFence === pauseFence
           && pending.version === 2
@@ -2376,9 +2382,9 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
           && equalMac(pending.codeMac, resumeCodeMac(key, username, deviceId, pauseFence, body.code, pending)));
         let proof = null;
         if (!pendingMatches) {
-          try { proof = await verifySecondFactor(user, body.code, key); } catch { return errorResponse(res, 503, "Sync re-authentication unavailable"); }
+          try { proof = await verifySecondFactor(user, body.code, key); } catch { return reject("unavailable", 503, "Sync re-authentication unavailable"); }
           lease?.assertActive();
-          if (store.commitIndeterminate) return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
+          if (store.commitIndeterminate) return reject("unavailable", 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
           if (!proof) return fail("second_factor_failed");
           // Even if a prior account CAS failed, the same pending factor is not
           // fresh re-authentication for cancellation/replacement.
@@ -2393,7 +2399,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
         const freshUsers = loadUsers();
         const freshUser = Array.isArray(freshUsers) ? freshUsers.find((entry) => entry?.username === username) : null;
         if (!freshUser || freshUser.disabled || freshUser.password !== checkedHash || (freshUser.sessionVersion || 0) !== checkedSessionVersion || !freshUser.totpEnabled) {
-          return errorResponse(res, 401, "Re-authentication failed");
+          return reject("account_changed", 401, "Re-authentication failed");
         }
         const secretDigest = crypto.createHash("sha256").update(JSON.stringify(freshUser.totpSecret)).digest("hex");
         if (pendingMatches && (secretDigest !== pending.secretDigest
@@ -2418,7 +2424,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
             // A concurrent valid factor cannot overtake an already staged
             // single-use proof, even if both verified before the first commit.
             if (error?.code === "SYNC_RESUME_PENDING") return fail("concurrent_resume_pending");
-            return errorResponse(res, 503, store.commitIndeterminate ? "sync_commit_indeterminate" : "Sync re-authentication unavailable",
+            return reject("unavailable", 503, store.commitIndeterminate ? "sync_commit_indeterminate" : "Sync re-authentication unavailable",
               store.commitIndeterminate ? { code: "SYNC_COMMIT_INDETERMINATE" } : {});
           }
         }
@@ -2439,7 +2445,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
             expectedReplayDigest: stagedResume.expectedReplayDigest,
           });
           if (accountCommit && typeof accountCommit.then === "function") throw new Error("Async account CAS forbidden");
-        } catch { return errorResponse(res, 503, "Sync re-authentication unavailable"); }
+        } catch { return reject("unavailable", 503, "Sync re-authentication unavailable"); }
         if (accountCommit !== "committed" && accountCommit !== "already") return fail("account_state_changed");
       }
       // Staged intent fences the exact pause nonce. If final persistence fails,
@@ -2451,7 +2457,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
           ? await store.finishStagedResume(username, stagedResume)
           : await store.resumeDevice(username, deviceId));
       } catch {
-        return errorResponse(res, 503, store.commitIndeterminate ? "sync_commit_indeterminate" : "Sync re-authentication unavailable",
+        return reject("unavailable", 503, store.commitIndeterminate ? "sync_commit_indeterminate" : "Sync re-authentication unavailable",
           store.commitIndeterminate ? { code: "SYNC_COMMIT_INDETERMINATE" } : {});
       }
       state.count = 0;

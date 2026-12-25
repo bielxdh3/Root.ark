@@ -872,6 +872,7 @@ test("issue 67 resume: re-authentication is required and the paused device canno
 
   // Missing password is a client error and does not change the pause.
   assert.equal((await resumeRequest(port, {})).status, 400);
+  assert.equal(auditEvents.filter((event) => event.details?.reason === "missing_password").length, 1);
   // Wrong password is rejected.
   const wrong = await resumeRequest(port, { password: "not-the-password" });
   assert.equal(wrong.status, 401);
@@ -908,6 +909,9 @@ test("issue 67 resume: five wrong passwords in 15 minutes lock resume for the us
   assert.equal(lockouts.length, 1, "the lockout is audited once per window");
   assert.equal(lockouts[0].eventType, "sync.device.resume.failed");
   assert.equal(lockouts[0].result, "failure");
+
+  for (let i = 0; i < 2; i += 1) assert.equal((await jsonRequest(port, "/sync/v1/devices/device-b/resume", "POST", { password: PASSWORD })).status, 429);
+  assert.deepEqual(auditEvents.filter((event) => event.details?.reason === "rate_limited").map((event) => event.target.id), ["device-a", "device-b"]);
   assert.equal(JSON.stringify(auditEvents).includes(PASSWORD), false);
 });
 

@@ -676,3 +676,62 @@ test("each throttled 2FA operation gets its own audit record in a shared window"
     }
   }
 });
+
+// Every way a re-authentication or 2FA route turns a request down has to leave a record.
+test("every rejected 2FA and re-authentication request is audited", async () => {
+  const password = RANDOM_TEST_PASSWORD_1;
+  const wrongPassword = `${password}x`;
+  const secret = generateSecret();
+  const code = () => hotp(secret, Math.floor(Date.now() / 1000 / 30));
+  const seed = (name, extra = () => ({}), role = "user") => (key) => {
+    const account = user(name, role);
+    return [Object.assign(account, extra(key, account))];
+  };
+  const pending = (key, account) => ({ totpPendingSecret: { ...encryptSecret(secret, key, `Root.ark/TOTP/${account.username}`), createdAt: Date.now() } });
+  const enrolled = (key, account) => ({ totpEnabled: true, totpSecret: encryptSecret(secret, key, `Root.ark/TOTP/${account.username}`) });
+  const changedAfterFirstLoad = (users) => {
+    let loads = 0;
+    return () => (loads++ === 0 ? users : users.map((entry) => ({ ...entry, sessionVersion: entry.sessionVersion + 1 })));
+  };
+  const reset = "/users/:username/2fa/reset";
+  const cases = [
+    ["enroll without password", seed("m-enroll"), "/auth/2fa/enroll", {}, 401, "auth.2fa.enrollment.failed", "missing_password"],
+    ["enroll when already enabled", seed("m-enabled", enrolled), "/auth/2fa/enroll", { password }, 409, "auth.2fa.enrollment.failed", "already_enabled"],
+    ["enroll on a changed account", seed("m-stale"), "/auth/2fa/enroll", { password }, 401, "auth.2fa.enrollment.failed", "reauthentication_failed", { stale: true }],
+    ["confirm without pending enrollment", seed("m-nopending"), "/auth/2fa/confirm", { code: "000000" }, 400, "auth.2fa.enrollment.failed", "no_pending_enrollment"],
+    ["confirm with a wrong code", seed("m-wrongcode", pending), "/auth/2fa/confirm", { code: "not-a-code" }, 400, "auth.2fa.enrollment.failed", "invalid_code"],
+    ["confirm on a changed account", seed("m-confstale", pending), "/auth/2fa/confirm", { code: code() }, 400, "auth.2fa.enrollment.failed", "account_changed", { stale: true }],
+    ["confirm without the key", seed("m-nokey", pending), "/auth/2fa/confirm", { code: "000000" }, 503, "auth.2fa.enrollment.failed", "unavailable", { noKey: true }],
+    ["disable without the key", seed("m-disnokey", enrolled), "/auth/2fa/disable", { password, code: "000000" }, 503, "auth.2fa.disable.failed", "unavailable", { noKey: true }],
+    ["reset of an unknown user", seed("m-admin404", undefined, "admin"), reset, { password }, 404, "auth.2fa.admin_reset", "target_not_found"],
+    ["reset of an admin by a non-admin", (key) => [user("m-manager"), user("alice", "admin")], reset, { password }, 403, "auth.2fa.admin_reset", "forbidden"],
+    ["reset with a wrong password", (key) => [user("m-admin", "admin"), user("alice")], reset, { password: wrongPassword }, 401, "auth.2fa.admin_reset", "reauthentication_failed"],
+  ];
+
+  for (const [name, users, path, body, status, type, reason, options = {}] of cases) {
+    const key = Buffer.alloc(32, 3);
+    const accounts = users(key);
+    const harness = createHarness(accounts, {
+      ...(options.stale ? { loadUsers: changedAfterFirstLoad(accounts) } : {}),
+      ...(options.noKey ? { getTotpKey: () => { throw new Error("no key"); } } : {}),
+    });
+    const res = await harness.call("POST", path, body, accounts[0].username);
+    assert.equal(res.code, status, name);
+    assert.deepEqual(auditedAs(harness.events, type), [reason], name);
+    assertNoSecretsAudited(harness.events, password, secret);
+  }
+});
+
+test("throttled and concurrent 2FA confirmations are audited", async () => {
+  const account = user("confirm-audit");
+  const harness = createHarness([account]);
+  await harness.call("POST", "/auth/2fa/enroll", { password: RANDOM_TEST_PASSWORD_1 }, account.username);
+  const secret = decryptSecret(harness.users[0].totpPendingSecret, harness.key, `Root.ark/TOTP/${account.username}`);
+  const code = hotp(secret, Math.floor(Date.now() / 1000 / 30));
+  await Promise.all([1, 2].map(() => harness.call("POST", "/auth/2fa/confirm", { code }, account.username)));
+  assert.deepEqual(auditedAs(harness.events, "auth.2fa.enrollment.failed"), ["confirmation_in_progress"]);
+
+  for (let index = 0; index < 12; index += 1) await harness.call("POST", "/auth/2fa/confirm", { code: "not-a-code" }, account.username);
+  assert.equal(auditedAs(harness.events, "auth.2fa.enrollment.failed").filter((reason) => reason === "rate_limited").length, 1);
+  assertNoSecretsAudited(harness.events, secret, "not-a-code");
+});
