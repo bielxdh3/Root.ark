@@ -752,3 +752,31 @@ test("one user's lockout does not hide another user's on the same IP", async () 
     assert.deepEqual(lockedOut, [first.username, second.username], type);
   }
 });
+
+test("policy outages and crashes on 2FA routes are audited", async () => {
+  const originalPolicy = process.env.TOTP_POLICY;
+  const admin = user("outage-admin", "admin");
+  try {
+    process.env.TOTP_POLICY = "not-a-policy";
+    const harness = createHarness([admin, user("alice")]);
+    assert.equal((await harness.call("POST", "/users/:username/2fa/reset", { password: RANDOM_TEST_PASSWORD_1 }, admin.username)).code, 503);
+    assert.deepEqual(auditedAs(harness.events, "auth.2fa.admin_reset"), ["policy_unavailable"]);
+    assert.equal((await harness.call("POST", "/auth/login", { username: admin.username, password: RANDOM_TEST_PASSWORD_1 }, admin.username)).code, 503);
+    assert.deepEqual(auditedAs(harness.events, "auth.login.failed"), ["policy_unavailable"]);
+  } finally {
+    if (originalPolicy === undefined) delete process.env.TOTP_POLICY;
+    else process.env.TOTP_POLICY = originalPolicy;
+  }
+
+  for (const [path, type] of [
+    ["/auth/2fa/enroll", "auth.2fa.enrollment.failed"],
+    ["/auth/2fa/confirm", "auth.2fa.enrollment.failed"],
+    ["/auth/2fa/disable", "auth.2fa.disable.failed"],
+    ["/users/:username/2fa/reset", "auth.2fa.admin_reset"],
+  ]) {
+    const harness = createHarness([admin], { loadUsers: () => { throw new Error("store down"); } });
+    await assert.rejects(harness.call("POST", path, { password: RANDOM_TEST_PASSWORD_1 }, admin.username), /store down/);
+    assert.deepEqual(auditedAs(harness.events, type), ["unavailable"], path);
+    assertNoSecretsAudited(harness.events, RANDOM_TEST_PASSWORD_1, "store down");
+  }
+});

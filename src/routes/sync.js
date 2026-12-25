@@ -1874,15 +1874,12 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   // `pending` is password checks in flight. Both count toward the limit, and a reservation is taken
   // synchronously before any await, so parallel requests cannot all pass the check.
   const resumeFailures = new Map();
-  const reserveResumeAttempt = (username, deviceId) => {
+  const reserveResumeAttempt = (username) => {
     const now = Date.now();
     let state = resumeFailures.get(username);
     if (state && now - state.windowStart >= RESUME_ATTEMPT_WINDOW_MS) { resumeFailures.delete(username); state = null; }
     if (state && state.count + state.pending >= RESUME_MAX_FAILED_ATTEMPTS) {
-      const audited = (state.lockoutAudited ||= new Set());
-      const firstRejection = audited.size < 32 && !audited.has(deviceId);
-      if (firstRejection) audited.add(deviceId);
-      return { state: null, retryAfter: Math.ceil((state.windowStart + RESUME_ATTEMPT_WINDOW_MS - now) / 1000), firstRejection };
+      return { state: null, retryAfter: Math.ceil((state.windowStart + RESUME_ATTEMPT_WINDOW_MS - now) / 1000), lockedState: state };
     }
     if (!state) {
       if (resumeFailures.size >= RESUME_TRACKED_USERS_MAX) resumeFailures.delete(resumeFailures.keys().next().value);
@@ -2340,9 +2337,17 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     if (!bcrypt || typeof loadUsers !== "function") return reject("unavailable", 503, "Sync re-authentication unavailable");
     if (typeof body.password !== "string" || !body.password) return reject("missing_password", 400, "Password required");
     // Reserve synchronously (no await since the limit check): concurrent requests see this reservation.
-    const reservation = reserveResumeAttempt(username, deviceId);
+    const reservation = reserveResumeAttempt(username);
     if (reservation.retryAfter) {
-      if (reservation.firstRejection) audit("sync.device.resume.failed", req, deviceId, "resume", "failure", { reason: "rate_limited" });
+      // One record per paused device; every other id, which the caller can make up, shares a single one.
+      let paused = false;
+      try { paused = store.isDevicePaused(username, deviceId); } catch { /* counted with the unknown ids */ }
+      const audited = (reservation.lockedState.lockoutAudited ||= new Set());
+      const marker = paused ? deviceId : null;
+      if (!audited.has(marker)) {
+        audited.add(marker);
+        audit("sync.device.resume.failed", req, deviceId, "resume", "failure", { reason: "rate_limited" });
+      }
       res.setHeader("Retry-After", String(reservation.retryAfter));
       return errorResponse(res, 429, "Too many failed re-authentication attempts");
     }

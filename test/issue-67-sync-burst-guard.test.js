@@ -910,8 +910,6 @@ test("issue 67 resume: five wrong passwords in 15 minutes lock resume for the us
   assert.equal(lockouts[0].eventType, "sync.device.resume.failed");
   assert.equal(lockouts[0].result, "failure");
 
-  for (let i = 0; i < 2; i += 1) assert.equal((await jsonRequest(port, "/sync/v1/devices/device-b/resume", "POST", { password: PASSWORD })).status, 429);
-  assert.deepEqual(auditEvents.filter((event) => event.details?.reason === "rate_limited").map((event) => event.target.id), ["device-a", "device-b"]);
   assert.equal(JSON.stringify(auditEvents).includes(PASSWORD), false);
 });
 
@@ -1948,4 +1946,22 @@ test("issue 67 route: SYNC_RECOVERY_MAX_BYTES caps an account's protected storag
   const rejected = await jsonRequest(port, "/sync/v1/objects", "POST", createFor(2, key));
   assert.equal(rejected.status, 507);
   assert.equal(rejected.body.code, "SYNC_RECOVERY_CAPACITY");
+});
+
+test("issue 67 resume: unknown device ids cannot hide a paused device's first lockout", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-lockout-audit-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const key = crypto.randomBytes(32);
+  const auditEvents = [];
+  const created = [1, 2].map((index) => createFor(index, key));
+  const { port } = await startServer(t, { storagePath: path.join(dir, "objects.json"), burstGuard: createSyncBurstGuard({ maxDestructive: 1, windowMs: 600000, env: {} }), auditEvents });
+  for (const operation of created) assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", operation)).status, 201);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-1", "DELETE", deleteFor(1, created[0], key))).status, 200);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-2", "DELETE", deleteFor(2, created[1], key))).status, 423);
+
+  const resume = (deviceId) => jsonRequest(port, `/sync/v1/devices/${deviceId}/resume`, "POST", { password: "wrong" });
+  for (let i = 0; i < 5; i += 1) assert.equal((await resume("device-b")).status, 401);
+  for (let i = 0; i < 40; i += 1) assert.equal((await resume(`made-up-${i}`)).status, 429);
+  for (let i = 0; i < 2; i += 1) assert.equal((await resume("device-a")).status, 429);
+  assert.deepEqual(auditEvents.filter((event) => event.details?.reason === "rate_limited").map((event) => event.target.id), ["made-up-0", "device-a"]);
 });
