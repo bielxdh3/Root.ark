@@ -145,3 +145,71 @@ test("a running sync client adopts later revocations and never restores trust", 
   const source = fs.readFileSync(path.join(__dirname, "..", "sync-client", "rootark-sync-v2.js"), "utf8");
   assert.match(source, /tightenTrustedDevicePolicy\(config,\s*normalizeTrustedDevicePolicy\(readPrivateV2Config\(configPath\)\)\);\s*const summary = await engine\.syncOnce\(\)/);
 });
+
+function trashedFile(id, storedNames) {
+  const relative = path.join("files", id, "report.txt");
+  const absolute = path.resolve("data", "trash", relative);
+  fs.mkdirSync(path.dirname(absolute), { recursive: true });
+  fs.writeFileSync(absolute, "x");
+  return {
+    absolute,
+    item: {
+      id, itemType: "file", originalFolderId: "root", originalFileName: "report.txt", trashPath: relative, metadata: {}, status: "trashed",
+      restoreMetadata: { versions: { versions: storedNames.map((storedAs) => ({ storedAs })) } },
+    },
+  };
+}
+
+// Mirrors the server loaders: only a strict read reports an unreadable catalog.
+const unreadable = ({ strict = false } = {}) => {
+  if (strict) throw new Error("catalog unreadable");
+  return {};
+};
+
+test("purge keeps every byte when an ownership catalog cannot be read", () => {
+  fs.mkdirSync("uploads", { recursive: true });
+  fs.writeFileSync("uploads/report.txt.v1", "x");
+  for (const [index, loaders] of [
+    { loadFilePermissions: unreadable, loadFileVersions: () => ({}) },
+    { loadFilePermissions: () => ({}), loadFileVersions: unreadable },
+    { loadFilePermissions: () => ({}), loadFileVersions: () => ({ "root/a.txt": { versions: "corrupt" } }) },
+  ].entries()) {
+    const { item, absolute } = trashedFile(`3434343${index}-3434-4434-8434-343434343434`, ["report.txt.v1"]);
+    assert.throws(() => trashService.permanentlyDelete({ item, deletedBy: "tester", loaders }));
+    assert.equal(item.status, "trashed");
+    assert.equal(fs.existsSync(absolute), true);
+    assert.equal(fs.existsSync("uploads/report.txt.v1"), true);
+  }
+});
+
+test("stored version names that are not plain file names are never rewritten into one", () => {
+  const { item } = trashedFile("56565656-5656-4656-8656-565656565656",
+    ["sub/a.v1", "..\\b.v1", "/c.v1", "..", ".", "", 7, "Kept.v1", "ok.v1"]);
+  const loaders = {
+    loadFilePermissions: () => ({}),
+    loadFileVersions: () => ({ "root/x": { versions: [{ storedAs: "kept.V1" }] } }),
+  };
+  assert.deepEqual(trashService.ownedVersionNames(item, loaders), ["ok.v1"]);
+});
+
+test("strict version history reads reject corrupt data", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
+  const body = source.match(/^function loadFileVersions\([\s\S]*?^}/m)[0];
+  const load = new Function("shouldUseDatabase", "isStoreMissing", "assertStoreShape", "fs", "FILE_VERSIONS_FILE", "console",
+    `${body}; return loadFileVersions;`)(() => false, () => false, (value) => value, { readFileSync: () => "{broken", existsSync: () => true }, "versions.json", { error() {} });
+  assert.deepEqual(load(), {});
+  assert.throws(() => load({ strict: true }), SyntaxError);
+
+  const utils = require("../repositories/repositoryUtils");
+  const original = utils.loadKeyedObjectFromTable;
+  utils.loadKeyedObjectFromTable = ({ mapRow }) => mapRow({ versions_json: "{broken" });
+  try {
+    delete require.cache[require.resolve("../repositories/fileVersionsRepository")];
+    const repository = require("../repositories/fileVersionsRepository");
+    assert.deepEqual(repository.loadFileVersions(), {});
+    assert.throws(() => repository.loadFileVersions({ strict: true }), SyntaxError);
+  } finally {
+    utils.loadKeyedObjectFromTable = original;
+    delete require.cache[require.resolve("../repositories/fileVersionsRepository")];
+  }
+});

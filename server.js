@@ -1028,23 +1028,25 @@ function saveFileExpirations(entries) {
   broadcastDataChanged("expirations");
 }
 
-function loadFileVersions() {
+function loadFileVersions({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
-      const entries = fileVersionsRepository.loadFileVersions();
+      const entries = fileVersionsRepository.loadFileVersions({ strict });
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
       console.error("Falha ao ler versoes do SQLite:", error.message);
+      if (strict) throw error;
       if (!shouldReadJsonFallback()) return {};
     }
   }
-  if (!fs.existsSync(FILE_VERSIONS_FILE)) return {};
-
   try {
+    if (isStoreMissing(FILE_VERSIONS_FILE, strict)) return {};
     const entries = JSON.parse(fs.readFileSync(FILE_VERSIONS_FILE, "utf-8"));
+    if (strict) return assertStoreShape(entries);
     return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
   } catch (error) {
     console.error("Falha ao ler versoes de arquivos:", error.message);
+    if (strict) throw error;
     return {};
   }
 }
@@ -6846,8 +6848,9 @@ async function deleteCloudTrashItem(item) {
     await deleteCloudPrefix(getCloudKey(item.originalFolderId, "", "temp"));
     return true;
   }
+  const versionNames = trashService.ownedVersionNames(item, getTrashLoaders());
   await deleteFileFromCloud(item.originalFolderId || ROOT_FOLDER_ID, item.originalFileName, "uploads");
-  for (const storedName of trashService.ownedVersionNames(item, getTrashLoaders())) {
+  for (const storedName of versionNames) {
     await deleteFileFromCloud(item.originalFolderId || ROOT_FOLDER_ID, storedName, "uploads");
   }
   return true;
@@ -6911,8 +6914,9 @@ function deleteCloudTrashItemLater(item) {
   }
 
   if (item.itemType === "file" && item.originalFileName) {
+    const versionNames = trashService.ownedVersionNames(item, getTrashLoaders());
     deleteCloudFileLater(item.originalFolderId || ROOT_FOLDER_ID, item.originalFileName, "uploads");
-    for (const storedName of trashService.ownedVersionNames(item, getTrashLoaders())) {
+    for (const storedName of versionNames) {
       deleteCloudFileLater(item.originalFolderId || ROOT_FOLDER_ID, storedName, "uploads");
     }
   }

@@ -1316,20 +1316,29 @@ function persistFolderPermanentDeletionIntent(item) {
   Object.assign(item, persisted);
 }
 
-// Version names come from stored metadata: delete only those that no other live
-// file or version history in the same folder currently claims.
+// Version names come from stored metadata: delete only plain names that no other
+// live file or version history in the same folder claims. Both catalogs are read
+// strictly, so an unreadable owner aborts the purge for a later retry.
 function ownedVersionNames(item, loaders) {
-  const folderId = item.originalFolderId || "root";
-  const permissions = loaders?.loadFilePermissions?.() || {};
+  const names = (item.restoreMetadata?.versions?.versions || [])
+    .map((version) => version.storedAs)
+    .filter((name) => typeof name === "string" && name && name !== "." && name !== ".."
+      && !/[\\/]/.test(name) && name !== item.originalFileName);
+  if (!names.length) return [];
+  const prefix = `${item.originalFolderId || "root"}/`;
+  // Compared without case: on Windows both spellings are the same file.
   const claimed = new Set();
-  for (const [key, history] of Object.entries(loaders?.loadFileVersions?.() || {})) {
-    if (!key.startsWith(`${folderId}/`)) continue;
-    for (const version of history?.versions || []) claimed.add(safeName(version.storedAs));
+  const claim = (name) => claimed.add(safeName(name).toLowerCase());
+  for (const key of Object.keys(loaders.loadFilePermissions({ strict: true }))) {
+    if (key.startsWith(prefix)) claim(key.slice(prefix.length));
   }
-  return (item.restoreMetadata?.versions?.versions || [])
-    .map((version) => safeName(version.storedAs))
-    .filter((name) => name && name !== item.originalFileName
-      && !permissions[`${folderId}/${name}`] && !claimed.has(name));
+  for (const [key, history] of Object.entries(loaders.loadFileVersions({ strict: true }))) {
+    if (!key.startsWith(prefix)) continue;
+    const versions = history?.versions ?? [];
+    if (!Array.isArray(versions)) throw new Error("Version history has an invalid shape");
+    for (const version of versions) claim(version?.storedAs);
+  }
+  return names.filter((name) => !claimed.has(name.toLowerCase()));
 }
 
 function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) {
