@@ -379,3 +379,37 @@ test("strict trash listing rejects a corrupt SQLite snapshot", () => {
   assert.deepEqual(rowToItem(row).restoreMetadata, {});
   assert.throws(() => rowToItem(row, { strict: true }), SyntaxError);
 });
+
+test("a purge that fails after deleting bytes stays unrestorable and can be repeated", () => {
+  const folder = { id: "retry", name: "Retry", uploadDir: path.resolve("uploads", "retry") };
+  fs.mkdirSync(folder.uploadDir, { recursive: true });
+  for (const name of ["log.txt", "log.txt.v1"]) fs.writeFileSync(path.join(folder.uploadDir, name), name);
+  const loaders = memoryLoaders({ fileVersions: { "retry/log.txt": history("log.txt.v1", "log.txt") } });
+  const item = trashService.moveFileToTrash({ folder, fileName: "log.txt", deletedBy: "tester", loaders });
+  const save = loaders.saveFileVersions;
+  loaders.saveFileVersions = () => { throw new Error("catalog write failed"); };
+  assert.throws(() => trashService.permanentlyDelete({ item, deletedBy: "tester", loaders }), /catalog write failed/);
+  assert.equal(item.status, "trashed");
+  assert.equal(item.metadata.permanentDeletion.state, "pending");
+  assert.throws(() => trashService.restoreFile({ item, folder, restoredBy: "tester", loaders }), /deletion is pending/i);
+
+  loaders.saveFileVersions = save;
+  const done = trashService.permanentlyDelete({ item, deletedBy: "tester", loaders });
+  assert.equal(done.status, "permanently_deleted");
+  assert.equal(done.metadata.permanentDeletion, undefined);
+  assert.equal(loaders.state.fileVersions["retry/log.txt"], undefined);
+});
+
+test("remote names are compared by provider key, not by local disk equivalence", () => {
+  fs.mkdirSync("uploads/claims", { recursive: true });
+  fs.writeFileSync("uploads/claims/Case.v1", "x");
+  // One local object under both spellings, on any filesystem.
+  try { fs.linkSync("uploads/claims/Case.v1", "uploads/claims/case.V1"); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  const item = { ...purged, restoreMetadata: { versions: history("Case.v1") } };
+  withTrashRegistry([], () => {
+    const loaders = memoryLoaders({ fileVersions: { "claims/x": history("case.V1") } });
+    assert.deepEqual(trashService.ownedVersionNames(item, loaders), []);
+    assert.deepEqual(trashService.ownedCloudNames(item, loaders), ["doc", "Case.v1"]);
+  });
+});

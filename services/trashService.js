@@ -1165,6 +1165,9 @@ function getTrashAbsolutePath(item) {
 }
 
 function restoreFile({ item, folder, restoredBy, loaders }) {
+  if (item.metadata?.permanentDeletion?.state === "pending") {
+    throw new Error("File permanent deletion is pending");
+  }
   cancelRemoteDeletion(item, "restored");
   const sourcePath = getTrashAbsolutePath(item);
   const destinationDir = folder.uploadDir;
@@ -1296,7 +1299,7 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
   return trashRepository.saveTrashItem(item);
 }
 
-function persistFolderPermanentDeletionIntent(item) {
+function persistPermanentDeletionIntent(item) {
   const existing = item.metadata?.permanentDeletion;
   const operationId = existing?.state === "pending" && typeof existing.operationId === "string"
     && existing.operationId
@@ -1311,7 +1314,7 @@ function persistFolderPermanentDeletionIntent(item) {
   if (!persisted || persisted.status !== "trashed"
     || persisted.metadata?.permanentDeletion?.state !== "pending"
     || persisted.metadata?.permanentDeletion?.operationId !== operationId) {
-    throw new Error("Folder permanent deletion intent could not be confirmed");
+    throw new Error("Permanent deletion intent could not be confirmed");
   }
   Object.assign(item, persisted);
 }
@@ -1375,14 +1378,14 @@ function isSameStoredObject(directory, left, right) {
 }
 
 // Names come from stored metadata: only plain names that nobody else claims.
-function unclaimedNames(item, loaders, candidates) {
+function unclaimedNames(item, loaders, candidates, isSame) {
   const names = candidates.filter((name) => typeof name === "string" && name && name !== "." && name !== ".."
     && !/[\\/]/.test(name));
   if (!names.length) return [];
   const folderId = item.originalFolderId || "root";
   const directory = resolveRuntimePath("uploads", folderId === "root" ? "" : folderId);
   const claimed = claimedNames(item, loaders);
-  return names.filter((name) => !claimed.some((owner) => isSameStoredObject(directory, name, owner)));
+  return names.filter((name) => !claimed.some((owner) => isSame(directory, name, owner)));
 }
 
 function storedVersionNames(item) {
@@ -1392,12 +1395,13 @@ function storedVersionNames(item) {
 }
 
 function ownedVersionNames(item, loaders) {
-  return unclaimedNames(item, loaders, storedVersionNames(item));
+  return unclaimedNames(item, loaders, storedVersionNames(item), isSameStoredObject);
 }
 
 // The provider objects a purge may delete: the current file and its versions.
 function ownedCloudNames(item, loaders) {
-  return unclaimedNames(item, loaders, [item.originalFileName, ...storedVersionNames(item)]);
+  return unclaimedNames(item, loaders, [item.originalFileName, ...storedVersionNames(item)],
+    (_directory, name, owner) => name === owner);
 }
 
 // Matches the exact directory entry: a differently cased file has its own
@@ -1454,13 +1458,16 @@ function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) 
       && listOtherTrashRestoreDestinationIds(item.id).has(restoredFolderId)) {
       throw new Error("Folder restore destination is claimed by another trashed folder");
     }
-    persistFolderPermanentDeletionIntent(item);
+    persistPermanentDeletionIntent(item);
     if (restoredFolderId && !restoredFolderIsPublished) {
       removeUnpublishedFolderRestore({ folderId: restoredFolderId });
       removeFolderMetadata({ folderId: restoredFolderId, loaders });
     }
   }
   const versionNames = item.itemType === "file" ? ownedVersionNames(item, loaders) : [];
+  // Recorded before any byte is removed: a later failure leaves an item that
+  // cannot be restored and whose purge can simply run again.
+  if (item.itemType === "file") persistPermanentDeletionIntent(item);
   fs.rmSync(target, { recursive: true, force: true });
   if (item.itemType === "file") {
     const uploadDir = resolveRuntimePath("uploads", item.originalFolderId === "root" ? "" : item.originalFolderId);
@@ -1484,7 +1491,9 @@ function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) 
     Object.assign(item, saved || completed);
     return saved || completed;
   }
-  if (remoteDeletion) item.metadata = { ...item.metadata, remoteDeletion };
+  const metadata = { ...item.metadata };
+  delete metadata.permanentDeletion;
+  item.metadata = remoteDeletion ? { ...metadata, remoteDeletion } : metadata;
   item.status = remoteDeletion ? "remote_delete_pending" : "permanently_deleted";
   item.permanentlyDeletedBy = deletedBy;
   item.permanentlyDeletedAt = new Date().toISOString();
