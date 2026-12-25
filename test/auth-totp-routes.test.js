@@ -809,3 +809,48 @@ test("a failing audit store never changes a refusal or hides the original error"
   assert.ok(logged.length >= 10);
   assert.equal(JSON.stringify(logged).includes(RANDOM_TEST_PASSWORD_1), false);
 });
+
+test("a lockout whose record failed is recorded by the next rejection", async () => {
+  const originalMax = process.env.TOTP_CHALLENGE_MAX_ATTEMPTS;
+  const originalConsoleError = console.error;
+  process.env.TOTP_CHALLENGE_MAX_ATTEMPTS = "5";
+  console.error = () => {};
+  try {
+    for (const [path, type] of [
+      ["/auth/login/2fa", "auth.login.challenge.failed"],
+      ["/auth/2fa/confirm", "auth.2fa.enrollment.failed"],
+      ["/auth/2fa/disable", "auth.2fa.disable.failed"],
+      ["/users/:username/2fa/reset", "auth.2fa.admin_reset"],
+      ["invalid challenge", "auth.login.challenge.failed"],
+    ]) {
+      const account = user(`flaky-${path.replace(/\W+/g, "-")}`, "admin");
+      let down = false;
+      const events = [];
+      const harness = createHarness([account, user("alice")], { auditLog: (...args) => {
+        if (down) throw new Error("audit store down");
+        events.push(args);
+      } });
+      account.totpEnabled = path === "/auth/login/2fa";
+      if (account.totpEnabled) account.totpSecret = encryptSecret(generateSecret(), harness.key, `Root.ark/TOTP/${account.username}`);
+      const newChallenge = async () => (await harness.call("POST", "/auth/login", { username: account.username, password: RANDOM_TEST_PASSWORD_1 }, account.username)).body.challengeId;
+      let challenge = account.totpEnabled ? await newChallenge() : "unknown";
+      const attempt = () => harness.call("POST", path === "invalid challenge" ? "/auth/login/2fa" : path,
+        { challengeId: challenge, code: "000000", password: `${RANDOM_TEST_PASSWORD_1}x` }, account.username);
+      const reason = path === "invalid challenge" ? "invalid_challenge" : "rate_limited";
+      if (path !== "invalid challenge") for (let index = 0; index < 5; index += 1) await attempt();
+      // A challenge is spent after five proofs, so the throttle is only visible on a fresh one.
+      if (account.totpEnabled) challenge = await newChallenge();
+      down = true;
+      await attempt();
+      down = false;
+      await attempt();
+      await attempt();
+      const recorded = events.filter((event) => event[0] === type && event[5].reason === reason);
+      assert.equal(recorded.length, 1, path);
+    }
+  } finally {
+    console.error = originalConsoleError;
+    if (originalMax === undefined) delete process.env.TOTP_CHALLENGE_MAX_ATTEMPTS;
+    else process.env.TOTP_CHALLENGE_MAX_ATTEMPTS = originalMax;
+  }
+});

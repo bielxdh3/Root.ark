@@ -1865,7 +1865,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   };
   const audit = (eventType, req, deviceId, action, result, details = {}) => {
     if (typeof auditLog !== "function") return;
-    guardRefusalAudit(auditLog)(eventType, syncAuditActor(req.user), { type: "sync_device", id: String(deviceId).slice(0, 200) },
+    return guardRefusalAudit(auditLog)(eventType, syncAuditActor(req.user), { type: "sync_device", id: String(deviceId).slice(0, 200) },
       action, result, syncAuditDetails(details, req.user));
   };
   const recoveryAuditReady = Promise.resolve().then(() => ready)
@@ -2345,9 +2345,8 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       try { paused = store.isDevicePaused(username, deviceId); } catch { /* counted with the unknown ids */ }
       const audited = (reservation.lockedState.lockoutAudited ||= new Set());
       const marker = paused ? deviceId : null;
-      if (!audited.has(marker)) {
+      if (!audited.has(marker) && audit("sync.device.resume.failed", req, deviceId, "resume", "failure", { reason: "rate_limited" })) {
         audited.add(marker);
-        audit("sync.device.resume.failed", req, deviceId, "resume", "failure", { reason: "rate_limited" });
       }
       res.setHeader("Retry-After", String(reservation.retryAfter));
       return errorResponse(res, 429, "Too many failed re-authentication attempts");

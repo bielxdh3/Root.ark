@@ -155,9 +155,8 @@ function verificationRateLimit(req, username, operation, onFirstRejection) {
   const limitedStates = [ipState, userState].filter((state) => state?.attempts >= maxAttempts);
   if (limitedStates.length) {
     const marker = JSON.stringify([operation, String(username || "").toLowerCase()]);
-    if (onFirstRejection && limitedStates.some((state) => !state.auditedOperations?.has(marker))) {
+    if (onFirstRejection && limitedStates.some((state) => !state.auditedOperations?.has(marker)) && onFirstRejection()) {
       limitedStates.forEach((state) => { (state.auditedOperations ||= new Set()).add(marker); });
-      onFirstRejection();
     }
     return false;
   }
@@ -166,13 +165,12 @@ function verificationRateLimit(req, username, operation, onFirstRejection) {
   return true;
 }
 
-function claimLoginChallengeAudit(req, field) {
+// Records once per window and IP; a record that was not persisted is tried again.
+function auditLoginChallengeOnce(req, field, record) {
   const now = Date.now();
   cleanupVerificationRateStore(verificationAttemptsByIp, now, 5 * 60 * 1000);
   const state = getChallengeRateState(verificationAttemptsByIp, getRequestIp(req), now);
-  if (state[field]) return false;
-  state[field] = true;
-  return true;
+  if (!state[field] && record()) state[field] = true;
 }
 
 function genericTotpFailure(res, status = 401) {
@@ -375,16 +373,14 @@ function registerAuthRoutes(app, context) {
     const challenge = loginChallenges.get(challengeId);
     if (!challenge || challenge.expiresAt <= Date.now() || challenge.attempts >= 5) {
       loginChallenges.delete(challengeId);
-      if (claimLoginChallengeAudit(req, "invalidChallengeAuditLogged")) {
-        auditLog("auth.login.challenge.failed", getAuditActor(req, "anonymous"), { type: "auth", id: "login/2fa" }, "attempted", "failure", {
+      auditLoginChallengeOnce(req, "invalidChallengeAuditLogged", () => auditLog("auth.login.challenge.failed", getAuditActor(req, "anonymous"), { type: "auth", id: "login/2fa" }, "attempted", "failure", {
           reason: "invalid_challenge",
           ip: getRequestIp(req),
-        });
-      }
+        }));
       return genericTotpFailure(res);
     }
     if (!verificationRateLimit(req, challenge.username, "login_challenge", () => {
-      auditLog("auth.login.challenge.failed", getAuditActor(req, "anonymous"), { type: "auth", id: "login/2fa" }, "attempted", "failure", {
+      return auditLog("auth.login.challenge.failed", getAuditActor(req, "anonymous"), { type: "auth", id: "login/2fa" }, "attempted", "failure", {
         reason: "rate_limited",
         ip: getRequestIp(req),
       });

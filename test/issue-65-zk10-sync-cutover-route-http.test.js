@@ -196,3 +196,21 @@ test("a failing audit store never changes a refused resume", { timeout: 30_000 }
     assert.equal(result.status, status, name);
   }
 });
+
+test("a resume lockout whose record failed is recorded by the next rejection", { timeout: 30_000 }, async (t) => {
+  t.mock.method(console, "error", () => {});
+  let down = false;
+  const lockouts = [];
+  const f = await fixture(t, { auditLog: (eventType, actor, target, action, result, details) => {
+    if (down) throw new Error("audit store down");
+    if (details.reason === "rate_limited") lockouts.push(eventType);
+  } });
+  const attempt = async () => (await request(f.port, "/sync/v1/devices/device-a/resume", "POST", f.token, { password: "not-the-password" })).status;
+  for (let index = 0; index < 5; index += 1) assert.equal(await attempt(), 401);
+  down = true;
+  assert.equal(await attempt(), 429);
+  down = false;
+  assert.equal(await attempt(), 429);
+  assert.equal(await attempt(), 429);
+  assert.deepEqual(lockouts, ["sync.device.resume.failed"]);
+});
