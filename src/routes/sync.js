@@ -1480,6 +1480,16 @@ class SyncObjectStore {
     return { wasPaused };
   }
 
+  // For paths a caller can repeat at will: the inventory is read again only after it changed on disk.
+  isDevicePausedCached(username, deviceId) {
+    const stamp = this.inventoryFileStamp();
+    if (this.pauseIndex?.stamp !== stamp) {
+      const users = Object.entries(this.readSnapshot().users);
+      this.pauseIndex = { stamp, byUser: new Map(users.map(([name, user]) => [name, new Set(Object.keys(ownRecord(user, "pausedDevices") || {}))])) };
+    }
+    return Boolean(this.pauseIndex.byUser.get(username)?.has(pausedKey(deviceId)));
+  }
+
   isDevicePaused(username, deviceId) {
     return isPausedDevice(ownRecord(this.readSnapshot().users, username) || {}, deviceId);
   }
@@ -2342,7 +2352,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     if (reservation.retryAfter) {
       // One record per paused device; every other id, which the caller can make up, shares a single one.
       let paused = false;
-      try { paused = store.isDevicePaused(username, deviceId); } catch { /* counted with the unknown ids */ }
+      try { paused = store.isDevicePausedCached(username, deviceId); } catch { /* counted with the unknown ids */ }
       const audited = (reservation.lockedState.lockoutAudited ||= new Set());
       const marker = paused ? deviceId : null;
       if (!audited.has(marker) && audit("sync.device.resume.failed", req, deviceId, "resume", "failure", { reason: "rate_limited" })) {

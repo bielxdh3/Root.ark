@@ -1965,3 +1965,30 @@ test("issue 67 resume: unknown device ids cannot hide a paused device's first lo
   for (let i = 0; i < 2; i += 1) assert.equal((await resume("device-a")).status, 429);
   assert.deepEqual(auditEvents.filter((event) => event.details?.reason === "rate_limited").map((event) => event.target.id), ["made-up-0", "device-a"]);
 });
+
+test("issue 67 resume: repeated lockout rejections do not reread the inventory until it changes", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-lockout-index-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const key = crypto.randomBytes(32);
+  const auditEvents = [];
+  const created = [1, 2].map((index) => createFor(index, key));
+  const { port, route } = await startServer(t, { storagePath: path.join(dir, "objects.json"), burstGuard: createSyncBurstGuard({ maxDestructive: 1, windowMs: 600000, env: {} }), auditEvents });
+  for (const operation of created) assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", operation)).status, 201);
+
+  const resume = (deviceId) => jsonRequest(port, `/sync/v1/devices/${deviceId}/resume`, "POST", { password: "wrong" });
+  for (let i = 0; i < 5; i += 1) assert.equal((await resume("device-b")).status, 401);
+  assert.equal((await resume("device-a")).status, 429);
+  let reads = 0;
+  const readSnapshot = route.store.readSnapshot.bind(route.store);
+  route.store.readSnapshot = () => { reads += 1; return readSnapshot(); };
+  for (const deviceId of ["device-a", "device-a", "made-up-1", "made-up-2"]) assert.equal((await resume(deviceId)).status, 429);
+  assert.equal(reads, 0, "an unchanged inventory is not read again");
+
+  // A pause that happens after the lockout started must still get its own record.
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-1", "DELETE", deleteFor(1, created[0], key))).status, 200);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-2", "DELETE", deleteFor(2, created[1], key))).status, 423);
+  reads = 0;
+  for (let i = 0; i < 3; i += 1) assert.equal((await resume("device-a")).status, 429);
+  assert.equal(reads, 1, "the changed inventory is read once");
+  assert.equal(auditEvents.filter((event) => event.details?.reason === "rate_limited").length, 2);
+});
