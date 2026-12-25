@@ -134,7 +134,7 @@ test("permanent deletion spares version names that belong to another live file",
 
 test("cloud trash deletion uses the same version ownership check", () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
-  assert.equal(source.match(/trashService\.ownedVersionNames\(item, getTrashLoaders\(\)\)/g)?.length, 2);
+  assert.equal(source.match(/trashService\.ownedCloudNames\(item, getTrashLoaders\(\)\)/g)?.length, 2);
 });
 
 test("a running sync client adopts later revocations and never restores trust", () => {
@@ -263,7 +263,10 @@ test("stored version names that are not plain file names are never rewritten int
     loadFilePermissions: () => ({}),
     loadFileVersions: () => ({ "root/x": { versions: [{ storedAs: "kept.V1" }] } }),
   };
-  assert.deepEqual(trashService.ownedVersionNames(item, loaders), ["ok.v1"]);
+  // "kept.V1" claims "Kept.v1" only where the storage treats both as one file.
+  fs.writeFileSync("uploads/Kept.v1", "x");
+  const oneFile = fs.existsSync("uploads/kept.V1");
+  assert.deepEqual(trashService.ownedVersionNames(item, loaders), oneFile ? ["ok.v1"] : ["Kept.v1", "ok.v1"]);
 });
 
 test("strict version history reads reject corrupt data", () => {
@@ -286,4 +289,96 @@ test("strict version history reads reject corrupt data", () => {
     utils.loadKeyedObjectFromTable = original;
     delete require.cache[require.resolve("../repositories/fileVersionsRepository")];
   }
+});
+
+// One case per source in claimedNames(): each must protect both the version and
+// the current cloud object of the purged file.
+const emptyLoaders = () => memoryLoaders({});
+function otherItem(id, patch) {
+  return { id, itemType: "file", originalFolderId: "claims", originalFileName: "other.txt", status: "trashed",
+    deletedAt: new Date().toISOString(), restoreMetadata: {}, ...patch };
+}
+const history = (...names) => ({ versions: names.map((storedAs) => ({ storedAs })) });
+const claimSources = {
+  "live permissions": { loaders: { filePermissions: { "claims/doc": {}, "claims/doc.v1": {} } } },
+  "live version history": { loaders: { fileVersions: { "claims/x": history("doc", "doc.v1") } } },
+  "trashed folder histories": { other: { itemType: "folder", restoreMetadata: { fileVersions: { "claims/x": history("doc", "doc.v1") } } } },
+  "trashed folder history keys": { other: { itemType: "folder", restoreMetadata: { fileVersions: { "claims/doc": {}, "claims/doc.v1": {} } } } },
+  "trashed folder permissions": { other: { itemType: "folder", restoreMetadata: { filePermissions: { "claims/doc": {}, "claims/doc.v1": {} } } } },
+  "trashed file versions": { other: { originalFileName: "doc", restoreMetadata: { versions: history("doc.v1") } } },
+};
+const purged = {
+  id: "90909090-9090-4090-8090-909090909090", itemType: "file", originalFolderId: "claims", originalFileName: "doc",
+  status: "remote_delete_pending", restoreMetadata: { versions: history("doc.v1", "doc") },
+};
+
+function withTrashRegistry(entries, run) {
+  const registry = path.resolve("data", "trash-items.json");
+  const previous = fs.existsSync(registry) ? fs.readFileSync(registry) : null;
+  fs.mkdirSync(path.dirname(registry), { recursive: true });
+  fs.writeFileSync(registry, typeof entries === "string" ? entries : JSON.stringify(entries));
+  try { return run(); }
+  finally {
+    if (previous) fs.writeFileSync(registry, previous);
+    else fs.rmSync(registry);
+  }
+}
+
+test("unclaimed names include the current object and its versions", () => {
+  withTrashRegistry([], () => {
+    assert.deepEqual(trashService.ownedCloudNames(purged, emptyLoaders()), ["doc", "doc.v1"]);
+  });
+});
+
+for (const [name, source] of Object.entries(claimSources)) {
+  test(`${name} keep the current object and its versions`, () => {
+    const others = source.other ? [otherItem("91919191-9191-4191-8191-919191919191", source.other)] : [];
+    withTrashRegistry(others, () => {
+      const loaders = memoryLoaders(source.loaders || {});
+      assert.deepEqual(trashService.ownedCloudNames(purged, loaders), []);
+      assert.deepEqual(trashService.ownedVersionNames(purged, loaders), []);
+    });
+  });
+}
+
+test("a live replacement on disk keeps the current object and its history", () => {
+  fs.mkdirSync("uploads/claims", { recursive: true });
+  fs.writeFileSync("uploads/claims/doc", "new");
+  try {
+    withTrashRegistry([], () => {
+      const loaders = memoryLoaders({ fileVersions: { "claims/doc": history("doc.v1", "doc") } });
+      assert.deepEqual(trashService.ownedCloudNames(purged, loaders), []);
+    });
+  } finally { fs.rmSync("uploads/claims/doc"); }
+});
+
+test("a differently cased file does not adopt the purged file's history", () => {
+  fs.mkdirSync("uploads/claims", { recursive: true });
+  fs.writeFileSync("uploads/claims/DOC", "other");
+  try {
+    withTrashRegistry([], () => {
+      const loaders = memoryLoaders({ fileVersions: { "claims/doc": history("doc.v1", "doc") }, filePermissions: { "claims/DOC": {} } });
+      assert.deepEqual(trashService.ownedVersionNames(purged, loaders), ["doc.v1"]);
+    });
+  } finally { fs.rmSync("uploads/claims/DOC"); }
+});
+
+test("an unreadable trash snapshot aborts instead of claiming nothing", () => {
+  for (const registry of [
+    "{broken",
+    [otherItem("92929292-9292-4292-8292-929292929292", { restoreMetadata: "{broken" })],
+    [otherItem("93939393-9393-4393-8393-939393939393", { restoreMetadata: { versions: { versions: "broken" } } })],
+    [otherItem("94949494-9494-4494-8494-949494949494", { itemType: "folder", restoreMetadata: { fileVersions: "broken" } })],
+  ]) {
+    withTrashRegistry(registry, () => assert.throws(() => trashService.ownedCloudNames(purged, emptyLoaders())));
+  }
+});
+
+test("strict trash listing rejects a corrupt SQLite snapshot", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "repositories", "trashRepository.js"), "utf8");
+  const body = source.match(/^function rowToItem\([\s\S]*?^}/m)[0];
+  const rowToItem = new Function("normalizeTrashItem", "safeJsonParse", `${body}; return rowToItem;`)((value) => value, () => ({}));
+  const row = { status: "trashed", restore_metadata_json: "{broken" };
+  assert.deepEqual(rowToItem(row).restoreMetadata, {});
+  assert.throws(() => rowToItem(row, { strict: true }), SyntaxError);
 });

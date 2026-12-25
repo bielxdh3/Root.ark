@@ -38,7 +38,11 @@ function hasTrashTable() {
   }
 }
 
-function rowToItem(row) {
+function rowToItem(row, { strict = false } = {}) {
+  // A strict caller must not read a corrupt snapshot as "this item claims nothing".
+  if (strict && ["trashed", "move_pending"].includes(row.status) && row.restore_metadata_json) {
+    JSON.parse(row.restore_metadata_json);
+  }
   return normalizeTrashItem({
     ...row,
     metadata: safeJsonParse(row.metadata_json, {}),
@@ -101,7 +105,7 @@ function listTrashItems(options = {}) {
   const status = options.status || "trashed";
   if (isDbEnabled() && hasTrashTable()) {
     if (status === "*") {
-      return getDb().prepare("SELECT * FROM trash_items ORDER BY deleted_at DESC").all().map(rowToItem);
+      return getDb().prepare("SELECT * FROM trash_items ORDER BY deleted_at DESC").all().map((row) => rowToItem(row, options));
     }
     return getDb().prepare(`
       SELECT * FROM trash_items

@@ -1316,45 +1316,101 @@ function persistFolderPermanentDeletionIntent(item) {
   Object.assign(item, persisted);
 }
 
-// Version names come from stored metadata: delete only plain names that no other
-// live file or version history in the same folder claims. Both catalogs are read
-// strictly, so an unreadable owner aborts the purge for a later retry.
-function ownedVersionNames(item, loaders) {
-  const names = (item.restoreMetadata?.versions?.versions || [])
-    .map((version) => version.storedAs)
-    .filter((name) => typeof name === "string" && name && name !== "." && name !== ".."
-      && !/[\\/]/.test(name) && name !== item.originalFileName);
-  if (!names.length) return [];
-  const prefix = `${item.originalFolderId || "root"}/`;
-  // The trashed file's own history stays behind in the catalog; it claims these
-  // names only when a new file has taken its place.
-  const staleKey = hasLiveReplacement(item, loaders) ? null : `${prefix}${item.originalFileName}`;
-  // Compared without case: on Windows both spellings are the same file.
-  const claimed = new Set();
-  const claim = (name) => claimed.add(safeName(name).toLowerCase());
-  for (const key of Object.keys(loaders.loadFilePermissions({ strict: true }))) {
-    if (key.startsWith(prefix)) claim(key.slice(prefix.length));
-  }
-  for (const [key, history] of Object.entries(loaders.loadFileVersions({ strict: true }))) {
-    if (!key.startsWith(prefix) || key === staleKey) continue;
-    const versions = history?.versions ?? [];
-    if (!Array.isArray(versions)) throw new Error("Version history has an invalid shape");
-    for (const version of versions) claim(version?.storedAs);
-  }
-  // Another restorable item (same folder) may carry these names in its snapshot.
-  for (const other of trashRepository.listTrashItems({ status: "*" })) {
-    if (other.id === item.id || !["trashed", "move_pending"].includes(other.status)
-      || `${other.originalFolderId || "root"}/` !== prefix) continue;
-    for (const version of other.restoreMetadata?.versions?.versions || []) claim(version?.storedAs);
-  }
-  return names.filter((name) => !claimed.has(name.toLowerCase()));
+function historyNames(history) {
+  if (history === null || history === undefined) return [];
+  const versions = history.versions ?? [];
+  if (typeof history !== "object" || !Array.isArray(versions)) throw new Error("Version history has an invalid shape");
+  return versions.map((version) => version?.storedAs);
 }
 
+function snapshotMap(value) {
+  if (value === null || value === undefined) return {};
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("Trash ownership snapshot has an invalid shape");
+  return value;
+}
+
+// Every source that can claim an uploads object of the purged file's folder.
+// All reads are strict: an unreadable owner aborts the purge for a later retry.
+function claimedNames(item, loaders) {
+  const folderId = item.originalFolderId || "root";
+  const prefix = `${folderId}/`;
+  const claimed = [];
+  const claimKey = (key) => { if (key.startsWith(prefix)) claimed.push(key.slice(prefix.length)); };
+  const replaced = hasLiveReplacement(item, loaders);
+  // 1. A new live file under the same name.
+  if (replaced) claimed.push(item.originalFileName);
+  // 2. Live file permissions.
+  Object.keys(loaders.loadFilePermissions({ strict: true })).forEach(claimKey);
+  // 3. Live version histories. The purged file's own history stays behind in the
+  // catalog and only counts once a new file has taken its place.
+  const staleKey = replaced ? null : `${prefix}${item.originalFileName}`;
+  for (const [key, history] of Object.entries(loaders.loadFileVersions({ strict: true }))) {
+    if (key.startsWith(prefix) && key !== staleKey) claimed.push(...historyNames(history));
+  }
+  for (const other of trashRepository.listTrashItems({ status: "*", strict: true })) {
+    if (other.id === item.id || !["trashed", "move_pending"].includes(other.status)
+      || (other.originalFolderId || "root") !== folderId) continue;
+    const snapshot = snapshotMap(other.restoreMetadata);
+    if (other.itemType === "folder") {
+      // 4. A trashed folder: the files and histories it would restore.
+      Object.keys(snapshotMap(snapshot.filePermissions)).forEach(claimKey);
+      for (const [key, history] of Object.entries(snapshotMap(snapshot.fileVersions))) {
+        claimKey(key);
+        claimed.push(...historyNames(history));
+      }
+    } else {
+      // 5. Another trashed file: its current object and its versions.
+      claimed.push(other.originalFileName, ...historyNames(snapshot.versions));
+    }
+  }
+  return claimed.filter((name) => typeof name === "string" && name).map(safeName);
+}
+
+// Two spellings are one object only where the storage itself says so.
+function isSameStoredObject(directory, left, right) {
+  if (left === right) return true;
+  if (left.toLowerCase() !== right.toLowerCase()) return false;
+  const [a, b] = [left, right].map((name) => lstatIfPresentSync(path.join(directory, name), { bigint: true }));
+  return Boolean(a && b) && a.dev === b.dev && a.ino === b.ino;
+}
+
+// Names come from stored metadata: only plain names that nobody else claims.
+function unclaimedNames(item, loaders, candidates) {
+  const names = candidates.filter((name) => typeof name === "string" && name && name !== "." && name !== ".."
+    && !/[\\/]/.test(name));
+  if (!names.length) return [];
+  const folderId = item.originalFolderId || "root";
+  const directory = resolveRuntimePath("uploads", folderId === "root" ? "" : folderId);
+  const claimed = claimedNames(item, loaders);
+  return names.filter((name) => !claimed.some((owner) => isSameStoredObject(directory, name, owner)));
+}
+
+function storedVersionNames(item) {
+  return (item.restoreMetadata?.versions?.versions || [])
+    .map((version) => version.storedAs)
+    .filter((name) => name !== item.originalFileName);
+}
+
+function ownedVersionNames(item, loaders) {
+  return unclaimedNames(item, loaders, storedVersionNames(item));
+}
+
+// The provider objects a purge may delete: the current file and its versions.
+function ownedCloudNames(item, loaders) {
+  return unclaimedNames(item, loaders, [item.originalFileName, ...storedVersionNames(item)]);
+}
+
+// Matches the exact directory entry: a differently cased file has its own
+// catalog key, so it does not adopt this file's history.
 function hasLiveReplacement(item, loaders) {
   const folderId = item.originalFolderId || "root";
   const name = safeName(item.originalFileName);
-  return Boolean(loaders.loadFilePermissions({ strict: true })[`${folderId}/${name}`])
-    || lstatIfPresentSync(resolveRuntimePath("uploads", folderId === "root" ? "" : folderId, name)) !== null;
+  if (loaders.loadFilePermissions({ strict: true })[`${folderId}/${name}`]) return true;
+  try { return fs.readdirSync(resolveRuntimePath("uploads", folderId === "root" ? "" : folderId)).includes(name); }
+  catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 function removeStaleVersionHistory(item, loaders) {
@@ -1654,6 +1710,7 @@ module.exports = {
   moveFileToTrash,
   moveFolderToTrash,
   reconcilePendingTrashMoves,
+  ownedCloudNames,
   ownedVersionNames,
   permanentlyDelete,
   queueRemoteDeletion,
