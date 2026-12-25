@@ -20,7 +20,7 @@ DB_AUTO_BACKUP_ON_START=false
 ## Rodar migrations
 
 ```powershell
-npm install
+npm ci
 npm run db:migrate
 ```
 
