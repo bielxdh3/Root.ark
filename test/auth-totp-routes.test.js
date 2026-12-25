@@ -780,3 +780,32 @@ test("policy outages and crashes on 2FA routes are audited", async () => {
     assertNoSecretsAudited(harness.events, RANDOM_TEST_PASSWORD_1, "store down");
   }
 });
+
+test("a failing audit store never changes a refusal or hides the original error", async () => {
+  const admin = user("audit-down-admin", "admin");
+  const logged = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => logged.push(args);
+  const auditLog = () => { throw Object.assign(new Error(`disk full ${RANDOM_TEST_PASSWORD_1}`), { code: "AUDIT_STORE_UNAVAILABLE" }); };
+  try {
+    const harness = createHarness([admin, user("alice")], { auditLog });
+    const wrong = { password: `${RANDOM_TEST_PASSWORD_1}x`, code: "000000" };
+    for (const [path, body, status] of [
+      ["/auth/login", { username: admin.username, password: wrong.password }, 401],
+      ["/auth/login/2fa", { challengeId: "unknown", code: "000000" }, 401],
+      ["/auth/2fa/enroll", wrong, 401],
+      ["/auth/2fa/confirm", wrong, 400],
+      ["/auth/2fa/disable", wrong, 401],
+      ["/users/:username/2fa/reset", wrong, 401],
+    ]) assert.equal((await harness.call("POST", path, body, admin.username)).code, status, path);
+
+    const broken = createHarness([admin], { auditLog, loadUsers: () => { throw new Error("store down"); } });
+    for (const path of ["/auth/2fa/enroll", "/auth/2fa/confirm", "/auth/2fa/disable", "/users/:username/2fa/reset"]) {
+      await assert.rejects(broken.call("POST", path, wrong, admin.username), /store down/, path);
+    }
+  } finally {
+    console.error = originalConsoleError;
+  }
+  assert.ok(logged.length >= 10);
+  assert.equal(JSON.stringify(logged).includes(RANDOM_TEST_PASSWORD_1), false);
+});

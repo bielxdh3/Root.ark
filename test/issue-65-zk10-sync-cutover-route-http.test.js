@@ -183,3 +183,16 @@ test("every refused resume leaves an audit record, including fence and account-s
       assert.equal(JSON.stringify(events).includes(RANDOM_TEST_PASSWORD_1), false);
     }
   });
+
+test("a failing audit store never changes a refused resume", { timeout: 30_000 }, async (t) => {
+  t.mock.method(console, "error", () => {});
+  const auditLog = () => { throw Object.assign(new Error("disk full"), { code: "AUDIT_STORE_UNAVAILABLE" }); };
+  for (const [name, options, password, status] of [
+    ["strict fence", { legacyCutoverStrict: true }, RANDOM_TEST_PASSWORD_1, 503],
+    ["wrong password", {}, "not-the-password", 401],
+  ]) {
+    const f = await fixture(t, { ...options, auditLog });
+    const result = await request(f.port, "/sync/v1/devices/device-a/resume", "POST", f.token, { password });
+    assert.equal(result.status, status, name);
+  }
+});

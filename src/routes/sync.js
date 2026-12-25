@@ -11,6 +11,7 @@ const { verifyAuthorizationProof } = require("../../sync-client/rootark-sync-aut
 const { attestCiphertextOnlySyncState } = require("../services/deploymentResilience");
 const { createSyncBurstGuard } = require("../services/syncBurstGuard");
 const { DEFAULT_WINDOW, decryptSecret, normalizeOtp, verifyRecoveryCodeAsync, verifyTotp } = require("../services/totp");
+const { guardRefusalAudit } = require("../services/refusalAudit");
 const { authorizationDigest } = require("../services/syncResumeAccountProof");
 const { createSyncSqliteAccountWriteFence } = require("../services/syncSqliteAccountWriteFence");
 const { createZk10HttpResponseLeaseGuard } = require("../services/zk10LegacyHttpResponseLease");
@@ -1864,7 +1865,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   };
   const audit = (eventType, req, deviceId, action, result, details = {}) => {
     if (typeof auditLog !== "function") return;
-    auditLog(eventType, syncAuditActor(req.user), { type: "sync_device", id: String(deviceId).slice(0, 200) },
+    guardRefusalAudit(auditLog)(eventType, syncAuditActor(req.user), { type: "sync_device", id: String(deviceId).slice(0, 200) },
       action, result, syncAuditDetails(details, req.user));
   };
   const recoveryAuditReady = Promise.resolve().then(() => ready)

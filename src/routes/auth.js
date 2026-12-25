@@ -18,6 +18,7 @@ const {
   isTotpRequired,
   TOTP_POLICY_ERROR_MESSAGE,
 } = require("../services/totpPolicy");
+const { guardRefusalAudit } = require("../services/refusalAudit");
 const { reserveLoginAttempt, getLoginRejection, getLoginSecurityState, registerFailedLoginAttempt, resetLoginUsernameState, getRetryAfterSeconds } = require("../services/loginProtection");
 
 const loginChallenges = new Map();
@@ -216,7 +217,6 @@ function outranksActor(actor, target, normalizeUserPermissions) {
 function registerAuthRoutes(app, context) {
   const {
     authenticate,
-    auditLog,
     bcrypt,
     checkAnomalies,
     getAuditActor,
@@ -232,6 +232,7 @@ function registerAuthRoutes(app, context) {
     requirePermission,
     sessionCookieOptions,
   } = context;
+  const auditLog = guardRefusalAudit(context.auditLog);
 
   // Bounds every route here before it authenticates or touches storage; the stricter login/TOTP
   // attempt limits still apply inside the handlers.
