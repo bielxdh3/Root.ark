@@ -162,6 +162,23 @@ function normalizeTrustedDevicePolicy(config) {
     revokedDeviceIds: nativeObjectFreeze(revokedSnapshot) });
 }
 
+// Applies a freshly read local policy to a running client. Trust only narrows:
+// revocations accumulate and keys that were removed or replaced are dropped.
+function tightenTrustedDevicePolicy(config, fresh) {
+  const revoked = [...config.revokedDeviceIds];
+  for (const deviceId of fresh.revokedDeviceIds) {
+    if (!revoked.includes(deviceId)) revoked.push(deviceId);
+  }
+  const keys = nativeObjectCreate(null);
+  for (const deviceId of nativeObjectKeys(config.trustedDevicePublicKeys)) {
+    if (fresh.trustedDevicePublicKeys[deviceId] === config.trustedDevicePublicKeys[deviceId]) {
+      keys[deviceId] = config.trustedDevicePublicKeys[deviceId];
+    }
+  }
+  config.revokedDeviceIds = nativeObjectFreeze(revoked);
+  config.trustedDevicePublicKeys = nativeObjectFreeze(keys);
+}
+
 function args(argv, strict = false) {
   const result = nativeObjectCreate(null);
   if (strict) {
@@ -551,6 +568,7 @@ async function start(options = {}) {
   }
   const once = options.once === true || options.once === "true";
   do {
+    tightenTrustedDevicePolicy(config, normalizeTrustedDevicePolicy(readPrivateV2Config(configPath)));
     const summary = await engine.syncOnce();
     const report = syncCycleReport(summary, config.filesOnDemand);
     console.log(nativeCanonicalJson(report));
@@ -818,4 +836,5 @@ if (require.main === module) {
 module.exports = { args, fileKeyResolver, normalizeTrustedDevicePolicy,
   trustedAtomicBatchWitnessOptions, assertPinnedStrictLocalDeviceIdentity,
   syncCycleReport, assertOneShotSyncComplete,
-  start, history, resume, reviewPause, readResumeCredentials, previewPlan, readHistoricalRestorePlanInput };
+  start, history, resume, reviewPause, readResumeCredentials, previewPlan, readHistoricalRestorePlanInput,
+  tightenTrustedDevicePolicy };

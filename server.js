@@ -6847,10 +6847,8 @@ async function deleteCloudTrashItem(item) {
     return true;
   }
   await deleteFileFromCloud(item.originalFolderId || ROOT_FOLDER_ID, item.originalFileName, "uploads");
-  for (const version of item.restoreMetadata?.versions?.versions || []) {
-    if (version.storedAs && version.storedAs !== item.originalFileName) {
-      await deleteFileFromCloud(item.originalFolderId || ROOT_FOLDER_ID, version.storedAs, "uploads");
-    }
+  for (const storedName of trashService.ownedVersionNames(item, getTrashLoaders())) {
+    await deleteFileFromCloud(item.originalFolderId || ROOT_FOLDER_ID, storedName, "uploads");
   }
   return true;
 }
@@ -6914,11 +6912,8 @@ function deleteCloudTrashItemLater(item) {
 
   if (item.itemType === "file" && item.originalFileName) {
     deleteCloudFileLater(item.originalFolderId || ROOT_FOLDER_ID, item.originalFileName, "uploads");
-    const versions = item.restoreMetadata?.versions?.versions || [];
-    for (const version of versions) {
-      if (version.storedAs && version.storedAs !== item.originalFileName) {
-        deleteCloudFileLater(item.originalFolderId || ROOT_FOLDER_ID, version.storedAs, "uploads");
-      }
+    for (const storedName of trashService.ownedVersionNames(item, getTrashLoaders())) {
+      deleteCloudFileLater(item.originalFolderId || ROOT_FOLDER_ID, storedName, "uploads");
     }
   }
 }

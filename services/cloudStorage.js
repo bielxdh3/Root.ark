@@ -328,7 +328,7 @@ function createCloudStorage(options = {}) {
     return id;
   }
   async function getDriveFile(fileId, signal = undefined) {
-    const current = (await (await drive()).files.get({ fileId, fields: "id,parents,appProperties" },
+    const current = (await (await drive()).files.get({ fileId, fields: "id,parents,appProperties,size" },
       signal ? { signal } : undefined)).data;
     // A provider adapter must not answer a pinned ID lookup with metadata
     // belonging to a different physical file that shares the same app key.
@@ -775,6 +775,7 @@ function createCloudStorage(options = {}) {
     let inventoriedId = null;
     let inventoriedEtag = null;
     let inventoriedSize = null;
+    let declaredSize = null;
     if (backupInventoryPin !== undefined) {
       const validObject = backupInventoryPin && typeof backupInventoryPin === "object"
         && !Array.isArray(backupInventoryPin)
@@ -899,6 +900,7 @@ function createCloudStorage(options = {}) {
           throw cloudError("provider_error", "S3 returned a different ciphertext version");
         }
         input = response.Body;
+        declaredSize = inventoriedSize;
       }
       else {
         const existing = pinId === null
@@ -907,6 +909,7 @@ function createCloudStorage(options = {}) {
         if (!existing) return false;
         const current = await abortableProviderRead(() => getDriveFile(existing.id, signal), signal);
         assertDriveFileOwnership(current, cloudKey, folderId, area);
+        if (/^\d+$/.test(String(current.size))) declaredSize = Number(current.size);
         const response = await abortableProviderRead(async () => (await drive()).files.get(
           { fileId: existing.id, alt: "media" },
           { responseType: "stream", ...(signal ? { signal } : {}) }), signal);
@@ -943,15 +946,15 @@ function createCloudStorage(options = {}) {
           throw cloudError("provider_error", "Empty signed catalog object");
         }
       } else {
-        if (inventoriedEtag !== null) {
+        if (declaredSize !== null) {
           let bytes = 0;
           await pipeline(input, new Transform({ transform(chunk, _encoding, done) {
             bytes += chunk.length;
-            if (bytes > inventoriedSize) done(cloudError("provider_error", "S3 backup object exceeds inventoried byte length"));
+            if (bytes > declaredSize) done(cloudError("provider_error", "Cloud object exceeds its declared byte length"));
             else done(null, chunk);
           } }), fs.createWriteStream(stagedPath));
-          if (bytes !== inventoriedSize) {
-            throw cloudError("provider_error", "S3 backup object is shorter than inventoried byte length");
+          if (bytes !== declaredSize) {
+            throw cloudError("provider_error", "Cloud object is shorter than its declared byte length");
           }
         } else await pipeline(input, fs.createWriteStream(stagedPath));
       }
@@ -1019,7 +1022,7 @@ function createCloudStorage(options = {}) {
   async function removePrefix(value) {
     assertProvider(); if (!enabled()) return false;
     const clean = normalizePrefix(value); if (clean !== prefix && !clean.startsWith(`${prefix}/`)) throw cloudError("invalid_prefix", "Prefix is outside cloud root");
-    if (provider === "s3") { const bucketName = bucket(); let token; do { const page = await (await s3()).send(new (require("@aws-sdk/client-s3").ListObjectsV2Command)({ Bucket: bucketName, Prefix: `${clean}/`, ContinuationToken: token })); const objects = (page.Contents || []).map(({ Key }) => ({ Key })).filter(({ Key }) => Key); if (objects.length) { const deleted = await (await s3()).send(new (require("@aws-sdk/client-s3").DeleteObjectsCommand)({ Bucket: bucketName, Delete: { Objects: objects } })); if (deleted.Errors?.length) throw cloudError("partial_delete", "Cloud prefix deletion was incomplete"); } token = page.NextContinuationToken; } while (token); return true; }
+    if (provider === "s3") { const bucketName = bucket(); const seen = new Set(); let token; do { const page = await (await s3()).send(new (require("@aws-sdk/client-s3").ListObjectsV2Command)({ Bucket: bucketName, Prefix: `${clean}/`, ContinuationToken: token })); assertPageAdvances(page.NextContinuationToken, seen, page.IsTruncated); const objects = (page.Contents || []).map(({ Key }) => ({ Key })).filter(({ Key }) => Key); if (objects.length) { const deleted = await (await s3()).send(new (require("@aws-sdk/client-s3").DeleteObjectsCommand)({ Bucket: bucketName, Delete: { Objects: objects } })); if (deleted.Errors?.length) throw cloudError("partial_delete", "Cloud prefix deletion was incomplete"); } token = page.NextContinuationToken; } while (token); return true; }
     const relative = clean.startsWith(`${prefix}/`) ? clean.slice(prefix.length + 1) : "";
     const [area, ...folderSegments] = relative.split("/");
     const folderId = folderSegments.join("/");
@@ -1034,6 +1037,7 @@ function createCloudStorage(options = {}) {
   }
   async function list(folderId, area = "uploads") {
     assertProvider(); if (!enabled()) return []; const prefixKey = `${key(folderId, "", area)}/`; const files = [];
+    const seen = new Set();
     if (provider === "s3") {
       const bucketName = bucket(); let token;
       do {
@@ -1052,6 +1056,7 @@ function createCloudStorage(options = {}) {
           files.push(entry);
         }
         token = page.NextContinuationToken;
+        assertPageAdvances(token, seen, page.IsTruncated);
       } while (token);
       return files;
     }
@@ -1080,6 +1085,7 @@ function createCloudStorage(options = {}) {
         files.push(entry);
       }
       token = page.data.nextPageToken;
+      assertPageAdvances(token, seen);
     } while (token);
     return files;
   }
@@ -1091,6 +1097,14 @@ function createCloudStorage(options = {}) {
     key, inventory: (...args) => run(inventory, ...args), resolveUploadId: (...args) => run(resolveUploadId, ...args), upload: (...args) => run(upload, ...args), download: (...args) => run(download, ...args), remove: (...args) => run(remove, ...args), removePrefix: (...args) => run(removePrefix, ...args), list: (...args) => run(list, ...args) };
 }
 
+// A provider that reports more pages without advancing would otherwise loop
+// forever or pass off a partial listing as complete.
+function assertPageAdvances(token, seen, truncated) {
+  if ((truncated === true && !token) || (token && seen.has(token))) {
+    throw cloudError("provider_error", "Provider pagination did not advance");
+  }
+  if (token) seen.add(token);
+}
 function normalizePrefix(value) { const clean = String(value || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""); if (!clean || clean.split("/").some((part) => !part || part === "." || part === "..")) throw cloudError("invalid_prefix", "Invalid cloud prefix"); return clean; }
 function cloudError(code, message) { const error = new Error(message); error.code = code; return error; }
 function isDriveFileId(value) { return /^[A-Za-z0-9_-]{1,256}$/.test(String(value || "")); }

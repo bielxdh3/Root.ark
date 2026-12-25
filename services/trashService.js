@@ -1316,6 +1316,22 @@ function persistFolderPermanentDeletionIntent(item) {
   Object.assign(item, persisted);
 }
 
+// Version names come from stored metadata: delete only those that no other live
+// file or version history in the same folder currently claims.
+function ownedVersionNames(item, loaders) {
+  const folderId = item.originalFolderId || "root";
+  const permissions = loaders?.loadFilePermissions?.() || {};
+  const claimed = new Set();
+  for (const [key, history] of Object.entries(loaders?.loadFileVersions?.() || {})) {
+    if (!key.startsWith(`${folderId}/`)) continue;
+    for (const version of history?.versions || []) claimed.add(safeName(version.storedAs));
+  }
+  return (item.restoreMetadata?.versions?.versions || [])
+    .map((version) => safeName(version.storedAs))
+    .filter((name) => name && name !== item.originalFileName
+      && !permissions[`${folderId}/${name}`] && !claimed.has(name));
+}
+
 function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) {
   const target = getTrashAbsolutePath(item);
   let folders = null;
@@ -1353,15 +1369,11 @@ function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) 
       removeFolderMetadata({ folderId: restoredFolderId, loaders });
     }
   }
+  const versionNames = item.itemType === "file" ? ownedVersionNames(item, loaders) : [];
   fs.rmSync(target, { recursive: true, force: true });
   if (item.itemType === "file") {
-    const versions = item.restoreMetadata?.versions?.versions || [];
     const uploadDir = resolveRuntimePath("uploads", item.originalFolderId === "root" ? "" : item.originalFolderId);
-    for (const version of versions) {
-      if (version.storedAs && version.storedAs !== item.originalFileName) {
-        fs.rmSync(path.join(uploadDir, safeName(version.storedAs)), { force: true });
-      }
-    }
+    for (const name of versionNames) fs.rmSync(path.join(uploadDir, name), { force: true });
   } else if (item.itemType === "folder") {
     if (!originalFolderIsPresent) {
       removeFolderMetadata({ folderId: item.originalFolderId, loaders });
@@ -1606,6 +1618,7 @@ module.exports = {
   moveFileToTrash,
   moveFolderToTrash,
   reconcilePendingTrashMoves,
+  ownedVersionNames,
   permanentlyDelete,
   queueRemoteDeletion,
   completeRemoteDeletion,
