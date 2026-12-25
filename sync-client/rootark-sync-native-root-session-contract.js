@@ -99,8 +99,8 @@ const ROOT_SESSION_CONTRACT = Object.freeze({
 });
 
 class RootSessionUnavailableError extends Error {
-  constructor(code) {
-    super("Issue #66 native root custody is not available; recovery must remain blocked");
+  constructor(code, recovery = "") {
+    super(`Issue #66 native root custody is not available; recovery must remain blocked${recovery}`);
     this.name = "RootSessionUnavailableError";
     this.code = code;
   }
@@ -132,7 +132,8 @@ function loadNativeRootSessionAddon() {
   // Runtime never compiles or downloads native code. The operator builds it
   // explicitly with `npm run build:native`; until then this stays closed.
   if (!fs.existsSync(addonPath)) {
-    throw new RootSessionUnavailableError(ROOT_SESSION_ERROR.NATIVE_UNAVAILABLE);
+    throw new RootSessionUnavailableError(ROOT_SESSION_ERROR.NATIVE_UNAVAILABLE,
+      ". Build the native addon on a trusted machine with `npm run build:native`, then run the command again");
   }
   cachedAddon = require(addonPath);
   return cachedAddon;

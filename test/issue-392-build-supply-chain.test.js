@@ -25,7 +25,7 @@ test("issue 392 F206: loading a missing native addon never starts a build", (t) 
   fs.writeFileSync(path.join(dir, "scripts", "build-root-session-addon.js"),
     'exports.buildAddon = () => require("node:fs").writeFileSync(require("node:path").join(__dirname, "built"), "");\n');
   const { loadNativeRootSessionAddon } = require(path.join(dir, "sync-client", contract));
-  assert.throws(loadNativeRootSessionAddon, { code: "root_session_native_unavailable" });
+  assert.throws(loadNativeRootSessionAddon, { code: "root_session_native_unavailable", message: /npm run build:native/ });
   assert.equal(fs.existsSync(path.join(dir, "scripts", "built")), false);
 });
 
@@ -50,6 +50,13 @@ test("issue 392 F206: the Windows build ignores headers cached for another Node 
   assert.equal(probe(), null);
   seed(process.versions.node);
   assert.ok(probe().inc.includes(process.versions.node));
+});
+
+test("issue 392 F206: the guide asks for the native build before any Files On-Demand command", () => {
+  const section = read("SYNC.md").split(/^## Files On-Demand no sync v2.*$/m)[1];
+  const build = section.indexOf("npm run build:native");
+  assert.ok(build !== -1 && build < section.indexOf("rootark-sync-v2.js browse"));
+  assert.match(section.slice(0, section.indexOf("rootark-sync-v2.js browse")), /`start`, `browse`[^.]*`status`/);
 });
 
 test("issue 392 F210: setup docs install from the lockfile", () => {
