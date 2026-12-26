@@ -29,6 +29,10 @@ function registerTrashRoutes(app, context) {
     serializeTrashItemForUser,
     trashRepository,
     trashService,
+    listCloudFiles,
+    downloadFileFromCloud,
+    prepareCloudUploadMutations,
+    processCloudUploadMutationsLater,
   } = context;
 
   const listVisibleItems = () => trashRepository.listTrashItems({ status: "*" })
@@ -77,34 +81,64 @@ function registerTrashRoutes(app, context) {
     if (!item || item.status !== "trashed") return res.status(404).json({ error: "Item nao encontrado na lixeira" });
     if (!canRestoreTrashItem(req, item)) return res.status(403).json({ error: "Permissao negada para restaurar" });
 
+    // Returns the reloaded item only while the session may still restore it.
+    // Otherwise the refusal has been sent. Repeat after every await.
+    const authorizeRestore = () => {
+      if (!refreshAuthenticatedUser(req, res)) return null;
+      const refuse = (status, body) => { res.status(status).json(body); return null; };
+      if (!req.user?.permissions?.listFiles) return refuse(403, { error: "Permissao negada: listFiles" });
+      let currentItem;
+      try {
+        currentItem = trashRepository.getTrashItem(id);
+      } catch (error) {
+        auditLog("trash.restore.failed", getAuditActor(req), { type: "trash", id }, "restore", "failure", { error: error.message });
+        return refuse(500, { error: "Erro ao restaurar item" });
+      }
+      if (currentItem?.status === "remote_delete_pending" && canSeeItem(req, currentItem)) return refuse(409, { error: "Exclusao remota pendente", remoteDeletion: remoteStatus(currentItem) });
+      if (!currentItem || currentItem.status !== "trashed" || currentItem.itemType !== item.itemType || currentItem.originalFolderId !== item.originalFolderId || currentItem.originalFileName !== item.originalFileName || currentItem.trashPath !== item.trashPath) return refuse(404, { error: "Item nao encontrado na lixeira" });
+      if (!canRestoreTrashItem(req, currentItem)) return refuse(403, { error: "Permissao negada para restaurar" });
+      if (currentItem.metadata?.permanentDeletion?.state === "pending") return refuse(409, { error: "Exclusao permanente pendente" });
+      return currentItem;
+    };
+
     const restoreTrashItem = async () => {
-    if (!refreshAuthenticatedUser(req, res)) return;
-    if (!req.user?.permissions?.listFiles) return res.status(403).json({ error: "Permissao negada: listFiles" });
-    let currentItem;
-    try {
-      currentItem = trashRepository.getTrashItem(id);
-    } catch (error) {
-      auditLog("trash.restore.failed", getAuditActor(req), { type: "trash", id }, "restore", "failure", { error: error.message });
-      return res.status(500).json({ error: "Erro ao restaurar item" });
-    }
-    if (currentItem?.status === "remote_delete_pending" && canSeeItem(req, currentItem)) return res.status(409).json({ error: "Exclusao remota pendente", remoteDeletion: remoteStatus(currentItem) });
-    if (!currentItem || currentItem.status !== "trashed" || currentItem.itemType !== item.itemType || currentItem.originalFolderId !== item.originalFolderId || currentItem.originalFileName !== item.originalFileName || currentItem.trashPath !== item.trashPath) return res.status(404).json({ error: "Item nao encontrado na lixeira" });
-    if (!canRestoreTrashItem(req, currentItem)) return res.status(403).json({ error: "Permissao negada para restaurar" });
-    if (currentItem.metadata?.permanentDeletion?.state === "pending") {
-      return res.status(409).json({ error: "Exclusao permanente pendente" });
-    }
+    let currentItem = authorizeRestore();
+    if (!currentItem) return;
 
     try {
       let restored;
+      let cloudCopy;
       if (currentItem.itemType === "file") {
         const folder = getFolderById(currentItem.originalFolderId) || getFolderById(rootFolderId);
         const paths = ensureFolderDirectories(folder.id);
+        let destination = { ...folder, ...paths };
+        let remoteNames = null;
+        if (isCloudStorageEnabled()) {
+          await trashService.hydrateTrashedVersions(currentItem, getTrashLoaders(), {
+            list: (folderId) => listCloudFiles(folderId, "uploads"),
+            download: (folderId, name, target) => downloadFileFromCloud(folderId, name, target, "uploads"),
+          });
+          remoteNames = new Set((await listCloudFiles(destination.id, "uploads")).map((file) => file.name));
+          // The provider calls yield: session, item and folder may have changed.
+          currentItem = authorizeRestore();
+          if (!currentItem) return;
+          const currentFolder = getFolderById(currentItem.originalFolderId) || getFolderById(rootFolderId);
+          if (currentFolder?.id !== destination.id) return res.status(409).json({ error: "A pasta de destino mudou. Tente novamente." });
+          destination = { ...currentFolder, ...paths };
+        }
         restored = trashService.restoreFile({
           item: currentItem,
-          folder: { ...folder, ...paths },
+          folder: destination,
           restoredBy: req.user.username,
           loaders: getTrashLoaders(),
+          remoteNames,
+          publish: isCloudStorageEnabled() ? (folderId, names) => {
+            const publication = prepareCloudUploadMutations(folderId, names);
+            cloudCopy = "pending";
+            return publication;
+          } : null,
         });
+        if (cloudCopy) processCloudUploadMutationsLater();
         auditLog("trash.file.restored", getAuditActor(req), { type: "trash", id }, "restored", "success", {
           originalFolderId: currentItem.originalFolderId,
           fileName: currentItem.originalFileName,
@@ -122,12 +156,15 @@ function registerTrashRoutes(app, context) {
       }
       addActionHistory(currentItem.itemType === "file" ? "trash_file_restored" : "trash_folder_restored", currentItem.originalFileName || currentItem.originalFolderName, req.user.username, { trashId: id });
       broadcastDataChanged("trash", { id, action: "restored" });
-      res.json({ message: "Item restaurado", item: serializeTrashItemForUser(restored) });
+      res.json({ message: "Item restaurado", item: serializeTrashItemForUser(restored), ...(cloudCopy ? { cloudCopy } : {}) });
     } catch (error) {
       auditLog("trash.restore.failed", getAuditActor(req), { type: "trash", id }, "restore", "failure", {
         itemType: item.itemType,
         error: error.message,
       });
+      if (error.code === "TRASH_VERSION_UNAVAILABLE") {
+        return res.status(409).json({ error: "Restauracao recusada: uma versao deste arquivo nao esta disponivel. O item continua na lixeira." });
+      }
       res.status(500).json({ error: "Erro ao restaurar item" });
     }
     };

@@ -30,15 +30,26 @@ function normalizeTrashItem(item = {}) {
   };
 }
 
+function probeTrashTable() {
+  return Boolean(getDb().prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='trash_items'").get());
+}
+
 function hasTrashTable() {
   try {
-    return Boolean(getDb().prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='trash_items'").get());
+    return probeTrashTable();
   } catch {
     return false;
   }
 }
 
-function rowToItem(row) {
+function rowToItem(row, { strict = false } = {}) {
+  // A strict caller must not read a corrupt snapshot as "this item claims nothing".
+  if (strict && ["trashed", "move_pending"].includes(row.status) && row.restore_metadata_json) {
+    const snapshot = JSON.parse(row.restore_metadata_json);
+    if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
+      throw new Error("Trash snapshot has an invalid shape");
+    }
+  }
   return normalizeTrashItem({
     ...row,
     metadata: safeJsonParse(row.metadata_json, {}),
@@ -99,15 +110,16 @@ function saveJsonItems(items) {
 
 function listTrashItems(options = {}) {
   const status = options.status || "trashed";
-  if (isDbEnabled() && hasTrashTable()) {
+  // A strict read never turns a failed probe into the JSON registry.
+  if (isDbEnabled() && (options.strict ? probeTrashTable() : hasTrashTable())) {
     if (status === "*") {
-      return getDb().prepare("SELECT * FROM trash_items ORDER BY deleted_at DESC").all().map(rowToItem);
+      return getDb().prepare("SELECT * FROM trash_items ORDER BY deleted_at DESC").all().map((row) => rowToItem(row, options));
     }
     return getDb().prepare(`
       SELECT * FROM trash_items
       WHERE status = ?
       ORDER BY deleted_at DESC
-    `).all(status).map(rowToItem);
+    `).all(status).map((row) => rowToItem(row, options));
   }
 
   return loadJsonItems()

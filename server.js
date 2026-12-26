@@ -1028,23 +1028,25 @@ function saveFileExpirations(entries) {
   broadcastDataChanged("expirations");
 }
 
-function loadFileVersions() {
+function loadFileVersions({ strict = false } = {}) {
   if (shouldUseDatabase()) {
     try {
-      const entries = fileVersionsRepository.loadFileVersions();
+      const entries = fileVersionsRepository.loadFileVersions({ strict });
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
       console.error("Falha ao ler versoes do SQLite:", error.message);
+      if (strict) throw error;
       if (!shouldReadJsonFallback()) return {};
     }
   }
-  if (!fs.existsSync(FILE_VERSIONS_FILE)) return {};
-
   try {
+    if (isStoreMissing(FILE_VERSIONS_FILE, strict)) return {};
     const entries = JSON.parse(fs.readFileSync(FILE_VERSIONS_FILE, "utf-8"));
+    if (strict) return assertStoreShape(entries);
     return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
   } catch (error) {
     console.error("Falha ao ler versoes de arquivos:", error.message);
+    if (strict) throw error;
     return {};
   }
 }
@@ -6783,10 +6785,22 @@ function canRestoreTrashItem(req, item) {
   return item.itemType === "file" && folder && hasFolderAccess(req, folder);
 }
 
+// A version left behind by a trashed file, unless a live file now owns the name.
+function isTrashedVersionName(folderId, name) {
+  if (!trashService.isVersionName(name) || getFilePermissionEntry(folderId, name)) return false;
+  const entries = loadFileVersions();
+  if (entries[getFileVersionKey(folderId, name)]) return false;
+  if (Object.entries(entries).some(([key, value]) => key.startsWith(`${folderId}/`)
+    && normalizeVersionHistory(value).versions.some((version) => version.storedAs === name))) return false;
+  return trashService.holdsStoredVersion(folderId, name);
+}
+
 function isFileInTrash(folderId, fileName) {
   const normalizedFolderId = folderId || ROOT_FOLDER_ID;
   const normalizedName = path.basename(fileName || "");
-  if (!trashRepository.isFileTrashed(normalizedFolderId, normalizedName)) return false;
+  if (!trashRepository.isFileTrashed(normalizedFolderId, normalizedName)) {
+    return isTrashedVersionName(normalizedFolderId, normalizedName);
+  }
   const pendingReplacement = trashRepository.listPendingFileRemoteDeletions(normalizedFolderId, normalizedName)
     .some(isTrashReplacementActive);
   return !pendingReplacement;
@@ -6843,15 +6857,18 @@ async function deleteCloudTrashItem(item) {
   assertZk10LegacyBackupNotStrict();
   if (!isCloudStorageEnabled()) return false;
   if (item.itemType === "folder") {
-    await deleteCloudPrefix(getCloudKey(item.originalFolderId, "", "uploads"));
+    const claimed = trashService.claimedFolderNames(item, getTrashLoaders());
+    if (!claimed.size) await deleteCloudPrefix(getCloudKey(item.originalFolderId, "", "uploads"));
+    else {
+      for (const file of await listCloudFiles(item.originalFolderId, "uploads")) {
+        if (!claimed.has(file.name)) await deleteFileFromCloud(item.originalFolderId, file.name, "uploads");
+      }
+    }
     await deleteCloudPrefix(getCloudKey(item.originalFolderId, "", "temp"));
     return true;
   }
-  await deleteFileFromCloud(item.originalFolderId || ROOT_FOLDER_ID, item.originalFileName, "uploads");
-  for (const version of item.restoreMetadata?.versions?.versions || []) {
-    if (version.storedAs && version.storedAs !== item.originalFileName) {
-      await deleteFileFromCloud(item.originalFolderId || ROOT_FOLDER_ID, version.storedAs, "uploads");
-    }
+  for (const storedName of trashService.ownedCloudNames(item, getTrashLoaders())) {
+    await deleteFileFromCloud(item.originalFolderId || ROOT_FOLDER_ID, storedName, "uploads");
   }
   return true;
 }
@@ -6909,17 +6926,14 @@ async function processPendingCloudTrashItems() {
 function deleteCloudTrashItemLater(item) {
   if (!item) return;
   if (item.itemType === "folder") {
-    deleteCloudFolderLater(item.originalFolderId);
+    // A whole-folder removal cannot spare objects; claimed ones keep the prefix.
+    if (!trashService.claimedFolderNames(item, getTrashLoaders()).size) deleteCloudFolderLater(item.originalFolderId);
     return;
   }
 
   if (item.itemType === "file" && item.originalFileName) {
-    deleteCloudFileLater(item.originalFolderId || ROOT_FOLDER_ID, item.originalFileName, "uploads");
-    const versions = item.restoreMetadata?.versions?.versions || [];
-    for (const version of versions) {
-      if (version.storedAs && version.storedAs !== item.originalFileName) {
-        deleteCloudFileLater(item.originalFolderId || ROOT_FOLDER_ID, version.storedAs, "uploads");
-      }
+    for (const storedName of trashService.ownedCloudNames(item, getTrashLoaders())) {
+      deleteCloudFileLater(item.originalFolderId || ROOT_FOLDER_ID, storedName, "uploads");
     }
   }
 }
@@ -13686,6 +13700,10 @@ registerTrashRoutes(app, {
   runCloudFolderLifecycleMutation,
   rootFolderId: ROOT_FOLDER_ID,
   serializeTrashItemForUser,
+  listCloudFiles,
+  downloadFileFromCloud,
+  prepareCloudUploadMutations,
+  processCloudUploadMutationsLater,
   trashRepository,
   trashService,
 });
@@ -14719,6 +14737,23 @@ app.post("/delete/:name", deleteRateLimit, authenticate, async (req, res) => {
     }
     const filePath = path.join(currentFolder.uploadDir, name);
     await ensureCloudFileCached(folder.id, name, filePath, "uploads");
+    if (isCloudStorageEnabled()) {
+      try {
+        await trashService.hydrateVersionsBeforeTrash({
+          folder: currentFolder,
+          fileName: name,
+          loaders: getTrashLoaders(),
+          list: (folderId) => listCloudFiles(folderId, "uploads"),
+          download: (folderId, stored, target) => downloadFileFromCloud(folderId, stored, target, "uploads"),
+        });
+      } catch (error) {
+        auditLog("trash.delete.failed", getAuditActor(req), { type: "file", id: name }, "move_to_trash", "failure", {
+          folderId: folder.id,
+          error: error.message,
+        });
+        return res.status(409).json({ error: "Exclusao recusada: uma versao deste arquivo nao pode ser obtida da nuvem. Tente novamente." });
+      }
+    }
     if (!refreshAuthenticatedUser(req, res)) return;
     const publishFolder = getFolderById(folder.id);
     if (!publishFolder || !isFolderAvailable(publishFolder.id)) return res.status(404).json({ error: "Pasta nao encontrada" });

@@ -7,7 +7,9 @@ const loginAttemptsByUsername = new Map();
 
 function getLoginSecurityConfig() {
   const getEnvNumber = (name, fallback) => {
-    const value = Number(process.env[name]);
+    // A blank variable (e.g. an unset compose substitution) must not read as 0.
+    const raw = String(process.env[name] ?? "").trim();
+    const value = raw ? Number(raw) : NaN;
     return Number.isFinite(value) && value >= 0 ? value : fallback;
   };
   const configuredWindowSeconds = getEnvNumber("LOGIN_RATE_LIMIT_WINDOW", 60);

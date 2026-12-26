@@ -399,11 +399,11 @@ function directorySize(dir) {
   return total;
 }
 
-function getAvailableRestoreName(destinationDir, originalName) {
+function getAvailableRestoreName(destinationDir, originalName, occupied = new Set()) {
   const parsed = path.parse(safeName(originalName));
   let candidate = safeName(originalName);
   let index = 1;
-  while (fs.existsSync(path.join(destinationDir, candidate))) {
+  while (occupied.has(candidate) || fs.existsSync(path.join(destinationDir, candidate))) {
     candidate = `${parsed.name} (restored${index > 1 ? ` ${index}` : ""})${parsed.ext}`;
     index += 1;
   }
@@ -652,6 +652,8 @@ function reconcileFileTrashMove(item, loaders) {
     if (lstatIfPresentSync(source)) throw new Error("Trash move recovery destination changed before restore");
     movePath(staged, source);
   }
+  const carried = carriedVersionsDir(item);
+  if (carried) fs.rmSync(carried, { recursive: true, force: true });
   removeEmptyTrashDirectory(path.dirname(staged));
   removePendingTrashMove(recovered);
 }
@@ -789,6 +791,7 @@ function removeFileMetadata(context, capabilityAliases = []) {
   for (const [load, save] of [
     [loaders.loadFilePermissions, loaders.saveFilePermissions],
     [loaders.loadFileExpirations, loaders.saveFileExpirations],
+    [loaders.loadFileVersions, loaders.saveFileVersions],
     [loaders.loadEncryptedFiles, loaders.saveEncryptedFiles],
   ]) {
     const entries = load();
@@ -1045,6 +1048,8 @@ function moveFileToTrash({ folder, fileName, deletedBy, deleterSessionVersion, l
       },
     },
   };
+  // Names nobody else claims leave the folder once the item is safely recorded.
+  const releasable = unclaimedNames(trashItem, loaders, plainVersionNames(trashItem), isSameStoredObject, { moving: true });
   const persistedIntent = saveTrashMoveIntentOrConfirm(pendingItem);
   try { movePath(sourcePath, trashPath); }
   catch (error) {
@@ -1064,7 +1069,20 @@ function moveFileToTrash({ folder, fileName, deletedBy, deleterSessionVersion, l
   }
   const mutationIntent = markTrashMoveCapabilityRevocationStarted(persistedIntent);
   removeFileMetadata({ folder, fileName: cleanName, loaders }, capabilityAliases);
-  return saveTrashItemOrRollback(trashItem, loaders, mutationIntent);
+  let carried;
+  try { carried = new Set(carryVersionFiles(trashItem, [folder.uploadDir])); }
+  catch (error) {
+    reconcilePendingTrashItem(mutationIntent, loaders);
+    throw error;
+  }
+  const saved = saveTrashItemOrRollback(trashItem, loaders, mutationIntent);
+  for (const name of releasable) {
+    if (!carried.has(name)) continue;
+    // A leftover copy is harmless; the item already holds its own.
+    try { fs.rmSync(path.join(folder.uploadDir, name), { force: true }); }
+    catch (error) { console.error("[trash] version cleanup failed:", error.code || "operational_failure"); }
+  }
+  return saved;
 }
 
 function moveFolderToTrash({ folder, deletedBy, deleterSessionVersion, loaders }) {
@@ -1164,19 +1182,67 @@ function getTrashAbsolutePath(item) {
   return ensureInside(TRASH_STORAGE_DIR, path.join(TRASH_STORAGE_DIR, String(item.trashPath || "")));
 }
 
-function restoreFile({ item, folder, restoredBy, loaders }) {
+// Provider keys a restore must not take: everything listed there except this
+// file's own leftovers that no live file has claimed since.
+function occupiedRemoteNames(item, folder, loaders, remoteNames) {
+  if (!remoteNames) return new Set();
+  const own = new Set(folder.id === item.originalFolderId ? [item.originalFileName, ...plainVersionNames(item)] : []);
+  const prefix = `${folder.id}/`;
+  const live = new Set(Object.keys(loaders.loadFilePermissions())
+    .filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)));
+  // Earlier releases left a trashed file's history in the catalog.
+  const staleKey = own.size && !hasLiveReplacement(item, loaders) ? `${prefix}${item.originalFileName}` : null;
+  for (const [key, history] of Object.entries(loaders.loadFileVersions())) {
+    if (!key.startsWith(prefix) || key === staleKey) continue;
+    for (const name of [key.slice(prefix.length), ...historyNames(history)]) live.add(name);
+  }
+  return new Set([...remoteNames].filter((name) => !own.has(name) || live.has(name)));
+}
+
+// publish(folderId, names) must durably queue the provider copies of a file that
+// is restored, and return { rollback }. remoteNames lists the destination
+// folder at the provider.
+function restoreFile({ item, folder, restoredBy, loaders, publish = null, remoteNames = null }) {
+  if (item.metadata?.permanentDeletion?.state === "pending") {
+    throw new Error("File permanent deletion is pending");
+  }
   cancelRemoteDeletion(item, "restored");
   const sourcePath = getTrashAbsolutePath(item);
   const destinationDir = folder.uploadDir;
-  const restoredName = getAvailableRestoreName(destinationDir, item.originalFileName);
+  const occupied = occupiedRemoteNames(item, folder, loaders, remoteNames);
+  const restoredName = getAvailableRestoreName(destinationDir, item.originalFileName, occupied);
   const context = { folder, loaders };
-  const metadata = item.restoreMetadata || {};
   const previousMetadata = buildFileRestoreRollbackMetadata({ folder, fileName: restoredName, loaders });
+  const created = [];
+  let metadata = item.restoreMetadata || {};
+  const previousItem = { status: item.status, restoredBy: item.restoredBy, restoredAt: item.restoredAt, metadata: item.metadata };
+  const destination = path.join(destinationDir, restoredName);
+  let moved = false;
+  let publication = null;
+  let saved;
   try {
+    const foreign = foreignVersionNames(item, loaders);
+    metadata = { ...metadata, versions: placeRestoredVersions(item, folder, restoredName, created, occupied, foreign) };
     restoreFileMetadata(context, metadata, restoredName);
-    movePath(sourcePath, path.join(destinationDir, restoredName));
+    movePath(sourcePath, destination);
+    moved = true;
+    // Even in place: the provider keys may have been reused and deleted since.
+    if (publish) {
+      publication = publish(folder.id, [...new Set([restoredName,
+        ...(metadata.versions?.versions || []).map((version) => version.storedAs)])]
+        .filter((name) => isRegularFile(path.join(destinationDir, name))));
+    }
+    item.status = "restored";
+    item.restoredBy = restoredBy;
+    item.restoredAt = new Date().toISOString();
+    item.metadata = { ...item.metadata, restoredName };
+    saved = trashRepository.saveTrashItem(item);
   } catch (restoreError) {
+    Object.assign(item, previousItem);
     try {
+      publication?.rollback();
+      if (moved) movePath(destination, sourcePath);
+      for (const file of created) fs.rmSync(file, { force: true });
       restoreFileMetadataSnapshot(context, previousMetadata, restoredName, metadata);
     } catch (rollbackError) {
       throw new AggregateError([restoreError, rollbackError],
@@ -1184,11 +1250,14 @@ function restoreFile({ item, folder, restoredBy, loaders }) {
     }
     throw restoreError;
   }
-  item.status = "restored";
-  item.restoredBy = restoredBy;
-  item.restoredAt = new Date().toISOString();
-  item.metadata = { ...item.metadata, restoredName };
-  return trashRepository.saveTrashItem(item);
+  // The restore is already saved: a leftover private copy must not fail it.
+  const carried = carriedVersionsDir(item);
+  try {
+    if (carried) fs.rmSync(carried, { recursive: true, force: true });
+  } catch (error) {
+    console.error("Trash version cleanup failed:", error.code || "UNKNOWN");
+  }
+  return saved;
 }
 
 function listOtherTrashRestoreDestinationIds(itemId) {
@@ -1296,7 +1365,7 @@ function restoreFolder({ item, restoredBy, loaders, getDefaultFolder }) {
   return trashRepository.saveTrashItem(item);
 }
 
-function persistFolderPermanentDeletionIntent(item) {
+function persistPermanentDeletionIntent(item) {
   const existing = item.metadata?.permanentDeletion;
   const operationId = existing?.state === "pending" && typeof existing.operationId === "string"
     && existing.operationId
@@ -1311,9 +1380,303 @@ function persistFolderPermanentDeletionIntent(item) {
   if (!persisted || persisted.status !== "trashed"
     || persisted.metadata?.permanentDeletion?.state !== "pending"
     || persisted.metadata?.permanentDeletion?.operationId !== operationId) {
-    throw new Error("Folder permanent deletion intent could not be confirmed");
+    throw new Error("Permanent deletion intent could not be confirmed");
   }
   Object.assign(item, persisted);
+}
+
+function historyNames(history) {
+  if (history === null || history === undefined) return [];
+  const versions = history.versions ?? [];
+  if (typeof history !== "object" || !Array.isArray(versions)) throw new Error("Version history has an invalid shape");
+  return versions.map((version) => version?.storedAs);
+}
+
+function snapshotMap(value) {
+  if (value === null || value === undefined) return {};
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("Trash ownership snapshot has an invalid shape");
+  return value;
+}
+
+// Every source that can claim an uploads object of the purged item's folder.
+// It fails closed: any read error propagates and aborts the purge for a later retry.
+function claimedNames(item, loaders, { moving = false, restoring = false } = {}) {
+  const folderId = item.originalFolderId || "root";
+  const prefix = `${folderId}/`;
+  const claimed = [];
+  const claimKey = (key) => { if (key.startsWith(prefix)) claimed.push(key.slice(prefix.length)); };
+  const isFile = item.itemType !== "folder";
+  const replaced = isFile && !moving && hasLiveReplacement(item, loaders);
+  // 1. A new live file under the same name.
+  if (replaced) claimed.push(item.originalFileName);
+  // 2. Live file permissions.
+  Object.keys(loaders.loadFilePermissions({ strict: true })).forEach(claimKey);
+  // 3. Live version histories. The purged file's own history stays behind in the
+  // catalog and only counts once a new file has taken its place.
+  const staleKey = !isFile || replaced ? null : `${prefix}${item.originalFileName}`;
+  for (const [key, history] of Object.entries(loaders.loadFileVersions({ strict: true }))) {
+    if (key.startsWith(prefix) && key !== staleKey) claimed.push(...historyNames(history));
+  }
+  for (const other of trashRepository.listTrashItems({ status: "*", strict: true })) {
+    if (other.id === item.id || !["trashed", "move_pending"].includes(other.status)
+      || (other.originalFolderId || "root") !== folderId) continue;
+    const snapshot = snapshotMap(other.restoreMetadata);
+    if (other.itemType === "folder") {
+      // 4. A trashed folder: the files and histories it would restore.
+      const permissions = snapshotMap(snapshot.filePermissions);
+      Object.keys(permissions).forEach(claimKey);
+      for (const [key, history] of Object.entries(snapshotMap(snapshot.fileVersions))) {
+        // A restore does not count its own leftover history as someone else's.
+        if (restoring && key === `${prefix}${item.originalFileName}` && !permissions[key]) continue;
+        claimKey(key);
+        claimed.push(...historyNames(history));
+      }
+    } else {
+      // 5. Another trashed file: its current object and its versions.
+      claimed.push(other.originalFileName, ...historyNames(snapshot.versions));
+    }
+  }
+  return claimed.filter((name) => typeof name === "string" && name).map(safeName);
+}
+
+// Provider keys a folder purge has to leave in place.
+function claimedFolderNames(item, loaders) {
+  return new Set(claimedNames(item, loaders));
+}
+
+// Two spellings are one object only where the storage itself says so.
+function isSameStoredObject(directory, left, right) {
+  if (left === right) return true;
+  if (left.toLowerCase() !== right.toLowerCase()) return false;
+  const [a, b] = [left, right].map((name) => lstatIfPresentSync(path.join(directory, name), { bigint: true }));
+  return Boolean(a && b) && a.dev === b.dev && a.ino === b.ino;
+}
+
+// Names come from stored metadata: only plain names that nobody else claims.
+function unclaimedNames(item, loaders, candidates, isSame, options) {
+  const names = candidates.filter((name) => typeof name === "string" && name && name !== "." && name !== ".."
+    && !/[\\/]/.test(name));
+  if (!names.length) return [];
+  const folderId = item.originalFolderId || "root";
+  const directory = resolveRuntimePath("uploads", folderId === "root" ? "" : folderId);
+  const claimed = claimedNames(item, loaders, options);
+  return names.filter((name) => !claimed.some((owner) => isSame(directory, name, owner)));
+}
+
+function storedVersionNames(item) {
+  return (item.restoreMetadata?.versions?.versions || [])
+    .map((version) => version.storedAs)
+    .filter((name) => name !== item.originalFileName);
+}
+
+function ownedVersionNames(item, loaders) {
+  return unclaimedNames(item, loaders, storedVersionNames(item), isSameStoredObject);
+}
+
+// The provider objects a purge may delete: the current file and its versions.
+function ownedCloudNames(item, loaders) {
+  return unclaimedNames(item, loaders, [item.originalFileName, ...storedVersionNames(item)],
+    (_directory, name, owner) => name === owner);
+}
+
+// Matches the exact directory entry: a differently cased file has its own
+// catalog key, so it does not adopt this file's history.
+function hasLiveReplacement(item, loaders) {
+  const folderId = item.originalFolderId || "root";
+  const name = safeName(item.originalFileName);
+  if (loaders.loadFilePermissions({ strict: true })[`${folderId}/${name}`]) return true;
+  try { return fs.readdirSync(resolveRuntimePath("uploads", folderId === "root" ? "" : folderId)).includes(name); }
+  catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function removeStaleVersionHistory(item, loaders) {
+  if (!item.restoreMetadata?.versions?.versions?.length || typeof loaders.loadFileVersions !== "function"
+    || hasLiveReplacement(item, loaders)) return;
+  const key = `${item.originalFolderId || "root"}/${item.originalFileName}`;
+  const entries = loaders.loadFileVersions({ strict: true });
+  if (!entries[key]) return;
+  delete entries[key];
+  loaders.saveFileVersions(entries);
+}
+
+// Versions travel with a trashed file, so nothing that later happens to its
+// folder can take them away.
+function carriedVersionsDir(item) {
+  if (typeof item.id !== "string" || !item.id || item.id === "." || item.id === ".." || /[\\/]/.test(item.id)) return null;
+  return path.join(TRASH_STORAGE_DIR, "file-versions", item.id);
+}
+
+function plainVersionNames(item) {
+  return storedVersionNames(item).filter((name) => typeof name === "string" && name && name !== "." && name !== ".."
+    && !/[\\/]/.test(name));
+}
+
+function isRegularFile(file) {
+  return Boolean(lstatIfPresentSync(file)?.isFile());
+}
+
+// An item trashed in the earlier format left its versions under shared names.
+// Returns those whose bytes may since have become someone else's: a name claimed
+// now, or cited by anything trashed after this item, even if purged since.
+function foreignVersionNames(item, loaders) {
+  const names = plainVersionNames(item);
+  const foreign = new Set();
+  if (!names.length) return foreign;
+  const records = trashRepository.listTrashItems({ status: "*", strict: true }).filter((other) => other.id !== item.id);
+  const originalId = item.originalFolderId || "root";
+  const folderIds = new Set([originalId, ...records
+    .filter((other) => other.itemType === "folder" && other.originalFolderId === originalId)
+    .map((other) => other.metadata?.restoredFolderId).filter(Boolean)]);
+  for (const folderId of folderIds) {
+    const prefix = `${folderId}/`;
+    const owners = claimedNames({ ...item, originalFolderId: folderId }, loaders, { restoring: true });
+    for (const other of records) {
+      if ((other.originalFolderId || "root") !== folderId || !(Date.parse(other.deletedAt) > Date.parse(item.deletedAt))) continue;
+      const snapshot = snapshotMap(other.restoreMetadata);
+      if (other.itemType === "folder") {
+        owners.push(...Object.keys(snapshotMap(snapshot.filePermissions))
+          .filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)));
+      } else owners.push(other.originalFileName, ...historyNames(snapshot.versions));
+    }
+    const directory = resolveRuntimePath("uploads", folderId === "root" ? "" : safeName(folderId));
+    for (const name of names) {
+      if (owners.some((owner) => typeof owner === "string" && isSameStoredObject(directory, name, owner))) foreign.add(name);
+    }
+  }
+  return foreign;
+}
+
+// Copies into the item whatever it does not hold yet, from the first source that has it.
+function carryVersionFiles(item, sources, foreign = new Set()) {
+  const directory = carriedVersionsDir(item);
+  const carried = [];
+  if (!directory) return carried;
+  for (const name of plainVersionNames(item)) {
+    const target = path.join(directory, name);
+    if (!isRegularFile(target)) {
+      if (foreign.has(name)) continue;
+      const source = sources.map((base) => path.join(base, name)).find(isRegularFile);
+      if (!source) continue;
+      fs.mkdirSync(directory, { recursive: true });
+      fs.copyFileSync(source, `${target}.partial`);
+      fs.renameSync(`${target}.partial`, target);
+    }
+    carried.push(name);
+  }
+  return carried;
+}
+
+// Where the versions of an item trashed in the earlier format may be now.
+function versionSources(item) {
+  const folderId = item.originalFolderId || "root";
+  const uploads = (id) => resolveRuntimePath("uploads", id === "root" ? "" : safeName(id));
+  const sources = [uploads(folderId)];
+  for (const other of trashRepository.listTrashItems({ status: "*", strict: true })) {
+    if (other.itemType !== "folder" || other.originalFolderId !== folderId) continue;
+    if (other.id === safeName(other.id)) sources.push(path.join(TRASH_STORAGE_DIR, "folders", other.id, "uploads"));
+    if (other.metadata?.restoredFolderId) sources.push(uploads(other.metadata.restoredFolderId));
+  }
+  return sources;
+}
+
+// Before a folder's bytes go, every trashed file from it takes its versions along.
+function adoptTrashedVersions(folderItem, loaders) {
+  for (const other of trashRepository.listTrashItems({ status: "*", strict: true })) {
+    if (other.itemType !== "file" || !["trashed", "move_pending"].includes(other.status)
+      || other.originalFolderId !== folderItem.originalFolderId) continue;
+    carryVersionFiles(other, versionSources(other), foreignVersionNames(other, loaders));
+  }
+}
+
+// Cloud mode: fetch versions that are not on this disk before the file moves.
+async function hydrateTrashedVersions(item, loaders, { list, download }) {
+  const directory = carriedVersionsDir(item);
+  if (item.itemType !== "file" || !directory) return;
+  const foreign = foreignVersionNames(item, loaders);
+  const held = new Set(carryVersionFiles(item, versionSources(item), foreign));
+  const missing = plainVersionNames(item).filter((name) => !held.has(name) && !foreign.has(name));
+  if (!missing.length) return;
+  const folderId = item.originalFolderId || "root";
+  const available = new Set((await list(folderId)).map((file) => file.name));
+  for (const name of missing) {
+    if (available.has(name)) await download(folderId, name, path.join(directory, name));
+  }
+}
+
+// Cloud mode: a version only the provider holds must be on this disk before the
+// move frees its key for a new file of the same name.
+async function hydrateVersionsBeforeTrash({ folder, fileName, loaders, list, download }) {
+  const versions = loaders.loadFileVersions()[`${folder.id}/${fileName}`];
+  const missing = plainVersionNames({ originalFileName: fileName, restoreMetadata: { versions } })
+    .filter((name) => !isRegularFile(path.join(folder.uploadDir, name)));
+  if (!missing.length) return;
+  const available = new Set((await list(folder.id)).map((file) => file.name));
+  for (const name of missing) {
+    if (!available.has(name)) continue;
+    const target = path.join(folder.uploadDir, name);
+    await download(folder.id, name, target);
+    if (!isRegularFile(target)) {
+      throw Object.assign(new Error("A stored version of this file is unavailable"), { code: "TRASH_VERSION_UNAVAILABLE" });
+    }
+  }
+}
+
+// A version name, including the suffix a conflicting restore gives it.
+function isVersionName(name) {
+  return /\.v\d+(?: \(restored \d+\))*$/i.test(name);
+}
+
+// A trashed file's version names stay reserved: a copy left at the provider or
+// on disk is not an ordinary file.
+function holdsStoredVersion(folderId, fileName) {
+  return trashRepository.listTrashItems({ status: "*" }).some((item) => item.itemType === "file"
+    && (item.originalFolderId || "root") === folderId && item.originalFileName !== fileName
+    && [item.restoreMetadata?.versions?.versions].flat().some((version) => version?.storedAs === fileName));
+}
+
+// Places the versions next to the restored file, under names nobody else is
+// using there, and returns the history that points at them.
+function placeRestoredVersions(item, folder, restoredName, created, occupied, foreign) {
+  const history = item.restoreMetadata?.versions;
+  if (!history?.versions?.length) return history;
+  const carried = carriedVersionsDir(item);
+  const shared = versionSources(item);
+  const sameFolder = folder.id === item.originalFolderId;
+  const taken = new Set([restoredName]);
+  const versions = history.versions.map((version) => {
+    const stored = version.storedAs;
+    if (stored === item.originalFileName) return { ...version, storedAs: restoredName };
+    const unavailable = () => Object.assign(new Error("A stored version of this file is unavailable"), { code: "TRASH_VERSION_UNAVAILABLE" });
+    if (typeof stored !== "string" || !stored || stored !== safeName(stored)) throw unavailable();
+    // The item's own copy is trusted; a shared name only while it is still this file's.
+    const sources = [...(carried ? [carried] : []), ...(foreign.has(stored) ? [] : shared)];
+    const source = sources.map((base) => path.join(base, stored)).find(isRegularFile);
+    const reused = sameFolder && foreign.has(stored);
+    const wanted = restoredName === item.originalFileName ? stored : `${restoredName}.v${version.version}`;
+    const destination = path.join(folder.uploadDir, wanted);
+    if (source && path.resolve(source) === path.resolve(destination)) {
+      taken.add(wanted);
+      return { ...version, storedAs: wanted };
+    }
+    // A new reference is never written without its bytes. In its own folder the
+    // entry keeps the key it already had, unless that name now holds something.
+    if (!source && sameFolder && !reused && !taken.has(stored) && !occupied.has(stored) && !fs.existsSync(path.join(folder.uploadDir, stored))) return version;
+    if (!source) throw unavailable();
+    let name = wanted;
+    for (let index = 1; taken.has(name) || occupied.has(name) || (sameFolder && foreign.has(name)) || fs.existsSync(path.join(folder.uploadDir, name)); index += 1) {
+      name = `${wanted} (restored ${index})`;
+    }
+    taken.add(name);
+    const target = path.join(folder.uploadDir, name);
+    fs.mkdirSync(folder.uploadDir, { recursive: true });
+    fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+    created.push(target);
+    return { ...version, storedAs: name };
+  });
+  return { ...history, versions };
 }
 
 function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) {
@@ -1321,6 +1684,7 @@ function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) 
   let folders = null;
   let originalFolderIsPresent = false;
   if (item.itemType === "folder") {
+    adoptTrashedVersions(item, loaders);
     folders = typeof loaders.loadFolders === "function" ? loaders.loadFolders() : null;
     originalFolderIsPresent = (folders || []).some((entry) => entry.id === item.originalFolderId)
       || ["uploads", "temp"].some((area) => {
@@ -1347,21 +1711,23 @@ function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) 
       && listOtherTrashRestoreDestinationIds(item.id).has(restoredFolderId)) {
       throw new Error("Folder restore destination is claimed by another trashed folder");
     }
-    persistFolderPermanentDeletionIntent(item);
+    if (item.status === "trashed") persistPermanentDeletionIntent(item);
     if (restoredFolderId && !restoredFolderIsPublished) {
       removeUnpublishedFolderRestore({ folderId: restoredFolderId });
       removeFolderMetadata({ folderId: restoredFolderId, loaders });
     }
   }
+  const versionNames = item.itemType === "file" ? ownedVersionNames(item, loaders) : [];
+  // Recorded before any byte is removed: a later failure leaves an item that
+  // cannot be restored and whose purge can simply run again.
+  if (item.itemType === "file" && item.status === "trashed") persistPermanentDeletionIntent(item);
   fs.rmSync(target, { recursive: true, force: true });
   if (item.itemType === "file") {
-    const versions = item.restoreMetadata?.versions?.versions || [];
     const uploadDir = resolveRuntimePath("uploads", item.originalFolderId === "root" ? "" : item.originalFolderId);
-    for (const version of versions) {
-      if (version.storedAs && version.storedAs !== item.originalFileName) {
-        fs.rmSync(path.join(uploadDir, safeName(version.storedAs)), { force: true });
-      }
-    }
+    for (const name of versionNames) fs.rmSync(path.join(uploadDir, name), { force: true });
+    removeStaleVersionHistory(item, loaders);
+    const carried = carriedVersionsDir(item);
+    if (carried) fs.rmSync(carried, { recursive: true, force: true });
   } else if (item.itemType === "folder") {
     if (!originalFolderIsPresent) {
       removeFolderMetadata({ folderId: item.originalFolderId, loaders });
@@ -1380,7 +1746,9 @@ function permanentlyDelete({ item, deletedBy, loaders, remoteDeletion = null }) 
     Object.assign(item, saved || completed);
     return saved || completed;
   }
-  if (remoteDeletion) item.metadata = { ...item.metadata, remoteDeletion };
+  const metadata = { ...item.metadata };
+  delete metadata.permanentDeletion;
+  item.metadata = remoteDeletion ? { ...metadata, remoteDeletion } : metadata;
   item.status = remoteDeletion ? "remote_delete_pending" : "permanently_deleted";
   item.permanentlyDeletedBy = deletedBy;
   item.permanentlyDeletedAt = new Date().toISOString();
@@ -1606,6 +1974,13 @@ module.exports = {
   moveFileToTrash,
   moveFolderToTrash,
   reconcilePendingTrashMoves,
+  claimedFolderNames,
+  holdsStoredVersion,
+  isVersionName,
+  hydrateTrashedVersions,
+  hydrateVersionsBeforeTrash,
+  ownedCloudNames,
+  ownedVersionNames,
   permanentlyDelete,
   queueRemoteDeletion,
   completeRemoteDeletion,
