@@ -584,7 +584,7 @@ test("cloud: versions that exist only at the provider follow the file to its new
     for (const key of [...cloud.keys()]) if (!kept.has(key.split("/")[1])) cloud.delete(key);
     assert.equal(cloud.size, 3);
 
-    await trashService.hydrateTrashedVersions(item, {
+    await trashService.hydrateTrashedVersions(item, loaders, {
       list: async (folderId) => [...cloud.keys()].filter((key) => key.startsWith(`${folderId}/`)).map((key) => ({ name: key.split("/")[1] })),
       download: async (folderId, name, target) => { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, cloud.get(`${folderId}/${name}`)); },
     });
@@ -605,7 +605,7 @@ test("a version that cannot be obtained refuses the restore and records nothing"
   await withTrashRegistry([], async () => {
     const { item, loaders } = cloudOnlyItem("vanished");
     // Listed by the provider, gone by the time it is read.
-    await trashService.hydrateTrashedVersions(item, { list: async () => [{ name: "plan.txt.v2" }], download: async () => false });
+    await trashService.hydrateTrashedVersions(item, loaders, { list: async () => [{ name: "plan.txt.v2" }], download: async () => false });
     const root = rootFolder();
     const before = fs.readdirSync("uploads").sort();
     assert.throws(() => trashService.restoreFile({ item, folder: root, restoredBy: "tester", loaders }), { code: "TRASH_VERSION_UNAVAILABLE" });
@@ -771,3 +771,43 @@ test("version names held by a trashed file are recognised", () => {
     }
   });
 });
+
+// Items in the earlier format have no private copy: the shared key is only
+// theirs while nothing else has used it since.
+const reusedKeys = {
+  "a live file": (loaders, folderId) => { loaders.state.filePermissions[`${folderId}/plan.txt.v1`] = { owner: "other" }; },
+  "another live history": (loaders, folderId) => { loaders.state.fileVersions[`${folderId}/notes.txt`] = history("plan.txt.v1"); },
+  "a later file that was purged since": (_loaders, folderId) => {
+    require("../repositories/trashRepository").saveTrashItem({
+      id: require("node:crypto").randomUUID(), itemType: "file", originalFolderId: folderId, originalFileName: "plan.txt",
+      trashPath: "files/gone/plan.txt", status: "permanently_deleted", deletedAt: new Date(Date.now() + 1000).toISOString(),
+      restoreMetadata: { versions: history("plan.txt.v1", "plan.txt") },
+    });
+  },
+};
+for (const [name, reuse] of Object.entries(reusedKeys)) {
+  for (const inPlace of [true, false]) {
+    test(`earlier format: a version key reused by ${name} is refused${inPlace ? " in place" : ""}`, async () => {
+      const folderId = `reuse-${Object.keys(reusedKeys).indexOf(name)}-${inPlace}`;
+      await withTrashRegistry([], async () => {
+        const { folder, loaders } = folderWithHistory(folderId);
+        const item = trashLegacy(folder, loaders);
+        fs.writeFileSync(path.join(folder.uploadDir, "plan.txt.v1"), "foreign");
+        reuse(loaders, folderId);
+        const destination = inPlace ? folder : rootFolder();
+        const before = fs.readdirSync(destination.uploadDir).sort();
+        assert.throws(() => trashService.restoreFile({ item, folder: destination, restoredBy: "tester", loaders }), { code: "TRASH_VERSION_UNAVAILABLE" });
+        assert.equal(item.status, "trashed");
+        assert.deepEqual(fs.readdirSync(destination.uploadDir).sort(), before);
+        // Neither the disk nor the provider copy may become the item's own.
+        const downloads = [];
+        await trashService.hydrateTrashedVersions(item, loaders, {
+          list: async () => [{ name: "plan.txt.v1" }], download: async (_folderId, stored) => downloads.push(stored),
+        });
+        trashService.permanentlyDelete({ item: trashService.moveFolderToTrash({ folder, deletedBy: "tester", loaders }), deletedBy: "tester", loaders });
+        assert.deepEqual(downloads, []);
+        assert.equal(fs.existsSync(path.resolve("data", "trash", "file-versions", item.id, "plan.txt.v1")), false);
+      });
+    });
+  }
+}

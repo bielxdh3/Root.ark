@@ -22,6 +22,8 @@ const broadcasts = [];
 let trashManagerStillAuthorized = true;
 let restoreSession = { username: "tester", role: "admin", permissions: { manageTrash: true, listFiles: true }, sessionVersion: 1 };
 let nextLifecycleGate = null;
+let onCloudList = () => {};
+let missingFolders = new Set();
 const app = {
   get(route, ...handlers) { routes[`GET ${route}`] = handlers.at(-1); },
   post(route, ...handlers) { routes[`POST ${route}`] = handlers.at(-1); },
@@ -55,7 +57,8 @@ registerTrashRoutes(app, {
   ensureFolderDirectories() { return {}; },
   getAuditActor() { return { username: "tester", role: "admin" }; },
   getCloudStorageStatus() { return { provider: "s3" }; },
-  getFolderById(id) { return { id }; },
+  getFolderById(id) { return missingFolders.has(id) ? null : { id }; },
+  async listCloudFiles() { onCloudList(); return []; },
   getTrashLoaders() { return {}; },
   isTrashEnabled() { return true; },
   isCloudStorageEnabled() { return true; },
@@ -330,6 +333,34 @@ test("POST /trash/:id/restore rejects a session revoked while waiting for the li
     if (!res.result.body) gate.release();
   }
 });
+for (const [name, revoke, status] of [
+  ["the session is revoked", () => { restoreSession = { ...restoreSession, sessionVersion: 2 }; }, 401],
+  ["restore permission is revoked", () => { restoreSession = { ...restoreSession, permissions: { manageTrash: false, listFiles: true } }; }, 403],
+  ["the destination folder disappears", () => { missingFolders = new Set(["shared"]); }, 409],
+]) {
+  test(`POST /trash/:id/restore publishes nothing when ${name} while the provider answers`, async () => {
+    const id = require("node:crypto").randomUUID();
+    trashRepository.saveTrashItem({ ...item(id, { deletedBy: "former-manager" }), originalFolderId: "shared" });
+    const session = restoreSession;
+    const originalRestoreFile = trashService.restoreFile;
+    let restoreCalls = 0;
+    trashService.restoreFile = (input) => { restoreCalls += 1; return input.item; };
+    onCloudList = revoke;
+    const res = response();
+    try {
+      await routes["POST /trash/:id/restore"](request(id), res);
+    } finally {
+      trashService.restoreFile = originalRestoreFile;
+      restoreSession = session;
+      onCloudList = () => {};
+      missingFolders = new Set();
+    }
+    assert.equal(res.result.status, status);
+    assert.equal(restoreCalls, 0);
+    assert.equal(trashRepository.getTrashItem(id).status, "trashed");
+  });
+}
+
 test.after(() => {
   process.chdir(originalCwd);
   fs.rmSync(runtime, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
