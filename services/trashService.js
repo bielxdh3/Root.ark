@@ -1190,8 +1190,10 @@ function occupiedRemoteNames(item, folder, loaders, remoteNames) {
   const prefix = `${folder.id}/`;
   const live = new Set(Object.keys(loaders.loadFilePermissions())
     .filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)));
+  // Earlier releases left a trashed file's history in the catalog.
+  const staleKey = own.size && !hasLiveReplacement(item, loaders) ? `${prefix}${item.originalFileName}` : null;
   for (const [key, history] of Object.entries(loaders.loadFileVersions())) {
-    if (!key.startsWith(prefix)) continue;
+    if (!key.startsWith(prefix) || key === staleKey) continue;
     for (const name of [key.slice(prefix.length), ...historyNames(history)]) live.add(name);
   }
   return new Set([...remoteNames].filter((name) => !own.has(name) || live.has(name)));
@@ -1248,8 +1250,13 @@ function restoreFile({ item, folder, restoredBy, loaders, publish = null, remote
     }
     throw restoreError;
   }
+  // The restore is already saved: a leftover private copy must not fail it.
   const carried = carriedVersionsDir(item);
-  if (carried) fs.rmSync(carried, { recursive: true, force: true });
+  try {
+    if (carried) fs.rmSync(carried, { recursive: true, force: true });
+  } catch (error) {
+    console.error("Trash version cleanup failed:", error.code || "UNKNOWN");
+  }
   return saved;
 }
 
@@ -1617,6 +1624,11 @@ async function hydrateVersionsBeforeTrash({ folder, fileName, loaders, list, dow
   }
 }
 
+// A version name, including the suffix a conflicting restore gives it.
+function isVersionName(name) {
+  return /\.v\d+(?: \(restored \d+\))*$/i.test(name);
+}
+
 // A trashed file's version names stay reserved: a copy left at the provider or
 // on disk is not an ordinary file.
 function holdsStoredVersion(folderId, fileName) {
@@ -1964,6 +1976,7 @@ module.exports = {
   reconcilePendingTrashMoves,
   claimedFolderNames,
   holdsStoredVersion,
+  isVersionName,
   hydrateTrashedVersions,
   hydrateVersionsBeforeTrash,
   ownedCloudNames,

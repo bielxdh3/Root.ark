@@ -49,6 +49,9 @@ function request(port, requestPath, options = {}) {
   });
 }
 
+// Windows can hold a killed server's files open for a moment after it exits.
+const REMOVE_FIXTURE = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
+
 async function waitFor(predicate, timeout = 10_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -220,7 +223,7 @@ test("foreign HTTP listener cannot impersonate a freshly spawned WebDAV server",
   } finally {
     if (spawned) await stop(spawned);
     if (foreign) await new Promise((resolve) => foreign.close(resolve));
-    fs.rmSync(f.dir, { recursive: true, force: true });
+    fs.rmSync(f.dir, REMOVE_FIXTURE);
   }
 });
 
@@ -285,7 +288,7 @@ test("restart resumes a queued MOVE after a crash immediately after its first cl
   } finally {
     if (crashed?.child.exitCode === null && crashed?.child.signalCode === null) await stop(crashed.child);
     if (recovered?.child.exitCode === null && recovered?.child.signalCode === null) await stop(recovered.child);
-    fs.rmSync(f.dir, { recursive: true, force: true });
+    fs.rmSync(f.dir, REMOVE_FIXTURE);
   }
 });
 
@@ -312,7 +315,7 @@ test("restart rolls back a queued local MOVE after a crash before reconciliation
   } finally {
     if (crashed?.child.exitCode === null && crashed?.child.signalCode === null) await stop(crashed.child);
     if (recovered?.child.exitCode === null && recovered?.child.signalCode === null) await stop(recovered.child);
-    fs.rmSync(f.dir, { recursive: true, force: true });
+    fs.rmSync(f.dir, REMOVE_FIXTURE);
   }
 });
 
@@ -345,7 +348,7 @@ test("queued MOVE waits when the restart provider differs from the journal provi
     if (crashed?.child.exitCode === null && crashed?.child.signalCode === null) await stop(crashed.child);
     if (mismatched?.child.exitCode === null && mismatched?.child.signalCode === null) await stop(mismatched.child);
     if (recovered?.child.exitCode === null && recovered?.child.signalCode === null) await stop(recovered.child);
-    fs.rmSync(f.dir, { recursive: true, force: true });
+    fs.rmSync(f.dir, REMOVE_FIXTURE);
   }
 });
 
@@ -415,7 +418,7 @@ test("restart reads a fresh complete journal after a concurrent atomic refresh",
   } finally {
     if (crashed) await stop(crashed.child);
     if (restarted || spawned) await stop(restarted?.child || spawned);
-    fs.rmSync(f.dir, { recursive: true, force: true });
+    fs.rmSync(f.dir, REMOVE_FIXTURE);
   }
 });
 
@@ -460,7 +463,7 @@ test("WebDAV MOVE persists remote intent before provider effects", { timeout: 90
     } finally {
       if (first?.child.exitCode === null) await stop(first.child);
       if (second?.child.exitCode === null) await stop(second.child);
-      fs.rmSync(f.dir, { recursive: true, force: true });
+      fs.rmSync(f.dir, REMOVE_FIXTURE);
     }
   });
 
@@ -500,7 +503,7 @@ test("WebDAV MOVE persists remote intent before provider effects", { timeout: 90
     } finally {
       if (first?.child.exitCode === null) await stop(first.child);
       if (second?.child.exitCode === null) await stop(second.child);
-      fs.rmSync(f.dir, { recursive: true, force: true });
+      fs.rmSync(f.dir, REMOVE_FIXTURE);
     }
   });
 
@@ -520,7 +523,7 @@ test("WebDAV MOVE persists remote intent before provider effects", { timeout: 90
     } finally {
       if (first?.child.exitCode === null) await stop(first.child);
       if (second?.child.exitCode === null) await stop(second.child);
-      fs.rmSync(f.dir, { recursive: true, force: true });
+      fs.rmSync(f.dir, REMOVE_FIXTURE);
     }
   });
 
@@ -543,7 +546,7 @@ test("WebDAV MOVE persists remote intent before provider effects", { timeout: 90
     } finally {
       if (first?.child.exitCode === null) await stop(first.child);
       if (second?.child.exitCode === null) await stop(second.child);
-      fs.rmSync(f.dir, { recursive: true, force: true });
+      fs.rmSync(f.dir, REMOVE_FIXTURE);
     }
   });
 
@@ -568,7 +571,7 @@ test("WebDAV MOVE persists remote intent before provider effects", { timeout: 90
       if (crashed?.child.exitCode === null) await stop(crashed.child);
       if (first?.child.exitCode === null) await stop(first.child);
       if (second?.child.exitCode === null) await stop(second.child);
-      fs.rmSync(f.dir, { recursive: true, force: true });
+      fs.rmSync(f.dir, REMOVE_FIXTURE);
     }
   });
 
@@ -626,7 +629,7 @@ test("WebDAV MOVE persists remote intent before provider effects", { timeout: 90
       if (first?.child.exitCode === null) await stop(first.child);
       if (second?.child.exitCode === null) await stop(second.child);
       if (third?.child.exitCode === null) await stop(third.child);
-      fs.rmSync(f.dir, { recursive: true, force: true });
+      fs.rmSync(f.dir, REMOVE_FIXTURE);
     }
   });
   await t.test("same-inode lock replacement at stale takeover rename fails closed before provider retry", async () => {
@@ -665,7 +668,7 @@ test("WebDAV MOVE persists remote intent before provider effects", { timeout: 90
     } finally {
       if (crashed?.child.exitCode === null) await stop(crashed.child);
       if (second?.child.exitCode === null) await stop(second.child);
-      fs.rmSync(f.dir, { recursive: true, force: true });
+      fs.rmSync(f.dir, REMOVE_FIXTURE);
     }
   });
 });
@@ -737,7 +740,7 @@ test("server startup tolerates a live WebDAV takeover owned by another worker", 
   } finally {
     if (crashed?.child.exitCode === null) await stop(crashed.child);
     if (server?.child.exitCode === null) await stop(server.child);
-    fs.rmSync(f.dir, { recursive: true, force: true });
+    fs.rmSync(f.dir, REMOVE_FIXTURE);
   }
 });
 
@@ -770,7 +773,7 @@ test("server startup defers recovery while a fresh WebDAV takeover marker is inc
   } finally {
     if (crashed?.child.exitCode === null) await stop(crashed.child);
     if (server?.child.exitCode === null) await stop(server.child);
-    fs.rmSync(f.dir, { recursive: true, force: true });
+    fs.rmSync(f.dir, REMOVE_FIXTURE);
   }
 });
 
@@ -807,6 +810,6 @@ test("server startup preserves stale ambiguous takeover evidence without blockin
   } finally {
     if (crashed?.child.exitCode === null) await stop(crashed.child);
     if (server?.child.exitCode === null) await stop(server.child);
-    fs.rmSync(f.dir, { recursive: true, force: true });
+    fs.rmSync(f.dir, REMOVE_FIXTURE);
   }
 });

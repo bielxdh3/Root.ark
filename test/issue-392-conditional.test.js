@@ -761,6 +761,52 @@ test("cloud: a restore never takes the key of a live file that exists only at th
   });
 });
 
+test("cloud: an item trashed by an earlier release keeps its name despite its leftover history", () => {
+  withTrashRegistry([], () => {
+    const { folder, loaders } = folderWithHistory("leftover");
+    const item = trashLegacy(folder, loaders);
+    loaders.state.fileVersions["leftover/plan.txt"] = item.restoreMetadata.versions;
+    const restored = trashService.restoreFile({ item, folder, restoredBy: "tester", loaders,
+      remoteNames: new Set(["plan.txt", "plan.txt.v1", "plan.txt.v2"]) });
+    assert.equal(restored.metadata.restoredName, "plan.txt");
+  });
+});
+
+test("a renamed version stays reserved when its file is trashed again", () => {
+  withTrashRegistry([], () => {
+    const { folder, loaders } = folderWithHistory("renamed-again");
+    const first = trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+    fs.writeFileSync(path.join(folder.uploadDir, "plan.txt.v1"), "live");
+    loaders.state.filePermissions["renamed-again/plan.txt.v1"] = { owner: "other" };
+    trashService.restoreFile({ item: first, folder, restoredBy: "tester", loaders });
+    const renamed = "plan.txt.v1 (restored 1)";
+    assert.equal(loaders.state.fileVersions["renamed-again/plan.txt"].versions[0].storedAs, renamed);
+    trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+    assert.equal(trashService.isVersionName(renamed), true);
+    assert.equal(trashService.holdsStoredVersion("renamed-again", renamed), true);
+    assert.equal(trashService.isVersionName("notes (restored 1).txt"), false);
+    assert.match(fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8"), /!trashService\.isVersionName\(name\)/);
+  });
+});
+
+test("a failed cleanup after the restore is saved does not fail the restore", (t) => {
+  withTrashRegistry([], () => {
+    const { folder, loaders } = folderWithHistory("busy-cleanup");
+    const item = trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+    const carried = path.resolve("data", "trash", "file-versions", item.id);
+    const remove = fs.rmSync;
+    const mocked = t.mock.method(fs, "rmSync", (target, options) => {
+      if (target === carried) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      return remove(target, options);
+    });
+    t.mock.method(console, "error", () => {});
+    try {
+      assert.equal(trashService.restoreFile({ item, folder, restoredBy: "tester", loaders }).status, "restored");
+      assert.equal(fs.existsSync(carried), true);
+    } finally { mocked.mock.restore(); }
+  });
+});
+
 test("version names held by a trashed file are recognised", () => {
   withTrashRegistry([], () => {
     const { folder, loaders } = folderWithHistory("held-names");

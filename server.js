@@ -6786,7 +6786,7 @@ function canRestoreTrashItem(req, item) {
 
 // A version left behind by a trashed file, unless a live file now owns the name.
 function isTrashedVersionName(folderId, name) {
-  if (!/\.v\d+$/i.test(name) || getFilePermissionEntry(folderId, name)) return false;
+  if (!trashService.isVersionName(name) || getFilePermissionEntry(folderId, name)) return false;
   const entries = loadFileVersions();
   if (entries[getFileVersionKey(folderId, name)]) return false;
   if (Object.entries(entries).some(([key, value]) => key.startsWith(`${folderId}/`)
