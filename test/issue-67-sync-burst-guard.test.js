@@ -872,6 +872,7 @@ test("issue 67 resume: re-authentication is required and the paused device canno
 
   // Missing password is a client error and does not change the pause.
   assert.equal((await resumeRequest(port, {})).status, 400);
+  assert.equal(auditEvents.filter((event) => event.details?.reason === "missing_password").length, 1);
   // Wrong password is rejected.
   const wrong = await resumeRequest(port, { password: "not-the-password" });
   assert.equal(wrong.status, 401);
@@ -898,10 +899,18 @@ test("issue 67 resume: re-authentication is required and the paused device canno
 test("issue 67 resume: five wrong passwords in 15 minutes lock resume for the user", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-limit-"));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
-  const { port } = await startServer(t, { storagePath: path.join(dir, "objects.json"), burstGuard: createSyncBurstGuard({ env: {} }) });
+  const auditEvents = [];
+  const { port } = await startServer(t, { storagePath: path.join(dir, "objects.json"), burstGuard: createSyncBurstGuard({ env: {} }), auditEvents });
   for (let i = 0; i < 5; i += 1) assert.equal((await resumeRequest(port, { password: "wrong" })).status, 401);
   const limited = await resumeRequest(port, { password: PASSWORD });
   assert.equal(limited.status, 429);
+  assert.equal((await resumeRequest(port, { password: PASSWORD })).status, 429);
+  const lockouts = auditEvents.filter((event) => event.details?.reason === "rate_limited");
+  assert.equal(lockouts.length, 1, "the lockout is audited once per window");
+  assert.equal(lockouts[0].eventType, "sync.device.resume.failed");
+  assert.equal(lockouts[0].result, "failure");
+
+  assert.equal(JSON.stringify(auditEvents).includes(PASSWORD), false);
 });
 
 test("issue 67 resume: parallel wrong passwords start at most five password checks", async (t) => {
@@ -1937,4 +1946,105 @@ test("issue 67 route: SYNC_RECOVERY_MAX_BYTES caps an account's protected storag
   const rejected = await jsonRequest(port, "/sync/v1/objects", "POST", createFor(2, key));
   assert.equal(rejected.status, 507);
   assert.equal(rejected.body.code, "SYNC_RECOVERY_CAPACITY");
+});
+
+test("issue 67 resume: unknown device ids cannot hide a paused device's first lockout", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-lockout-audit-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const key = crypto.randomBytes(32);
+  const auditEvents = [];
+  const created = [1, 2].map((index) => createFor(index, key));
+  const { port } = await startServer(t, { storagePath: path.join(dir, "objects.json"), burstGuard: createSyncBurstGuard({ maxDestructive: 1, windowMs: 600000, env: {} }), auditEvents });
+  for (const operation of created) assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", operation)).status, 201);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-1", "DELETE", deleteFor(1, created[0], key))).status, 200);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-2", "DELETE", deleteFor(2, created[1], key))).status, 423);
+
+  const resume = (deviceId) => jsonRequest(port, `/sync/v1/devices/${deviceId}/resume`, "POST", { password: "wrong" });
+  for (let i = 0; i < 5; i += 1) assert.equal((await resume("device-b")).status, 401);
+  for (let i = 0; i < 40; i += 1) assert.equal((await resume(`made-up-${i}`)).status, 429);
+  for (let i = 0; i < 2; i += 1) assert.equal((await resume("device-a")).status, 429);
+  assert.deepEqual(auditEvents.filter((event) => event.details?.reason === "rate_limited").map((event) => event.target.id), ["made-up-0", "device-a"]);
+});
+
+test("issue 67 resume: repeated lockout rejections do not reread the inventory until it changes", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-lockout-index-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const key = crypto.randomBytes(32);
+  const auditEvents = [];
+  const created = [1, 2].map((index) => createFor(index, key));
+  const { port, route } = await startServer(t, { storagePath: path.join(dir, "objects.json"), burstGuard: createSyncBurstGuard({ maxDestructive: 1, windowMs: 600000, env: {} }), auditEvents });
+  for (const operation of created) assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", operation)).status, 201);
+
+  const resume = (deviceId) => jsonRequest(port, `/sync/v1/devices/${deviceId}/resume`, "POST", { password: "wrong" });
+  for (let i = 0; i < 5; i += 1) assert.equal((await resume("device-b")).status, 401);
+  assert.equal((await resume("device-a")).status, 429);
+  let reads = 0;
+  const readSnapshot = route.store.readSnapshot.bind(route.store);
+  route.store.readSnapshot = () => { reads += 1; return readSnapshot(); };
+  for (const deviceId of ["device-a", "device-a", "made-up-1", "made-up-2"]) assert.equal((await resume(deviceId)).status, 429);
+  assert.equal(reads, 0, "an unchanged inventory is not read again");
+
+  // A pause that happens after the lockout started must still get its own record.
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-1", "DELETE", deleteFor(1, created[0], key))).status, 200);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-2", "DELETE", deleteFor(2, created[1], key))).status, 423);
+  reads = 0;
+  for (let i = 0; i < 3; i += 1) assert.equal((await resume("device-a")).status, 429);
+  assert.equal(reads, 1, "the changed inventory is read once");
+  assert.equal(auditEvents.filter((event) => event.details?.reason === "rate_limited").length, 2);
+});
+
+test("issue 67 resume: a busy inventory is not taken as proof that a device is not paused", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-lockout-busy-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const key = crypto.randomBytes(32);
+  const auditEvents = [];
+  const created = [1, 2].map((index) => createFor(index, key));
+  const storagePath = path.join(dir, "objects.json");
+  const { port, route } = await startServer(t, { storagePath, burstGuard: createSyncBurstGuard({ maxDestructive: 1, windowMs: 600000, env: {} }), auditEvents });
+  for (const operation of created) assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", operation)).status, 201);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-1", "DELETE", deleteFor(1, created[0], key))).status, 200);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-2", "DELETE", deleteFor(2, created[1], key))).status, 423);
+
+  const resume = (deviceId) => jsonRequest(port, `/sync/v1/devices/${deviceId}/resume`, "POST", { password: "wrong" });
+  const recorded = () => auditEvents.filter((event) => event.details?.reason === "rate_limited").map((event) => event.target.id);
+  for (let i = 0; i < 5; i += 1) assert.equal((await resume("device-b")).status, 401);
+  const busy = async (deviceIds) => {
+    await fsp.writeFile(`${storagePath}.writer-lock`, "");
+    for (const deviceId of deviceIds) assert.equal((await resume(deviceId)).status, 429);
+    await fsp.rm(`${storagePath}.writer-lock`);
+  };
+
+  // A pause this process does not know about yet, as when a sibling process is writing it.
+  const { pausedDevices } = route.store.state.users.alice;
+  route.store.state.users.alice.pausedDevices = {};
+  await busy(["device-a", "made-up-1", "made-up-2"]);
+  assert.deepEqual(recorded(), ["device-a"], "unknown attempts share one record");
+  for (const deviceId of ["device-a", "made-up-3", "made-up-4"]) assert.equal((await resume(deviceId)).status, 429);
+  assert.deepEqual(recorded(), ["device-a", "made-up-3"], "no duplicate, and the confirmed-unpaused record was not consumed");
+  route.store.state.users.alice.pausedDevices = pausedDevices;
+});
+
+test("issue 67 resume: a known pause keeps its record while the inventory is busy", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-issue67-lockout-known-"));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const key = crypto.randomBytes(32);
+  const auditEvents = [];
+  const created = [1, 2].map((index) => createFor(index, key));
+  const storagePath = path.join(dir, "objects.json");
+  const { port } = await startServer(t, { storagePath, burstGuard: createSyncBurstGuard({ maxDestructive: 1, windowMs: 600000, env: {} }), auditEvents });
+  for (const operation of created) assert.equal((await jsonRequest(port, "/sync/v1/objects", "POST", operation)).status, 201);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-1", "DELETE", deleteFor(1, created[0], key))).status, 200);
+  assert.equal((await jsonRequest(port, "/sync/v1/objects/object-2", "DELETE", deleteFor(2, created[1], key))).status, 423);
+
+  const resume = (deviceId) => jsonRequest(port, `/sync/v1/devices/${deviceId}/resume`, "POST", { password: "wrong" });
+  for (let i = 0; i < 5; i += 1) assert.equal((await resume("device-b")).status, 401);
+  await fsp.writeFile(`${storagePath}.writer-lock`, "");
+  // The shared unknown record is used up first; the known pause still gets its own.
+  const recorded = () => auditEvents.filter((event) => event.details?.reason === "rate_limited").map((event) => event.target.id);
+  for (const deviceId of ["made-up-1", "device-a"]) assert.equal((await resume(deviceId)).status, 429);
+  // Checked before any retry: a client that honours Retry-After never sends one.
+  assert.deepEqual(recorded(), ["made-up-1", "device-a"]);
+  await fsp.rm(`${storagePath}.writer-lock`);
+  assert.equal((await resume("device-a")).status, 429);
+  assert.deepEqual(recorded(), ["made-up-1", "device-a"]);
 });

@@ -18,6 +18,7 @@ const {
   isTotpRequired,
   TOTP_POLICY_ERROR_MESSAGE,
 } = require("../services/totpPolicy");
+const { guardRefusalAudit } = require("../services/refusalAudit");
 const { reserveLoginAttempt, getLoginRejection, getLoginSecurityState, registerFailedLoginAttempt, resetLoginUsernameState, getRetryAfterSeconds } = require("../services/loginProtection");
 
 const loginChallenges = new Map();
@@ -142,7 +143,9 @@ function getRequestIp(req) {
   return String(resolveClientIp(req) || "unknown");
 }
 
-function verificationRateLimit(req, username, onFirstRejection) {
+// The attempt budget is shared; the "already audited" marker is kept per operation and user, so
+// one lockout on a shared IP never hides another.
+function verificationRateLimit(req, username, operation, onFirstRejection) {
   const now = Date.now();
   const maxAttempts = Math.max(5, Math.min(100, Number(process.env.TOTP_CHALLENGE_MAX_ATTEMPTS) || 10));
   cleanupVerificationRateStore(verificationAttemptsByIp, now, 5 * 60 * 1000);
@@ -151,9 +154,9 @@ function verificationRateLimit(req, username, onFirstRejection) {
   const userState = username ? getChallengeRateState(verificationAttemptsByUsername, String(username).toLowerCase(), now) : null;
   const limitedStates = [ipState, userState].filter((state) => state?.attempts >= maxAttempts);
   if (limitedStates.length) {
-    if (onFirstRejection && limitedStates.some((state) => !state.rateLimitAuditLogged)) {
-      limitedStates.forEach((state) => { state.rateLimitAuditLogged = true; });
-      onFirstRejection();
+    const marker = JSON.stringify([operation, String(username || "").toLowerCase()]);
+    if (onFirstRejection && limitedStates.some((state) => !state.auditedOperations?.has(marker)) && onFirstRejection()) {
+      limitedStates.forEach((state) => { (state.auditedOperations ||= new Set()).add(marker); });
     }
     return false;
   }
@@ -162,13 +165,12 @@ function verificationRateLimit(req, username, onFirstRejection) {
   return true;
 }
 
-function claimLoginChallengeAudit(req, field) {
+// Records once per window and IP; a record that was not persisted is tried again.
+function auditLoginChallengeOnce(req, field, record) {
   const now = Date.now();
   cleanupVerificationRateStore(verificationAttemptsByIp, now, 5 * 60 * 1000);
   const state = getChallengeRateState(verificationAttemptsByIp, getRequestIp(req), now);
-  if (state[field]) return false;
-  state[field] = true;
-  return true;
+  if (!state[field] && record()) state[field] = true;
 }
 
 function genericTotpFailure(res, status = 401) {
@@ -191,6 +193,18 @@ async function requireAdminReauthentication(actor, body, key, bcrypt) {
   return consumeTotpProof(actor, body?.code, key);
 }
 
+// A crash on a re-authentication route is also a refused attempt: record it, then fail as before.
+function auditCrash(record, handler) {
+  return async (req, res) => {
+    try {
+      await handler(req, res);
+    } catch (error) {
+      record(req, "unavailable");
+      throw error;
+    }
+  };
+}
+
 // Whoever sets an account's credentials inherits its permissions.
 function outranksActor(actor, target, normalizeUserPermissions) {
   if (actor?.role === "admin") return false;
@@ -201,7 +215,6 @@ function outranksActor(actor, target, normalizeUserPermissions) {
 function registerAuthRoutes(app, context) {
   const {
     authenticate,
-    auditLog,
     bcrypt,
     checkAnomalies,
     getAuditActor,
@@ -217,6 +230,7 @@ function registerAuthRoutes(app, context) {
     requirePermission,
     sessionCookieOptions,
   } = context;
+  const auditLog = guardRefusalAudit(context.auditLog);
 
   // Bounds every route here before it authenticates or touches storage; the stricter login/TOTP
   // attempt limits still apply inside the handlers.
@@ -260,6 +274,9 @@ function registerAuthRoutes(app, context) {
     sensitiveAuthResponse(res).status(403).json({ error: "Origem negada" });
     return true;
   };
+
+  const recordFailure = (type, action, targetId) => (req, reason) => auditLog(type, getAuditActor(req, "anonymous"), { type: "user", id: targetId(req) }, action, "failure", { reason });
+  const ownAccount = (req) => req.user.username;
 
   app.post("/auth/login", authRouteRateLimit, loginRateLimit, async (req, res) => {
     if (rejectCrossOriginAuthRequest(req, res)) return;
@@ -323,7 +340,10 @@ function registerAuthRoutes(app, context) {
     resetLoginUsernameState(security);
 
     const totpPolicy = getRuntimeTotpPolicy(res);
-    if (!totpPolicy) return;
+    if (!totpPolicy) {
+      auditLog("auth.login.failed", getAuditActor(req, user.username), { type: "user", id: user.username }, "attempted", "failure", { reason: "policy_unavailable" });
+      return;
+    }
     cleanupChallenges(now);
     if (user.totpEnabled) {
       try { getEncryptedTotpSecret(user, totpKey()); } catch {
@@ -345,7 +365,7 @@ function registerAuthRoutes(app, context) {
     sensitiveAuthResponse(res).json({ token, username: user.username, role: user.role, permissions: normalizeUserPermissions(user) });
   });
 
-  app.post("/auth/login/2fa", authRouteRateLimit, loginRateLimit, async (req, res) => {
+  app.post("/auth/login/2fa", authRouteRateLimit, loginRateLimit, auditCrash(recordFailure("auth.login.challenge.failed", "challenge", () => "login/2fa"), async (req, res) => {
     if (rejectCrossOriginAuthRequest(req, res)) return;
     cleanupChallenges();
     const challengeId = typeof req.body?.challengeId === "string" ? req.body.challengeId : "";
@@ -353,16 +373,14 @@ function registerAuthRoutes(app, context) {
     const challenge = loginChallenges.get(challengeId);
     if (!challenge || challenge.expiresAt <= Date.now() || challenge.attempts >= 5) {
       loginChallenges.delete(challengeId);
-      if (claimLoginChallengeAudit(req, "invalidChallengeAuditLogged")) {
-        auditLog("auth.login.challenge.failed", getAuditActor(req, "anonymous"), { type: "auth", id: "login/2fa" }, "attempted", "failure", {
+      auditLoginChallengeOnce(req, "invalidChallengeAuditLogged", () => auditLog("auth.login.challenge.failed", getAuditActor(req, "anonymous"), { type: "auth", id: "login/2fa" }, "attempted", "failure", {
           reason: "invalid_challenge",
           ip: getRequestIp(req),
-        });
-      }
+        }));
       return genericTotpFailure(res);
     }
-    if (!verificationRateLimit(req, challenge.username, () => {
-      auditLog("auth.login.challenge.failed", getAuditActor(req, "anonymous"), { type: "auth", id: "login/2fa" }, "attempted", "failure", {
+    if (!verificationRateLimit(req, challenge.username, "login_challenge", () => {
+      return auditLog("auth.login.challenge.failed", getAuditActor(req, "anonymous"), { type: "auth", id: "login/2fa" }, "attempted", "failure", {
         reason: "rate_limited",
         ip: getRequestIp(req),
       });
@@ -388,13 +406,14 @@ function registerAuthRoutes(app, context) {
       return genericTotpFailure(res);
     }
     try { saveUsers(allUsers); } catch {
+      auditLog("auth.login.challenge.failed", getAuditActor(req, "anonymous"), { type: "user", id: challenge.username }, "challenge", "failure", { reason: "unavailable" });
       return sensitiveAuthResponse(res).status(503).json({ error: "Autenticacao indisponivel." });
     }
     loginChallenges.delete(challengeId);
     const token = issueSession({ req, res, user: freshUser, context });
     auditLog("auth.login.challenge.success", getAuditActor(req, user.username), { type: "user", id: user.username }, "challenge", "success", { method: proof.type });
     sensitiveAuthResponse(res).json({ token, username: freshUser.username, role: freshUser.role, permissions: normalizeUserPermissions(freshUser) });
-  });
+  }));
 
   app.get("/auth/2fa/policy", authRouteRateLimit, sessionRateLimit, authenticate, (req, res) => {
     const policy = getRuntimeTotpPolicy(res);
@@ -409,27 +428,46 @@ function registerAuthRoutes(app, context) {
     sensitiveAuthResponse(res).json({ enabled: Boolean(req.user.totpEnabled), required, enrollmentRequired: required && !req.user.totpEnabled });
   });
 
-  app.post("/auth/2fa/enroll", authRouteRateLimit, sessionRateLimit, authenticate, async (req, res) => {
+  app.post("/auth/2fa/enroll", authRouteRateLimit, sessionRateLimit, authenticate, auditCrash(recordFailure("auth.2fa.enrollment.failed", "started", ownAccount), async (req, res) => {
     let users = loadUsers();
     let user = users.find((entry) => entry.username === req.user.username);
-    if (!user || user.totpEnabled) return sensitiveAuthResponse(res).status(409).json({ error: "2FA ja configurado." });
+    const auditEnrollmentFailure = (reason) => auditLog("auth.2fa.enrollment.failed", getAuditActor(req), { type: "user", id: req.user.username }, "started", "failure", { reason });
+    if (!user || user.totpEnabled) {
+      auditEnrollmentFailure("already_enabled");
+      return sensitiveAuthResponse(res).status(409).json({ error: "2FA ja configurado." });
+    }
     // An enrollment token is issued right after the password check; a regular session must prove the password again.
     if (!req.user.enrollmentOnly) {
       const password = String(req.body?.password || "");
-      if (!password) return genericTotpFailure(res);
+      if (!password) {
+        auditEnrollmentFailure("missing_password");
+        return genericTotpFailure(res);
+      }
       // Same guess limits as the login form.
       const security = getLoginSecurityState(req, user.username, getAuditActor);
-      if (getLoginRejection(security)) return genericTotpFailure(res, 429);
+      const rejection = getLoginRejection(security);
+      if (rejection) {
+        auditEnrollmentFailure(rejection.reason);
+        return genericTotpFailure(res, 429);
+      }
       const reservation = reserveLoginAttempt(security);
       const verifiedHash = user.password;
       const verifiedVersion = user.sessionVersion || 0;
       let passwordOk = false;
       try { passwordOk = await bcrypt.compare(password, verifiedHash || DUMMY_PASSWORD_HASH); } catch { passwordOk = false; }
       if (passwordOk) reservation.success();
-      else reservation.failure();
+      else {
+        reservation.failure();
+        const blocked = [security.ipState, security.usernameState].some((state) => state?.blockedUntil > security.now);
+        auditEnrollmentFailure(blocked ? "block_threshold" : "invalid_credentials");
+      }
       users = loadUsers();
       user = users.find((entry) => entry.username === req.user.username);
-      if (!passwordOk || !user || user.disabled || user.totpEnabled || user.password !== verifiedHash || (user.sessionVersion || 0) !== verifiedVersion) return genericTotpFailure(res);
+      if (!passwordOk) return genericTotpFailure(res);
+      if (!user || user.disabled || user.totpEnabled || user.password !== verifiedHash || (user.sessionVersion || 0) !== verifiedVersion) {
+        auditEnrollmentFailure("reauthentication_failed");
+        return genericTotpFailure(res);
+      }
     }
     try {
       const secret = generateSecret();
@@ -444,13 +482,18 @@ function registerAuthRoutes(app, context) {
       auditLog("auth.2fa.enrollment.failed", getAuditActor(req), { type: "user", id: user.username }, "started", "failure", { reason: "key_unavailable" });
       return sensitiveAuthResponse(res).status(503).json({ error: "2FA indisponivel." });
     }
-  });
+  }));
 
-  app.post("/auth/2fa/confirm", authRouteRateLimit, sessionRateLimit, authenticate, async (req, res) => {
+  app.post("/auth/2fa/confirm", authRouteRateLimit, sessionRateLimit, authenticate, auditCrash(recordFailure("auth.2fa.enrollment.failed", "confirmed", ownAccount), async (req, res) => {
     const users = loadUsers();
     const user = users.find((entry) => entry.username === req.user.username);
-    if (!verificationRateLimit(req, user?.username)) return genericTotpFailure(res, 429);
-    if (!user?.totpPendingSecret || !Number.isFinite(user.totpPendingSecret.createdAt) || Date.now() - user.totpPendingSecret.createdAt > 10 * 60 * 1000) return genericTotpFailure(res, 400);
+    const auditConfirmFailure = (reason) => auditLog("auth.2fa.enrollment.failed", getAuditActor(req), { type: "user", id: req.user.username }, "confirmed", "failure", { reason });
+    const reject = (reason, status) => {
+      auditConfirmFailure(reason);
+      return genericTotpFailure(res, status);
+    };
+    if (!verificationRateLimit(req, user?.username, "confirm", () => auditConfirmFailure("rate_limited"))) return genericTotpFailure(res, 429);
+    if (!user?.totpPendingSecret || !Number.isFinite(user.totpPendingSecret.createdAt) || Date.now() - user.totpPendingSecret.createdAt > 10 * 60 * 1000) return reject("no_pending_enrollment", 400);
     let reservedUsername;
     try {
       const verifiedHash = user.password;
@@ -459,16 +502,16 @@ function registerAuthRoutes(app, context) {
       const key = totpKey();
       const secret = getEncryptedTotpSecret(user, key, true);
       const step = verifyTotp(secret, req.body?.code, { window: DEFAULT_WINDOW });
-      if (step === null) return genericTotpFailure(res, 400);
+      if (step === null) return reject("invalid_code", 400);
       const confirmationKey = String(user.username);
-      if (totpConfirmationsInProgress.has(confirmationKey)) return genericTotpFailure(res, 429);
+      if (totpConfirmationsInProgress.has(confirmationKey)) return reject("confirmation_in_progress", 429);
       totpConfirmationsInProgress.add(confirmationKey);
       reservedUsername = confirmationKey;
       const recovery = await generateRecoveryCodesAsync();
       const freshUsers = loadUsers();
       const freshUser = freshUsers.find((entry) => entry.username === user.username);
       if (!freshUser || freshUser.disabled || freshUser.password !== verifiedHash || (freshUser.sessionVersion || 0) !== verifiedVersion || freshUser.totpEnabled || JSON.stringify(freshUser.totpPendingSecret) !== pendingSecretRecord || !Number.isFinite(freshUser.totpPendingSecret?.createdAt) || Date.now() - freshUser.totpPendingSecret.createdAt > 10 * 60 * 1000) {
-        return genericTotpFailure(res, 400);
+        return reject("account_changed", 400);
       }
       freshUser.totpSecret = freshUser.totpPendingSecret;
       freshUser.totpPendingSecret = null;
@@ -481,28 +524,39 @@ function registerAuthRoutes(app, context) {
       auditLog("auth.2fa.enabled", getAuditActor(req), { type: "user", id: freshUser.username }, "enabled", "success", { recoveryCodeCount: recovery.codes.length });
       return sensitiveAuthResponse(res).json({ enabled: true, recoveryCodes: recovery.codes, loginRequired: true });
     } catch {
+      auditConfirmFailure("unavailable");
       return sensitiveAuthResponse(res).status(503).json({ error: "2FA indisponivel." });
     } finally {
       if (reservedUsername) totpConfirmationsInProgress.delete(reservedUsername);
     }
-  });
+  }));
 
-  app.post("/auth/2fa/disable", authRouteRateLimit, sessionRateLimit, authenticate, async (req, res) => {
+  app.post("/auth/2fa/disable", authRouteRateLimit, sessionRateLimit, authenticate, auditCrash(recordFailure("auth.2fa.disable.failed", "disabled", ownAccount), async (req, res) => {
     let users = loadUsers();
     let user = users.find((entry) => entry.username === req.user.username);
-    if (!verificationRateLimit(req, user?.username)) return genericTotpFailure(res, 429);
+    const auditDisableFailure = (reason) => auditLog("auth.2fa.disable.failed", getAuditActor(req), { type: "user", id: req.user.username }, "disabled", "failure", { reason });
+    if (!verificationRateLimit(req, user?.username, "disable", () => auditDisableFailure("rate_limited"))) return genericTotpFailure(res, 429);
     const verifiedHash = user?.password;
     const verifiedVersion = user?.sessionVersion || 0;
     let passwordOk = false;
     try { passwordOk = await bcrypt.compare(String(req.body?.password || ""), user?.password || DUMMY_PASSWORD_HASH); } catch { passwordOk = false; }
-    if (!user?.totpEnabled || !passwordOk) return genericTotpFailure(res);
+    if (!user?.totpEnabled || !passwordOk) {
+      auditDisableFailure("reauthentication_failed");
+      return genericTotpFailure(res);
+    }
     try {
       const key = totpKey();
       const proof = await consumeTotpProof(user, req.body?.code, key);
-      if (!proof) return genericTotpFailure(res);
+      if (!proof) {
+        auditDisableFailure("invalid_proof");
+        return genericTotpFailure(res);
+      }
       const freshUsers = loadUsers();
       const freshUser = freshUsers.find((entry) => entry.username === user.username);
-      if (!freshUser?.totpEnabled || freshUser.disabled || freshUser.password !== verifiedHash || (freshUser.sessionVersion || 0) !== verifiedVersion || !commitTotpProof(freshUser, proof)) return genericTotpFailure(res);
+      if (!freshUser?.totpEnabled || freshUser.disabled || freshUser.password !== verifiedHash || (freshUser.sessionVersion || 0) !== verifiedVersion || !commitTotpProof(freshUser, proof)) {
+        auditDisableFailure("reauthentication_failed");
+        return genericTotpFailure(res);
+      }
       user = freshUser;
       users = freshUsers;
       user.totpEnabled = false;
@@ -518,23 +572,32 @@ function registerAuthRoutes(app, context) {
       auditLog("auth.2fa.disabled", getAuditActor(req), { type: "user", id: user.username }, "disabled", "success", { method: proof.type });
       return sensitiveAuthResponse(res).json({ enabled: false, loginRequired: true });
     } catch {
+      auditDisableFailure("unavailable");
       return sensitiveAuthResponse(res).status(503).json({ error: "2FA indisponivel." });
     }
-  });
+  }));
 
-  app.post("/users/:username/2fa/reset", authRouteRateLimit, sessionRateLimit, authenticate, requirePermission("manageUsers"), async (req, res) => {
+  app.post("/users/:username/2fa/reset", authRouteRateLimit, sessionRateLimit, authenticate, requirePermission("manageUsers"), auditCrash(recordFailure("auth.2fa.admin_reset", "reset", (req) => req.params.username), async (req, res) => {
     const users = loadUsers();
     const actor = users.find((entry) => entry.username === req.user.username);
     const user = users.find((entry) => entry.username === req.params.username);
-    if (!user) return sensitiveAuthResponse(res).status(404).json({ error: "Usuario nao encontrado" });
+    const auditResetFailure = (reason) => auditLog("auth.2fa.admin_reset", getAuditActor(req), { type: "user", id: user?.username || req.params.username }, "reset", "failure", { reason });
+    const forbid = (body) => {
+      auditResetFailure("forbidden");
+      return sensitiveAuthResponse(res).status(403).json(body);
+    };
+    if (!user) {
+      auditResetFailure("target_not_found");
+      return sensitiveAuthResponse(res).status(404).json({ error: "Usuario nao encontrado" });
+    }
     if (user.role === "admin" && req.user.role !== "admin") {
-      return sensitiveAuthResponse(res).status(403).json({ error: "Somente administradores podem alterar administradores" });
+      return forbid({ error: "Somente administradores podem alterar administradores" });
     }
     const outranked = { error: "Voce nao pode redefinir o 2FA de uma conta com permissoes que voce nao possui" };
-    if (outranksActor(actor, user, normalizeUserPermissions)) return sensitiveAuthResponse(res).status(403).json(outranked);
+    if (outranksActor(actor, user, normalizeUserPermissions)) return forbid(outranked);
     const totpPolicy = getRuntimeTotpPolicy(res);
-    if (!totpPolicy) return;
-    if (!verificationRateLimit(req, actor?.username)) return genericTotpFailure(res, 429);
+    if (!totpPolicy) return auditResetFailure("policy_unavailable");
+    if (!verificationRateLimit(req, actor?.username, `admin_reset:${user.username}`, () => auditResetFailure("rate_limited"))) return genericTotpFailure(res, 429);
     const actorVersion = actor?.sessionVersion || 0;
     let proof;
     try { proof = await requireAdminReauthentication(actor, req.body, actor?.totpEnabled ? totpKey() : null, bcrypt); } catch { proof = null; }
@@ -543,16 +606,16 @@ function registerAuthRoutes(app, context) {
     const freshTarget = freshUsers.find((entry) => entry.username === req.params.username);
     // Re-check authorization on the fresh records after the async re-authentication.
     if (proof && (!freshActor || freshActor.disabled || (freshActor.sessionVersion || 0) !== actorVersion || !normalizeUserPermissions(freshActor).manageUsers)) {
-      return sensitiveAuthResponse(res).status(403).json({ error: "Permissao negada" });
+      return forbid({ error: "Permissao negada" });
     }
     if (proof && freshTarget && freshTarget.role === "admin" && freshActor.role !== "admin") {
-      return sensitiveAuthResponse(res).status(403).json({ error: "Somente administradores podem alterar administradores" });
+      return forbid({ error: "Somente administradores podem alterar administradores" });
     }
     if (proof && freshTarget && outranksActor(freshActor, freshTarget, normalizeUserPermissions)) {
-      return sensitiveAuthResponse(res).status(403).json(outranked);
+      return forbid(outranked);
     }
     if (!proof || !freshActor || !freshTarget || !commitTotpProof(freshActor, proof)) {
-      auditLog("auth.2fa.admin_reset", getAuditActor(req), { type: "user", id: user.username }, "reset", "failure", { reason: "reauthentication_failed" });
+      auditResetFailure("reauthentication_failed");
       return genericTotpFailure(res);
     }
     freshTarget.totpEnabled = false;
@@ -565,7 +628,7 @@ function registerAuthRoutes(app, context) {
     saveUsers(freshUsers);
     auditLog("auth.2fa.admin_reset", getAuditActor(req), { type: "user", id: freshTarget.username }, "reset", "success", { resetBy: req.user.username, method: proof.type });
     return sensitiveAuthResponse(res).json({ enabled: false, enrollmentRequired: isTotpRequired(freshTarget, totpPolicy), loginRequired: true });
-  });
+  }));
 
   app.get("/auth/me", authRouteRateLimit, sessionRateLimit, authenticate, (req, res) => {
     res.json({

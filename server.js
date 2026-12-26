@@ -1655,6 +1655,7 @@ const AUDIT_EVENTS = {
   "webdav.move.reconciliation.terminal": { severity: "error" },
   "audit.exported": { severity: "warning" },
   "auth.2fa.enrollment.failed": { severity: "warning" },
+  "auth.2fa.disable.failed": { severity: "warning" },
   "auth.login.challenge.failed": { severity: "warning" },
   "auth.login.origin_denied": { severity: "warning" },
   "file.decrypt.failed": { severity: "warning" },

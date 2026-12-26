@@ -11,6 +11,7 @@ const manifest = require("../src/crypto/rootark-zk-recovery-manifest-v2");
 const z = require("../src/crypto/rootark-zk-1");
 const commit = require("../src/crypto/rootark-zk1-offline-commitment-receipt");
 const browserPop = require("../public/client/rootark-zk1-v2-browser-pop");
+const { waitForJson } = require("./support/wait-for-json");
 const { createPrivateAuthorityFixture } =
   require("./support/issue-65-private-authority-fixture");
 const { executeOwnerEnrollment } = require("../src/services/zk1OwnerOfflineEnrollmentOrchestrator");
@@ -167,6 +168,15 @@ test("owner local orchestrator rejects forged pins, PoP, unsigned head, witnesse
   }
 });
 
+test("waiting for CLI output tolerates a JSON file that is still being written", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zk1-owner-partial-json-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, "out.json");
+  fs.writeFileSync(target, "{\"signed");
+  setTimeout(() => fs.writeFileSync(target, "{\"signed\":true}"), 150);
+  assert.deepEqual(await waitForJson(target, { child: { exitCode: null }, stderr: () => "" }), { signed: true });
+});
+
 test("executable Node owner CLI interchanges real browser PoP + signed receipt using disposable owner files", async (t) => {
   const f = await setup();
   const root = createPrivateAuthorityFixture("rootark-owner-ceremony-");
@@ -237,14 +247,7 @@ test("executable Node owner CLI interchanges real browser PoP + signed receipt u
   let stderr = "", stdout = "";
   child.stderr.on("data", (c) => { stderr += c; });
   child.stdout.on("data", (c) => { stdout += c; });
-  async function until(filename) {
-    for (let i = 0; i < 150; i++) {
-      if (fs.existsSync(file(filename))) return JSON.parse(fs.readFileSync(file(filename), "utf8"));
-      if (child.exitCode !== null) throw Error("CLI early exit: " + stderr);
-      await new Promise((resolve) => setTimeout(resolve, 70));
-    }
-    throw Error("CLI no file " + filename + ": " + stderr);
-  }
+  const until = (filename) => waitForJson(file(filename), { child, stderr: () => stderr });
   const challenge = await until("challenge.json");
   write("response.json", await f.answer(challenge));
   const candidate = await until("candidate.json");

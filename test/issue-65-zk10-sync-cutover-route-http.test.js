@@ -160,3 +160,57 @@ test("strict Sync ignores injected untrusted cutover adapters instead of trustin
     }
     assert.equal(log.length, 0, "no unbranded capability may invoke a legacy handler");
   });
+
+test("every refused resume leaves an audit record, including fence and account-store failures",
+  { timeout: 30_000 }, async (t) => {
+    const cases = [
+      ["strict fence", { legacyCutoverStrict: true }, "device-a", 503, "cutover_denied"],
+      ["account store failure", { loadUsers: () => { throw new Error("store down"); } }, "device-a", 500, "unavailable"],
+      ["oversized device id", {}, "d".repeat(600), 400, "invalid_device_id"],
+    ];
+    for (const [name, options, deviceId, status, reason] of cases) {
+      const events = [];
+      const f = await fixture(t, { ...options,
+        auditLog: (eventType, actor, target, action, result, details) => events.push({ eventType, result, details }) });
+      const data = JSON.stringify({ password: RANDOM_TEST_PASSWORD_1 });
+      const response = await fetch(`http://127.0.0.1:${f.port}/sync/v1/devices/${deviceId}/resume`, { method: "POST",
+        headers: { authorization: "Bearer " + f.token, "content-type": "application/json" }, body: data,
+        signal: AbortSignal.timeout(10_000) });
+      await response.text();
+      assert.equal(response.status, status, name);
+      assert.deepEqual(events.map((event) => [event.eventType, event.result, event.details.reason]),
+        [["sync.device.resume.failed", "failure", reason]], name);
+      assert.equal(JSON.stringify(events).includes(RANDOM_TEST_PASSWORD_1), false);
+    }
+  });
+
+test("a failing audit store never changes a refused resume", { timeout: 30_000 }, async (t) => {
+  t.mock.method(console, "error", () => {});
+  const auditLog = () => { throw Object.assign(new Error("disk full"), { code: "AUDIT_STORE_UNAVAILABLE" }); };
+  for (const [name, options, password, status] of [
+    ["strict fence", { legacyCutoverStrict: true }, RANDOM_TEST_PASSWORD_1, 503],
+    ["wrong password", {}, "not-the-password", 401],
+  ]) {
+    const f = await fixture(t, { ...options, auditLog });
+    const result = await request(f.port, "/sync/v1/devices/device-a/resume", "POST", f.token, { password });
+    assert.equal(result.status, status, name);
+  }
+});
+
+test("a resume lockout whose record failed is recorded by the next rejection", { timeout: 30_000 }, async (t) => {
+  t.mock.method(console, "error", () => {});
+  let down = false;
+  const lockouts = [];
+  const f = await fixture(t, { auditLog: (eventType, actor, target, action, result, details) => {
+    if (down) throw new Error("audit store down");
+    if (details.reason === "rate_limited") lockouts.push(eventType);
+  } });
+  const attempt = async () => (await request(f.port, "/sync/v1/devices/device-a/resume", "POST", f.token, { password: "not-the-password" })).status;
+  for (let index = 0; index < 5; index += 1) assert.equal(await attempt(), 401);
+  down = true;
+  assert.equal(await attempt(), 429);
+  down = false;
+  assert.equal(await attempt(), 429);
+  assert.equal(await attempt(), 429);
+  assert.deepEqual(lockouts, ["sync.device.resume.failed"]);
+});
