@@ -1481,11 +1481,18 @@ class SyncObjectStore {
   }
 
   // For paths a caller can repeat at will: the inventory is read again only after it changed on disk.
+  // Throws when the answer is unknown: an unreadable inventory never confirms that a device is not paused.
   isDevicePausedCached(username, deviceId) {
-    const stamp = this.inventoryFileStamp();
-    if (this.pauseIndex?.stamp !== stamp) {
-      const users = Object.entries(this.readSnapshot().users);
-      this.pauseIndex = { stamp, byUser: new Map(users.map(([name, user]) => [name, new Set(Object.keys(ownRecord(user, "pausedDevices") || {}))])) };
+    try {
+      const stamp = this.inventoryFileStamp();
+      if (this.pauseIndex?.stamp !== stamp) {
+        const users = Object.entries(this.readSnapshot().users);
+        this.pauseIndex = { stamp, byUser: new Map(users.map(([name, user]) => [name, new Set(Object.keys(ownRecord(user, "pausedDevices") || {}))])) };
+      }
+    } catch (error) {
+      // A pause this process already loaded or committed still counts.
+      if (isPausedDevice(ownRecord(this.state.users, username) || {}, deviceId)) return true;
+      throw error;
     }
     return Boolean(this.pauseIndex.byUser.get(username)?.has(pausedKey(deviceId)));
   }
@@ -2351,12 +2358,15 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     const reservation = reserveResumeAttempt(username);
     if (reservation.retryAfter) {
       // One record per paused device; every other id, which the caller can make up, shares a single one.
-      let paused = false;
-      try { paused = store.isDevicePausedCached(username, deviceId); } catch { /* counted with the unknown ids */ }
+      // Attempts made while the pause cannot be read share their own, so they consume neither.
+      let paused = null;
+      try { paused = store.isDevicePausedCached(username, deviceId); } catch { /* unknown */ }
       const audited = (reservation.lockedState.lockoutAudited ||= new Set());
-      const marker = paused ? deviceId : null;
+      const marker = paused === null ? false : paused ? deviceId : null;
       if (!audited.has(marker) && audit("sync.device.resume.failed", req, deviceId, "resume", "failure", { reason: "rate_limited" })) {
         audited.add(marker);
+        // This id already has its record if the inventory later confirms it is paused.
+        if (paused === null) audited.add(deviceId);
       }
       res.setHeader("Retry-After", String(reservation.retryAfter));
       return errorResponse(res, 429, "Too many failed re-authentication attempts");
