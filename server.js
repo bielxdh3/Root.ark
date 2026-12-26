@@ -6784,10 +6784,22 @@ function canRestoreTrashItem(req, item) {
   return item.itemType === "file" && folder && hasFolderAccess(req, folder);
 }
 
+// A version left behind by a trashed file, unless a live file now owns the name.
+function isTrashedVersionName(folderId, name) {
+  if (!/\.v\d+$/i.test(name) || getFilePermissionEntry(folderId, name)) return false;
+  const entries = loadFileVersions();
+  if (entries[getFileVersionKey(folderId, name)]) return false;
+  if (Object.entries(entries).some(([key, value]) => key.startsWith(`${folderId}/`)
+    && normalizeVersionHistory(value).versions.some((version) => version.storedAs === name))) return false;
+  return trashService.holdsStoredVersion(folderId, name);
+}
+
 function isFileInTrash(folderId, fileName) {
   const normalizedFolderId = folderId || ROOT_FOLDER_ID;
   const normalizedName = path.basename(fileName || "");
-  if (!trashRepository.isFileTrashed(normalizedFolderId, normalizedName)) return false;
+  if (!trashRepository.isFileTrashed(normalizedFolderId, normalizedName)) {
+    return isTrashedVersionName(normalizedFolderId, normalizedName);
+  }
   const pendingReplacement = trashRepository.listPendingFileRemoteDeletions(normalizedFolderId, normalizedName)
     .some(isTrashReplacementActive);
   return !pendingReplacement;
@@ -14724,6 +14736,23 @@ app.post("/delete/:name", deleteRateLimit, authenticate, async (req, res) => {
     }
     const filePath = path.join(currentFolder.uploadDir, name);
     await ensureCloudFileCached(folder.id, name, filePath, "uploads");
+    if (isCloudStorageEnabled()) {
+      try {
+        await trashService.hydrateVersionsBeforeTrash({
+          folder: currentFolder,
+          fileName: name,
+          loaders: getTrashLoaders(),
+          list: (folderId) => listCloudFiles(folderId, "uploads"),
+          download: (folderId, stored, target) => downloadFileFromCloud(folderId, stored, target, "uploads"),
+        });
+      } catch (error) {
+        auditLog("trash.delete.failed", getAuditActor(req), { type: "file", id: name }, "move_to_trash", "failure", {
+          folderId: folder.id,
+          error: error.message,
+        });
+        return res.status(409).json({ error: "Exclusao recusada: uma versao deste arquivo nao pode ser obtida da nuvem. Tente novamente." });
+      }
+    }
     if (!refreshAuthenticatedUser(req, res)) return;
     const publishFolder = getFolderById(folder.id);
     if (!publishFolder || !isFolderAvailable(publishFolder.id)) return res.status(404).json({ error: "Pasta nao encontrada" });

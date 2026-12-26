@@ -27,10 +27,14 @@ function request(port, requestPath, { method = "GET", headers = {}, body } = {})
   });
 }
 
-async function startServer(t, users, extraEnv = {}) {
+async function startServer(t, users, extraEnv = {}, files = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-392-remaining-"));
   fs.mkdirSync(path.join(cwd, "data"));
   fs.writeFileSync(path.join(cwd, "data", "users.json"), JSON.stringify(users));
+  for (const [name, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(cwd, name)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, name), content);
+  }
   fs.symlinkSync(path.join(ROOT, "public"), path.join(cwd, "public"), "junction");
   const child = spawn(process.execPath, [path.join(ROOT, "server.js")], {
     cwd,
@@ -243,4 +247,27 @@ test("F002/F187: the admin screen only offers grantable permissions", async () =
   assert.doesNotMatch(chip(1, "viewAuditLogs"), /disabled/);
   const visibleTableText = rows.replace(/<[^>]*>/g, " ");
   assert.match(visibleTableText, /Você só pode conceder permissões que possui\./);
+});
+
+test("versions of a trashed file are never served as ordinary files", { timeout: 60_000 }, async (t) => {
+  const password = crypto.randomBytes(24).toString("base64url");
+  const id = crypto.randomUUID();
+  const server = await startServer(t, [
+    { username: "admin", password: bcrypt.hashSync(password, 10), role: "admin", permissions: { listFiles: true }, sessionVersion: 0 },
+  ], { TRASH_ENABLED: "true" }, {
+    "data/trash-items.json": JSON.stringify([{ id, itemType: "file", originalFolderId: "root", originalFileName: "secret.txt",
+      trashPath: `files/${id}/secret.txt`, status: "trashed",
+      restoreMetadata: { versions: { versions: [{ version: 1, storedAs: "secret.txt.v1" }, { version: 2, storedAs: "secret.txt" }] } } }]),
+    "uploads/secret.txt.v1": "OLD SECRET",
+    "uploads/plain.txt": "plain",
+  });
+  const admin = await server.login("admin", password);
+  const listing = await admin("GET", "/list?folderId=root");
+  assert.equal(listing.status, 200, listing.body);
+  const names = JSON.parse(listing.body).map((file) => file.name);
+  assert.ok(names.includes("plain.txt"), listing.body);
+  assert.ok(!names.includes("secret.txt.v1"), listing.body);
+  const download = await admin("GET", "/files/secret.txt.v1?folderId=root");
+  assert.notEqual(download.status, 200);
+  assert.ok(!download.body.includes("OLD SECRET"));
 });

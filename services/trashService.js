@@ -399,11 +399,11 @@ function directorySize(dir) {
   return total;
 }
 
-function getAvailableRestoreName(destinationDir, originalName) {
+function getAvailableRestoreName(destinationDir, originalName, occupied = new Set()) {
   const parsed = path.parse(safeName(originalName));
   let candidate = safeName(originalName);
   let index = 1;
-  while (fs.existsSync(path.join(destinationDir, candidate))) {
+  while (occupied.has(candidate) || fs.existsSync(path.join(destinationDir, candidate))) {
     candidate = `${parsed.name} (restored${index > 1 ? ` ${index}` : ""})${parsed.ext}`;
     index += 1;
   }
@@ -1182,16 +1182,33 @@ function getTrashAbsolutePath(item) {
   return ensureInside(TRASH_STORAGE_DIR, path.join(TRASH_STORAGE_DIR, String(item.trashPath || "")));
 }
 
+// Provider keys a restore must not take: everything listed there except this
+// file's own leftovers that no live file has claimed since.
+function occupiedRemoteNames(item, folder, loaders, remoteNames) {
+  if (!remoteNames) return new Set();
+  const own = new Set(folder.id === item.originalFolderId ? [item.originalFileName, ...plainVersionNames(item)] : []);
+  const prefix = `${folder.id}/`;
+  const live = new Set(Object.keys(loaders.loadFilePermissions())
+    .filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)));
+  for (const [key, history] of Object.entries(loaders.loadFileVersions())) {
+    if (!key.startsWith(prefix)) continue;
+    for (const name of [key.slice(prefix.length), ...historyNames(history)]) live.add(name);
+  }
+  return new Set([...remoteNames].filter((name) => !own.has(name) || live.has(name)));
+}
+
 // publish(folderId, names) must durably queue the provider copies of a file that
-// lands under new keys, and return { rollback }.
-function restoreFile({ item, folder, restoredBy, loaders, publish = null }) {
+// is restored, and return { rollback }. remoteNames lists the destination
+// folder at the provider.
+function restoreFile({ item, folder, restoredBy, loaders, publish = null, remoteNames = null }) {
   if (item.metadata?.permanentDeletion?.state === "pending") {
     throw new Error("File permanent deletion is pending");
   }
   cancelRemoteDeletion(item, "restored");
   const sourcePath = getTrashAbsolutePath(item);
   const destinationDir = folder.uploadDir;
-  const restoredName = getAvailableRestoreName(destinationDir, item.originalFileName);
+  const occupied = occupiedRemoteNames(item, folder, loaders, remoteNames);
+  const restoredName = getAvailableRestoreName(destinationDir, item.originalFileName, occupied);
   const context = { folder, loaders };
   const previousMetadata = buildFileRestoreRollbackMetadata({ folder, fileName: restoredName, loaders });
   const created = [];
@@ -1202,13 +1219,15 @@ function restoreFile({ item, folder, restoredBy, loaders, publish = null }) {
   let publication = null;
   let saved;
   try {
-    metadata = { ...metadata, versions: placeRestoredVersions(item, folder, restoredName, created) };
+    metadata = { ...metadata, versions: placeRestoredVersions(item, folder, restoredName, created, occupied) };
     restoreFileMetadata(context, metadata, restoredName);
     movePath(sourcePath, destination);
     moved = true;
-    if (publish && (folder.id !== item.originalFolderId || restoredName !== item.originalFileName)) {
+    // Even in place: the provider keys may have been reused and deleted since.
+    if (publish) {
       publication = publish(folder.id, [...new Set([restoredName,
-        ...(metadata.versions?.versions || []).map((version) => version.storedAs)])]);
+        ...(metadata.versions?.versions || []).map((version) => version.storedAs)])]
+        .filter((name) => isRegularFile(path.join(destinationDir, name))));
     }
     item.status = "restored";
     item.restoredBy = restoredBy;
@@ -1543,9 +1562,35 @@ async function hydrateTrashedVersions(item, { list, download }) {
   }
 }
 
+// Cloud mode: a version only the provider holds must be on this disk before the
+// move frees its key for a new file of the same name.
+async function hydrateVersionsBeforeTrash({ folder, fileName, loaders, list, download }) {
+  const versions = loaders.loadFileVersions()[`${folder.id}/${fileName}`];
+  const missing = plainVersionNames({ originalFileName: fileName, restoreMetadata: { versions } })
+    .filter((name) => !isRegularFile(path.join(folder.uploadDir, name)));
+  if (!missing.length) return;
+  const available = new Set((await list(folder.id)).map((file) => file.name));
+  for (const name of missing) {
+    if (!available.has(name)) continue;
+    const target = path.join(folder.uploadDir, name);
+    await download(folder.id, name, target);
+    if (!isRegularFile(target)) {
+      throw Object.assign(new Error("A stored version of this file is unavailable"), { code: "TRASH_VERSION_UNAVAILABLE" });
+    }
+  }
+}
+
+// A trashed file's version names stay reserved: a copy left at the provider or
+// on disk is not an ordinary file.
+function holdsStoredVersion(folderId, fileName) {
+  return trashRepository.listTrashItems({ status: "*" }).some((item) => item.itemType === "file"
+    && (item.originalFolderId || "root") === folderId && item.originalFileName !== fileName
+    && [item.restoreMetadata?.versions?.versions].flat().some((version) => version?.storedAs === fileName));
+}
+
 // Places the versions next to the restored file, under names nobody else is
 // using there, and returns the history that points at them.
-function placeRestoredVersions(item, folder, restoredName, created) {
+function placeRestoredVersions(item, folder, restoredName, created, occupied) {
   const history = item.restoreMetadata?.versions;
   if (!history?.versions?.length) return history;
   const carried = carriedVersionsDir(item);
@@ -1566,10 +1611,10 @@ function placeRestoredVersions(item, folder, restoredName, created) {
     }
     // A new reference is never written without its bytes. In its own folder the
     // entry keeps the key it already had, unless that name now holds something.
-    if (!source && sameFolder && !taken.has(stored) && !fs.existsSync(path.join(folder.uploadDir, stored))) return version;
+    if (!source && sameFolder && !taken.has(stored) && !occupied.has(stored) && !fs.existsSync(path.join(folder.uploadDir, stored))) return version;
     if (!source) throw unavailable();
     let name = wanted;
-    for (let index = 1; taken.has(name) || fs.existsSync(path.join(folder.uploadDir, name)); index += 1) {
+    for (let index = 1; taken.has(name) || occupied.has(name) || fs.existsSync(path.join(folder.uploadDir, name)); index += 1) {
       name = `${wanted} (restored ${index})`;
     }
     taken.add(name);
@@ -1878,7 +1923,9 @@ module.exports = {
   moveFolderToTrash,
   reconcilePendingTrashMoves,
   claimedFolderNames,
+  holdsStoredVersion,
   hydrateTrashedVersions,
+  hydrateVersionsBeforeTrash,
   ownedCloudNames,
   ownedVersionNames,
   permanentlyDelete,

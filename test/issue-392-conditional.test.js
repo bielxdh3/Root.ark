@@ -691,3 +691,83 @@ test("a conflicting restore in the same folder keeps the key a missing version a
     assert.equal(versions[0].storedAs, "plan.txt.v1");
   });
 });
+
+const providerFor = (cloud) => ({
+  list: async (folderId) => [...cloud.keys()].filter((key) => key.startsWith(`${folderId}/`)).map((key) => ({ name: key.slice(folderId.length + 1) })),
+  download: async (folderId, name, target) => {
+    if (cloud.get(`${folderId}/${name}`) === null) return false;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, cloud.get(`${folderId}/${name}`));
+    return true;
+  },
+});
+
+test("cloud: a version held only at the provider travels with the item before its name can be reused", async () => {
+  await withTrashRegistry([], async () => {
+    const { folder, loaders } = folderWithHistory("reused");
+    const cloud = new Map([["reused/plan.txt.v1", "one"], ["reused/plan.txt.v2", "two"]]);
+    fs.rmSync(path.join(folder.uploadDir, "plan.txt.v1"));
+    await trashService.hydrateVersionsBeforeTrash({ folder, fileName: "plan.txt", loaders, ...providerFor(cloud) });
+    const item = trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+    // A new plan.txt reuses the same provider key.
+    cloud.set("reused/plan.txt.v1", "intruder");
+    const root = rootFolder();
+    assertRestored(loaders, trashService.restoreFile({ item, folder: root, restoredBy: "tester", loaders }));
+  });
+});
+
+test("cloud: a delete is refused when a provider version cannot be downloaded", async () => {
+  const { folder, loaders } = folderWithHistory("refused");
+  fs.rmSync(path.join(folder.uploadDir, "plan.txt.v1"));
+  await assert.rejects(trashService.hydrateVersionsBeforeTrash({
+    folder, fileName: "plan.txt", loaders, ...providerFor(new Map([["refused/plan.txt.v1", null]])),
+  }), { code: "TRASH_VERSION_UNAVAILABLE" });
+  // Held nowhere at all: there is nothing left to protect.
+  await trashService.hydrateVersionsBeforeTrash({ folder, fileName: "plan.txt", loaders, ...providerFor(new Map()) });
+});
+
+test("cloud: the delete route fetches versions before moving the file", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
+  const hydrate = source.indexOf("trashService.hydrateVersionsBeforeTrash(");
+  assert.ok(hydrate > 0 && hydrate < source.indexOf("trashService.moveFileToTrash("));
+});
+
+test("cloud: a restore in place republishes the current file and its versions", () => {
+  withTrashRegistry([], () => {
+    const { folder, loaders } = folderWithHistory("republished");
+    const item = trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+    let published;
+    trashService.restoreFile({ item, folder, restoredBy: "tester", loaders,
+      remoteNames: new Set(["plan.txt", "plan.txt.v1", "plan.txt.v2"]),
+      publish: (_folderId, names) => { published = names.sort(); return { rollback() {} }; } });
+    assert.deepEqual(published, ["plan.txt", "plan.txt.v1", "plan.txt.v2"]);
+  });
+});
+
+test("cloud: a restore never takes the key of a live file that exists only at the provider", () => {
+  withTrashRegistry([], () => {
+    const { folder, loaders } = folderWithHistory("occupied-remotely");
+    const item = trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+    // plan.txt.v1 now belongs to a live file, and "plan (restored).txt" was never cached here.
+    loaders.state.filePermissions["occupied-remotely/plan.txt.v1"] = { owner: "other" };
+    loaders.state.filePermissions["occupied-remotely/plan.txt"] = { owner: "other" };
+    const published = [];
+    const restored = trashService.restoreFile({ item, folder, restoredBy: "tester", loaders,
+      remoteNames: new Set(["plan.txt", "plan.txt.v1", "plan (restored).txt"]),
+      publish: (_folderId, names) => { published.push(...names); return { rollback() {} }; } });
+    assert.equal(restored.metadata.restoredName, "plan (restored 2).txt");
+    for (const name of ["plan.txt", "plan.txt.v1", "plan (restored).txt"]) assert.ok(!published.includes(name), name);
+    assert.equal(published.length, 3);
+  });
+});
+
+test("version names held by a trashed file are recognised", () => {
+  withTrashRegistry([], () => {
+    const { folder, loaders } = folderWithHistory("held-names");
+    trashService.moveFileToTrash({ folder, fileName: "plan.txt", deletedBy: "tester", loaders });
+    assert.equal(trashService.holdsStoredVersion("held-names", "plan.txt.v1"), true);
+    for (const [folderId, name] of [["held-names", "plan.txt"], ["held-names", "plan.txt.v9"], ["root", "plan.txt.v1"]]) {
+      assert.equal(trashService.holdsStoredVersion(folderId, name), false, `${folderId}/${name}`);
+    }
+  });
+});

@@ -105,17 +105,20 @@ function registerTrashRoutes(app, context) {
         const folder = getFolderById(currentItem.originalFolderId) || getFolderById(rootFolderId);
         const paths = ensureFolderDirectories(folder.id);
         const destination = { ...folder, ...paths };
+        let remoteNames = null;
         if (isCloudStorageEnabled()) {
           await trashService.hydrateTrashedVersions(currentItem, {
             list: (folderId) => listCloudFiles(folderId, "uploads"),
             download: (folderId, name, target) => downloadFileFromCloud(folderId, name, target, "uploads"),
           });
+          remoteNames = new Set((await listCloudFiles(destination.id, "uploads")).map((file) => file.name));
         }
         restored = trashService.restoreFile({
           item: currentItem,
           folder: destination,
           restoredBy: req.user.username,
           loaders: getTrashLoaders(),
+          remoteNames,
           publish: isCloudStorageEnabled() ? (folderId, names) => {
             const publication = prepareCloudUploadMutations(folderId, names);
             cloudCopy = "pending";
