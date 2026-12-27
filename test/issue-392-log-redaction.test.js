@@ -15,8 +15,21 @@ test("F188 quoted paths with spaces or apostrophes are redacted whole", () => {
     ["ENOENT: no such file or directory, open 'C:\\Users\\Jane Doe\\data\\users.json'",
       "ENOENT: no such file or directory, open '[REDACTED]'"],
     ["EXDEV: rename '/srv/my files/a b' -> '/srv/O'Brien files/c'",
-      "EXDEV: rename '[REDACTED]' -> '[REDACTED]'"],
+      "EXDEV: rename '[REDACTED]'"],
     ["EPERM: unlink \"\\\\host\\share name\\x\"", "EPERM: unlink \"[REDACTED]\""],
+  ]) assert.equal(sanitizeLogValue(input), expected);
+});
+
+test("F188 no part of a path survives, whatever characters its name contains", () => {
+  for (const [input, expected] of [
+    ["ENOENT: no such file or directory, open '/srv/data/Bob' s secret.txt'",
+      "ENOENT: no such file or directory, open '[REDACTED]'"],
+    ["ENOENT: open '/srv/data/x'), private tail'", "ENOENT: open '[REDACTED]'"],
+    ["ENOENT: open '/srv/data/first\nsecond secret'", "ENOENT: open '[REDACTED]'"],
+    ["failed to read /srv/data/my secret, final; v2.txt", "failed to read [REDACTED]"],
+    ["failed to read \\\\host\\share name\\x", "failed to read [REDACTED]"],
+    ["Error: boom /srv/a b\n    at load (/app/my dir/server.js:1:2)\n    at next",
+      "Error: boom [REDACTED]\n    at load ([REDACTED]\n    at next"],
   ]) assert.equal(sanitizeLogValue(input), expected);
 });
 

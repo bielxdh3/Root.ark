@@ -133,9 +133,10 @@ function sanitizeLogValue(value, fieldName = "") {
     return value
       .replace(/Bearer\s+[^\s]+/gi, `Bearer ${REDACTED}`)
       .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, REDACTED)
-      // Node quotes paths in fs errors; redact them whole so spaces do not leak the tail.
-      .replace(/(['"])(?:[A-Za-z]:[\\/]|\\\\|\/)[^\r\n]*?\1(?=$|[\s,;:)\]}])/g, `$1${REDACTED}$1`)
-      .replace(/(?:[A-Za-z]:[\\/]|\/)[^\s,;]+/g, REDACTED);
+      // A filename may hold quotes, spaces or punctuation, so never guess where a path ends:
+      // run to the last matching quote, or to the end of the line when it is unquoted.
+      .replace(/(['"])(?:[A-Za-z]:[\\/]|\\\\|\/)[\s\S]*\1/g, `$1${REDACTED}$1`)
+      .replace(/(?:[A-Za-z]:[\\/]|\\\\|\/)[^\r\n]+/g, REDACTED);
   }
   if (Array.isArray(value)) return value.map((item) => sanitizeLogValue(item));
   if (value && typeof value === "object") return Object.keys(value).reduce((result, key) => {
