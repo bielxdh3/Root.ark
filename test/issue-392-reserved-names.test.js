@@ -42,10 +42,10 @@ test("F128 analytics totals count files and accounts named after Object members"
   assert.deepEqual(Array.from(uploads, (row) => `${row.username}:${row.count}:${row.totalSize}`), NAMES.map((name) => `${name}:1:2`));
 });
 
-test("F128 account creation refuses names that collide with Object members", async () => {
+test("F128 account creation keeps names that match Object members as ordinary names", async () => {
   const match = source.match(/^app\.post\("\/users", [^\n]*?(async \(req, res\) => \{[\s\S]*?\n\})\);$/m);
   assert.ok(match, "POST /users not found");
-  // Every other check passes and the name is already taken, so an accepted name stops at 409.
+  // Every other check passes and the name is already taken, so an accepted name stops at 409 (not 400).
   const create = async (username) => {
     const reply = {};
     const res = { status(code) { reply.code = code; return res; }, json() { return res; } };
@@ -59,6 +59,5 @@ test("F128 account creation refuses names that collide with Object members", asy
     })({ body: { username, password: "x" } }, res);
     return reply.code;
   };
-  for (const name of [...NAMES, "prototype", " constructor "]) assert.equal(await create(name), 400, name);
-  assert.equal(await create("constructora"), 409);
+  for (const name of [...NAMES, "prototype"]) assert.equal(await create(name), 409, name);
 });

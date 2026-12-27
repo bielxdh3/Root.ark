@@ -7836,8 +7836,7 @@ app.post("/users", userChangeRateLimit, authenticate, requirePermission("manageU
   if (!username || !password) {
     return res.status(400).json({ error: "username e password obrigatorios" });
   }
-  // Accounts key plain objects (permissions, totals), where Object member names misbehave.
-  if (typeof username !== "string" || username.trim() in Object.prototype || username.trim() === "prototype") {
+  if (typeof username !== "string") {
     return res.status(400).json({ error: "username invalido" });
   }
   if (!isValidPermissionsInput(permissions)) {
