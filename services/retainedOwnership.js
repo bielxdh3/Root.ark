@@ -29,4 +29,16 @@ function ownsRetainedResource(value, username) {
   });
 }
 
-module.exports = { assertStoreShape, ownsRetainedResource };
+// Sync content is keyed and served by account name, so it passes to whoever holds the name.
+function ownsRetainedSyncContent(users, username) {
+  if (!Object.hasOwn(users, username)) return false;
+  const account = users[username];
+  if (!isRecord(account)) throw new Error("Sync account has an invalid shape");
+  return ["objects", "versions"].some((key) => {
+    const content = Object.hasOwn(account, key) ? account[key] : {};
+    if (!isRecord(content)) throw new Error("Sync content has an invalid shape");
+    return Object.keys(content).length > 0;
+  });
+}
+
+module.exports = { assertStoreShape, ownsRetainedResource, ownsRetainedSyncContent };

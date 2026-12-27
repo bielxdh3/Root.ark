@@ -7,6 +7,7 @@ const http = require("node:http");
 const net = require("node:net");
 const path = require("node:path");
 const test = require("node:test");
+const { createOperation } = require("../sync-client/rootark-sync-protocol");
 const { privateAuthorityDirectory } = require("./support/issue-65-private-authority-directory");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -45,6 +46,10 @@ async function waitForServer(port, timeout = 90_000) {
   }
 }
 
+// The store only opens well-formed ciphertext records.
+const syncRecord = createOperation({ operation: "create", objectId: "kept", deviceId: "device", keyEpoch: "epoch", compartmentId: "compartment",
+  revision: { counter: 1, deviceId: "device" }, metadata: { path: "kept.txt" }, fileKey: crypto.randomBytes(32) });
+
 // Every store that records an account name as the owner of something that
 // outlives the account.
 const RETAINED = {
@@ -56,6 +61,9 @@ const RETAINED = {
   "encrypted file key access": ["encrypted-files.json", (name) => ({ "root/secret.bin": { accessControl: { authorizedUsers: [name] } } })],
   "public link": ["public-links.json", (name) => ({ ["a".repeat(48)]: { folderId: "root", fileName: "private.txt", createdBy: name, expiresAt: "2999-01-01T00:00:00.000Z" } })],
   "pending upload": ["pending-uploads.json", (name) => ({ "root/waiting.txt": { folderId: "root", fileName: "waiting.txt", uploadedBy: name } })],
+  // Synced content is served by account name alone, so it is owned by whoever holds the name.
+  "synced object": ["sync-objects.json", (name) => ({ version: 2, users: { [name]: { objects: { kept: syncRecord }, versions: {} } } })],
+  "synced version history": ["sync-objects.json", (name) => ({ version: 2, users: { [name]: { objects: {}, versions: { kept: [syncRecord] } } } })],
 };
 
 async function startServer(t, fileName, build, dbEnabled, fallback = "true") {
@@ -197,6 +205,8 @@ const WRONG_SHAPE = {
   "encrypted file key access": ["null", "[]", '{"root/secret.bin":[]}', '{"root/secret.bin":{"accessControl":{"authorizedUsers":"agent"}}}'],
   "public link": ["null", "[]", `{"${"a".repeat(48)}":null}`],
   "pending upload": ["null", "[]", '{"root/waiting.txt":"agent"}'],
+  "synced object": ["null", "{}", '{"version":2,"users":[]}', '{"version":2,"users":{"agent":null}}', '{"version":2,"users":{"agent":{"objects":[]}}}'],
+  "synced version history": ['{"version":2,"users":{"agent":{"versions":"kept"}}}'],
 };
 
 test("a deleted username is not recreated while a JSON ownership store has the wrong shape", { timeout: 600_000 }, async (t) => {
