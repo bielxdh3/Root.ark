@@ -15,15 +15,31 @@ const test = require("node:test");
 
 const ROOT = path.resolve(__dirname, "..");
 
-// Preloaded into the child only: stretches the store's temporary-file open so
-// the startup window is deterministic instead of depending on a slow runner.
-const SLOW_SYNC_WRITE = `
-const fsp = require("node:fs/promises");
-const open = fsp.open;
-fsp.open = async function (file, ...args) {
-  const handle = await open.call(this, file, ...args);
-  if (String(file).includes("sync-objects.json.tmp-")) await new Promise((r) => setTimeout(r, 1500));
-  return handle;
+// Preloaded into the child only. No delays: it records, at the moment listen() is
+// called, whether the bootstrap had waited for the store and what was on disk.
+const OBSERVE_STARTUP = `
+const fs = require("node:fs");
+const Module = require("node:module");
+const net = require("node:net");
+let waited = false;
+const load = Module._load;
+Module._load = function (request, ...args) {
+  const loaded = load.call(this, request, ...args);
+  if (request !== "./src/routes/sync") return loaded;
+  return { ...loaded, registerSyncRoutes(options) {
+    const routes = loaded.registerSyncRoutes(options);
+    const settled = () => routes.ready.then(() => { waited = true; });
+    return { ...routes, ready: {
+      then: (resolve, reject) => settled().then(resolve, reject),
+      catch: (reject) => settled().catch(reject),
+    } };
+  } };
+};
+const listen = net.Server.prototype.listen;
+net.Server.prototype.listen = function (...args) {
+  fs.writeFileSync("at-listen.json", JSON.stringify({ waited,
+    files: fs.readdirSync("data").filter((name) => name.startsWith("sync-objects.json")) }));
+  return listen.apply(this, args);
 };
 `;
 
@@ -52,8 +68,8 @@ test("the server accepts requests only after the sync store's first write is com
   fs.mkdirSync(data);
   fs.symlinkSync(path.join(ROOT, "public"), path.join(dir, "public"), "junction");
   fs.writeFileSync(path.join(data, "users.local.json"), "[]");
-  const preload = path.join(dir, "slow-sync-write.js");
-  fs.writeFileSync(preload, SLOW_SYNC_WRITE);
+  const preload = path.join(dir, "observe-startup.js");
+  fs.writeFileSync(preload, OBSERVE_STARTUP);
   const port = await freePort();
   const env = { ...process.env, PORT: String(port), NODE_ENV: "test", DB_ENABLED: "false",
     CLOUD_STORAGE_PROVIDER: "local", WEBDAV_ENABLED: "false", UPLOAD_SCAN_ENABLED: "false",
@@ -81,6 +97,6 @@ test("the server accepts requests only after the sync store's first write is com
     if (!ready) await new Promise((resolve) => setTimeout(resolve, 50));
   }
   assert.ok(ready, "isolated server startup failed: " + diagnostic);
-  assert.deepEqual(fs.readdirSync(data).filter((name) => name.startsWith("sync-objects.json")),
-    ["sync-objects.json"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "at-listen.json"), "utf8")),
+    { waited: true, files: ["sync-objects.json"] });
 });
