@@ -133,6 +133,8 @@ function sanitizeLogValue(value, fieldName = "") {
     return value
       .replace(/Bearer\s+[^\s]+/gi, `Bearer ${REDACTED}`)
       .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, REDACTED)
+      // Node quotes paths in fs errors; redact them whole so spaces do not leak the tail.
+      .replace(/(['"])(?:[A-Za-z]:[\\/]|\\\\|\/)[^\r\n]*?\1(?=$|[\s,;:)\]}])/g, `$1${REDACTED}$1`)
       .replace(/(?:[A-Za-z]:[\\/]|\/)[^\s,;]+/g, REDACTED);
   }
   if (Array.isArray(value)) return value.map((item) => sanitizeLogValue(item));

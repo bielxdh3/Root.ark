@@ -33,7 +33,7 @@ test("F186 every literal audit event has an explicit severity", () => {
   const known = new Set([...map.matchAll(/"([a-z0-9_.]+)": \{ severity/g)].map((match) => match[1]));
   const missing = new Set();
   for (const file of files) {
-    for (const call of fs.readFileSync(file, "utf8").matchAll(/auditLog\(\s*([^,\n]*?"[^,\n]*),/g)) {
+    for (const call of fs.readFileSync(file, "utf8").matchAll(/\b(?:auditLog|audit)\(\s*([^,\n]*?"[^,\n]*),/g)) {
       for (const name of call[1].matchAll(/"([a-z0-9_]+(?:\.[a-z0-9_]+)+)"/g)) {
         if (!known.has(name[1])) missing.add(name[1]);
       }
