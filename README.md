@@ -65,6 +65,7 @@ The repository currently contains working foundations for:
 - [x] user, role, and permission management;
 - [x] file and folder upload and download;
 - [x] file versioning and sharing;
+- [x] a private space per account: uploads stay with their owner until a file, a folder or everything is shared, and sharing can be taken back;
 - [x] public-link handling;
 - [x] trash and quarantine workflows;
 - [x] suspicious-file handling boundaries;

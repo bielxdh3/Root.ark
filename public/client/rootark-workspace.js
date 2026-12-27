@@ -152,6 +152,7 @@
     if (state.route !== "files") return "";
     const buttons = [];
     if (hasPermission("createFolders") || canManageAccess()) buttons.push(actionButton("create-folder", "Nova pasta", {}, "button-quiet"));
+    buttons.push(actionButton("account-access", "Compartilhar tudo", {}, "button-quiet"));
     if (hasPermission("upload")) buttons.push('<button type="button" class="button button-primary" data-action="focus-upload"' + (uploadInProgress || state.loading || !canUploadToCurrentFolder() ? " disabled" : "") + '>Enviar arquivos</button>');
     if (hasPermission("listFiles")) buttons.push(actionButton("manage-public-shares", "Links públicos", {}, "button-quiet"));
     return buttons.join("");
@@ -694,21 +695,43 @@
     }).join("");
   }
 
+  function groupAccessRows(groups, selected) {
+    if (!groups || !groups.length) return "";
+    const chosen = new Set(selected || []);
+    return '<fieldset class="access-list"><legend>Grupos (somente leitura)</legend>' + groups.map((group) => '<label class="checkbox-row"><input type="checkbox" name="groupIds" value="' + esc(group.id) + '"' + (chosen.has(group.id) ? " checked" : "") + '> ' + esc(group.name) + '</label>').join("") + '</fieldset>';
+  }
+
+  function chosenAccess(form, eligibleUsers) {
+    const read = new Set(form.getAll("read").map(String));
+    const edit = new Set(form.getAll("edit").map(String));
+    const users = {};
+    (eligibleUsers || []).forEach((user) => {
+      if (read.has(user.username) || edit.has(user.username)) users[user.username] = { read: read.has(user.username), edit: edit.has(user.username) };
+    });
+    return { users, groupIds: form.getAll("groupIds").map(String) };
+  }
+
   async function editFolderAccess(id) {
     try {
       const data = await api.get("/folders/" + encodeURIComponent(id) + "/access");
-      const form = await dialogConfirm({ title: "Acesso da pasta", eyebrow: "COMPARTILHAMENTO", confirmLabel: "Salvar acesso", content: '<p class="muted">Responsável: ' + esc(data.owner || "—") + '</p><div class="access-list">' + userAccessRows(data.eligibleUsers, data.users) + '</div>' });
+      const form = await dialogConfirm({ title: "Acesso da pasta", eyebrow: "COMPARTILHAMENTO", confirmLabel: "Salvar acesso", content: '<p class="muted">Responsável: ' + esc(data.owner || "—") + '</p><div class="access-list">' + userAccessRows(data.eligibleUsers, data.users) + '</div>' + groupAccessRows(data.groups, data.groupIds) });
       if (!form) return;
-      const read = new Set(form.getAll("read").map(String));
-      const edit = new Set(form.getAll("edit").map(String));
-      const users = {};
-      (data.eligibleUsers || []).forEach((user) => {
-        if (read.has(user.username) || edit.has(user.username)) users[user.username] = { read: read.has(user.username), edit: edit.has(user.username) };
-      });
-      await api.put("/folders/" + encodeURIComponent(id) + "/access", { users });
+      await api.put("/folders/" + encodeURIComponent(id) + "/access", chosenAccess(form, data.eligibleUsers));
       await loadFolders();
       render();
       ui.toast("Acesso da pasta atualizado.", "success");
+    } catch (error) { reportError(error); }
+  }
+
+  async function editAccountAccess() {
+    try {
+      const data = await api.get("/account-access");
+      const accounts = (data.eligibleUsers || []).map((username) => ({ username }));
+      const form = await dialogConfirm({ title: "Compartilhar tudo", eyebrow: "COMPARTILHAMENTO", confirmLabel: "Salvar acesso", content: '<p class="muted">Quem você marcar verá todos os seus arquivos e pastas, inclusive os que você enviar depois. Desmarque para retirar.</p><div class="access-list">' + userAccessRows(accounts, data.users) + '</div>' + groupAccessRows(data.groups, data.groupIds) });
+      if (!form) return;
+      await api.put("/account-access", chosenAccess(form, accounts));
+      await loadFiles();
+      ui.toast("Compartilhamento da conta atualizado.", "success");
     } catch (error) { reportError(error); }
   }
 
@@ -726,16 +749,10 @@
   async function editFileAccess(name, folderId) {
     try {
       const data = await api.get(api.query("/file-access", { name, folderId }));
-      const content = '<p class="muted">Responsável: ' + esc(data.owner || "—") + (data.inherited ? ' · Permissões herdadas da pasta' : '') + '</p><label class="access-public"><input type="checkbox" name="public"' + (data.public ? " checked" : "") + '> Acesso para quem pode abrir esta pasta</label><p class="muted">A pasta continua controlando quem pode ver o arquivo. Com esta opção ligada e sem acessos individuais, o arquivo herda as permissões da pasta.</p><div class="access-list">' + userAccessRows(data.eligibleUsers, data.users) + '</div>';
+      const content = '<p class="muted">Responsável: ' + esc(data.owner || "—") + (data.inherited ? ' · Permissões herdadas da pasta' : '') + '</p><label class="access-public"><input type="checkbox" name="public"' + (data.public ? " checked" : "") + '> Acesso para quem pode abrir esta pasta</label><p class="muted">A pasta continua controlando quem pode ver o arquivo. Com esta opção ligada e sem acessos individuais, o arquivo herda as permissões da pasta.</p><div class="access-list">' + userAccessRows(data.eligibleUsers, data.users) + '</div>' + groupAccessRows(data.groups, data.groupIds);
       const form = await dialogConfirm({ title: "Permissões do arquivo", eyebrow: "ACESSO AO ARQUIVO", confirmLabel: "Salvar permissões", content });
       if (!form) return;
-      const read = new Set(form.getAll("read").map(String));
-      const edit = new Set(form.getAll("edit").map(String));
-      const users = {};
-      (data.eligibleUsers || []).forEach((user) => {
-        if (read.has(user.username) || edit.has(user.username)) users[user.username] = { read: read.has(user.username), edit: edit.has(user.username) };
-      });
-      await api.put("/file-access", { name, folderId, public: form.get("public") === "on", users });
+      await api.put("/file-access", { name, folderId, public: form.get("public") === "on", ...chosenAccess(form, data.eligibleUsers) });
       ui.toast("Permissões do arquivo atualizadas.", "success");
     } catch (error) { reportError(error); }
   }
@@ -1367,6 +1384,7 @@
       return ui.toast("Aguarde o envio terminar antes de continuar com outras ações.", "error");
     }
     if (action === "create-folder") return createFolder();
+    if (action === "account-access") return editAccountAccess();
     if (action === "manage-public-shares") return managePublicShares();
     if (action === "focus-upload") { document.getElementById("upload-panel")?.scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("upload-files")?.click(); return; }
     if (action === "select-folder") { state.folderId = id; state.search = {}; return loadFiles(); }
