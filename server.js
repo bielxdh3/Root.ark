@@ -7702,7 +7702,7 @@ if (process.env.SYNC_ATOMIC_DEVICE_REGISTRY !== undefined
   && !["true", "false"].includes(process.env.SYNC_ATOMIC_DEVICE_REGISTRY)) {
   throw new Error("SYNC_ATOMIC_DEVICE_REGISTRY must be explicitly true or false");
 }
-registerSyncRoutes({
+const syncRoutes = registerSyncRoutes({
   app,
   authenticate,
   requirePermission,
@@ -15194,6 +15194,9 @@ void (async () => {
     await cleanupExpiredChunkSessions();
     void processPendingCloudRestoreSync().catch(() => {});
   }
+  // The store's first durable write must not be in flight when requests arrive. A failed
+  // open still listens: the sync routes answer 503 on their own.
+  await syncRoutes.ready.catch(() => {});
   listenForRequests();
 })().catch((error) => {
   startupRestoreLease();
