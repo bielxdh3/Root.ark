@@ -824,6 +824,7 @@ All items below are candidates, not commitments.
 - `[ACCEPTED-LOCAL]` Phase 13 adds authenticated group CRUD/membership with an atomic JSON store; `manageUsers` is required and folder `groupIds` add membership access without changing individual sharing.
 - `[IMPLEMENTED-UNVERIFIED]` Issue #394 removes a deleted account's persisted group memberships and invalidates affected key manifests by advancing their epochs before deleting the user record. `test/auth-security.test.js` and `test/issue-394-group-membership-deletion.test.js` cover account recreation and store persistence; local green verification remains blocked by the isolated HTTP harness connection refusal and Docker runner availability.
 - `[IMPLEMENTED-UNVERIFIED]` Issue #394: user creation refuses a username that still owns folders, files, encrypted-file access, public links or pending uploads and belonged to a deleted account. The request answers 503 when any of those stores, or the deletion history, cannot be read or has an unexpected shape. `test/issue-394-retained-ownership.test.js` covers each store on Linux (WSL, Node 22.22.1); manual delete/recreate acceptance remains.
+- `[IMPLEMENTED-UNVERIFIED]` Issues #394/#400: a deleted username that still has synced objects or history cannot be recreated, so the new account cannot read them; an unreadable or malformed sync store answers 503. Covered by `test/issue-394-retained-ownership.test.js` (Windows, Node local). Manual delete/recreate acceptance remains.
 
 ### Search and previews
 

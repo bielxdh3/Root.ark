@@ -95,7 +95,7 @@ const trashRepository = require("./repositories/trashRepository");
 const fileSearchIndexRepository = require("./repositories/fileSearchIndexRepository");
 const trashService = require("./services/trashService");
 const { isTrashOwner } = require("./services/trashOwnerBinding");
-const { assertStoreShape, ownsRetainedResource } = require("./services/retainedOwnership");
+const { assertStoreShape, ownsRetainedResource, ownsRetainedSyncContent } = require("./services/retainedOwnership");
 const { createCloudStorage } = require("./services/cloudStorage");
 const { createFileLifecycleLock } = require("./services/fileLifecycleLock");
 const { cleanupOrphanPrivateShareSnapshots, cleanupReadHandle, openReadHandle,
@@ -7857,6 +7857,8 @@ app.post("/users", userChangeRateLimit, authenticate, requirePermission("manageU
   if (loadUsers().find((u) => u.username === username)) {
     return res.status(409).json({ error: "Usuario ja existe" });
   }
+  // Waited for here because nothing may be awaited between the account re-load and its save.
+  await syncRoutes.ready.catch(() => {});
   const passwordHash = await bcrypt.hash(String(password), 10);
   // Re-load after the async hash so concurrent user changes are not lost, and re-check the actor.
   const users = loadUsers();
@@ -7879,13 +7881,13 @@ app.post("/users", userChangeRateLimit, authenticate, requirePermission("manageU
     const strict = { strict: true };
     // Check the identity that will be persisted: SQLite trims account names, JSON does not.
     const identity = shouldUseDatabase() ? username.trim() : username;
-    nameStillOwns = wasUsernameDeleted(identity) && ownsRetainedResource([
+    nameStillOwns = wasUsernameDeleted(identity) && (ownsRetainedResource([
       loadFolders(strict),
       loadFilePermissions(strict),
       loadEncryptedFiles(strict),
       loadPublicLinks(strict),
       loadPendingUploads(strict),
-    ], identity);
+    ], identity) || ownsRetainedSyncContent(syncRoutes.store.readSnapshot().users, identity));
   } catch (error) {
     console.error("Falha ao confirmar recursos de conta excluida:", error.message);
     auditLog("user.created", getAuditActor(req), { type: "user", id: username }, "attempted", "failure", {
