@@ -1625,6 +1625,7 @@ const AUDIT_EVENTS = {
   "folder.created": { severity: "info" },
   "folder.deleted": { severity: "warning" },
   "folder.access.changed": { severity: "critical" },
+  "account.access.changed": { severity: "critical" },
   "system.startup": { severity: "info" },
   "system.error": { severity: "error" },
   "system.anomaly.detected": { severity: "warning" },
