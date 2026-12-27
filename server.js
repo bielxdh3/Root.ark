@@ -3964,8 +3964,8 @@ function getEncryptedFileKey(folderId, fileName) {
 function getEncryptedFileMetadata(folderId, fileName, entries = loadEncryptedFiles()) {
   const name = path.basename(fileName || "");
   const key = getEncryptedFileKey(folderId, name);
-  if (entries[key]) return entries[key];
-  if (entries[name]) return entries[name];
+  if (Object.hasOwn(entries, key)) return entries[key];
+  if (Object.hasOwn(entries, name)) return entries[name];
 
   for (const [entryKey, entry] of Object.entries(entries || {})) {
     const entryName = path.basename(entry?.fileName || entry?.originalFilename || entryKey);
@@ -6485,7 +6485,7 @@ function getUploadsByMonth(months = 6) {
 
 function getUploadsByUser(limit = 10) {
   const analytics = loadAnalytics();
-  const totals = {};
+  const totals = Object.create(null);
 
   for (const upload of analytics.uploads) {
     const username = upload.uploadedBy || "desconhecido";
@@ -6539,7 +6539,7 @@ function getFileTypes() {
 
 function getMostDownloadedFiles(limit = 10) {
   const analytics = loadAnalytics();
-  const totals = {};
+  const totals = Object.create(null);
 
   for (const download of analytics.downloads) {
     const filename = download.filename || "arquivo";
