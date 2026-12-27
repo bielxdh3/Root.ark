@@ -3782,14 +3782,72 @@ function getFolderById(folderId = ROOT_FOLDER_ID) {
   return loadFolders().find((folder) => folder.id === folderId) || null;
 }
 
-function hasFolderAccess(req, folder) {
+// Issue #472, open owner decision: does an administrator see other accounts'
+// files? This is the only place that answers it.
+function seesOtherAccountsContent(req) {
+  return Boolean(canManageAccess(req));
+}
+
+// NUL cannot appear in a file name, so this key never collides with a file.
+function getAccountShareKey(owner) {
+  return `${ROOT_FOLDER_ID}/\u0000all:${owner}`;
+}
+
+function getGrant(acl, username) {
+  if (!acl) return { read: false, edit: false };
+  const direct = acl.users && Object.hasOwn(acl.users, username) ? acl.users[username] : null;
+  const member = Boolean(groupsStore?.isMember(username, acl.groupIds));
+  return { read: Boolean(direct?.read || direct?.edit || member), edit: Boolean(direct?.edit) };
+}
+
+function getAccountShare(owner, entries) {
+  const entry = entries[getAccountShareKey(owner)];
+  return entry ? { users: normalizeFilePermissionEntry(entry).users, groupIds: entry.groupIds || [] } : null;
+}
+
+function mergeGrants(...grants) {
+  return { read: grants.some((grant) => grant.read), edit: grants.some((grant) => grant.edit) };
+}
+
+// What the folder itself hands to an account. The root is nobody's: it hands nothing.
+function getFolderGrant(req, folder, entries = loadFilePermissions()) {
+  const username = req.user?.username;
+  if (!username || folder.isRoot || folder.id === ROOT_FOLDER_ID) return { read: false, edit: false };
+  if (folder.createdBy === username) return { read: true, edit: true };
+  return mergeGrants(
+    getGrant({ users: normalizeFolderAccessEntry(folder).users, groupIds: folder.groupIds }, username),
+    getGrant(getAccountShare(folder.createdBy, entries), username),
+  );
+}
+
+function getFileGrant(req, folder, fileName, entries) {
+  const username = req.user?.username;
+  const entry = getFilePermissionEntry(folder.id, fileName, entries);
+  const permissions = normalizeFilePermissionEntry(entry);
+  // Account principals are case-sensitive in login and SQLite.
+  if (!username) return { read: false, edit: false };
+  if (permissions.owner === username) return { read: true, edit: true };
+  return mergeGrants(
+    getGrant({ users: permissions.users, groupIds: entry?.groupIds }, username),
+    getGrant(getAccountShare(permissions.owner, entries), username),
+    // `public` means "inherits the folder's sharing", never "everyone".
+    permissions.public ? getFolderGrant(req, folder, entries) : { read: false, edit: false },
+  );
+}
+
+// A single shared file must be reachable even inside a folder that is not shared.
+function holdsSharedFile(req, folder, entries) {
+  const prefix = `${folder.id}/`;
+  return Object.keys(entries).some((key) => key.startsWith(prefix) && !key.includes("\u0000")
+    && getFileGrant(req, folder, key.slice(prefix.length), entries).read);
+}
+
+function hasFolderAccess(req, folder, entries) {
   if (!folder || !isFolderAvailable(folder.id)) return false;
   if (folder.isRoot || folder.id === ROOT_FOLDER_ID) return true;
-  if (req.user?.role === "admin" || req.user?.permissions?.manageUsers) return true;
-  if (folder.createdBy === req.user?.username) return true;
-  if (groupsStore?.isMember(req.user?.username, folder.groupIds)) return true;
-  const access = normalizeFolderAccessEntry(folder).users[req.user?.username];
-  return Boolean(access?.read) || Boolean(access?.edit);
+  if (seesOtherAccountsContent(req)) return true;
+  const permissions = entries || loadFilePermissions();
+  return getFolderGrant(req, folder, permissions).read || holdsSharedFile(req, folder, permissions);
 }
 
 function canManageAccess(req) {
@@ -3817,7 +3875,7 @@ function canManageBackups(req) {
 }
 
 function canManageTrash(req) {
-  return canManageAccess(req) || Boolean(req.user?.permissions?.manageTrash);
+  return seesOtherAccountsContent(req) || Boolean(req.user?.permissions?.manageTrash);
 }
 
 function canMoveToTrash(req) {
@@ -3863,14 +3921,13 @@ function canCreateFolders(req) {
 
 function hasFolderEditAccess(req, folder) {
   if (!folder || folder.isRoot || folder.id === ROOT_FOLDER_ID) return false;
-  if (canManageAccess(req)) return true;
-  if (folder.createdBy === req.user?.username) return true;
-  return Boolean(normalizeFolderAccessEntry(folder).users[req.user?.username]?.edit);
+  if (seesOtherAccountsContent(req)) return true;
+  return getFolderGrant(req, folder).edit;
 }
 
 function hasWritableFolderContent(req, folder) {
   if (!folder || !hasFolderAccess(req, folder)) return false;
-  // The shared root remains writable under its existing upload permission;
+  // Every account may upload to the root (what it creates there is private);
   // named folders require edit ownership or an explicit edit grant.
   if (folder.isRoot || folder.id === ROOT_FOLDER_ID) return true;
   return hasFolderEditAccess(req, folder);
@@ -3886,7 +3943,7 @@ function serializeFolderForUser(req, folder) {
       .filter(([, permission]) => permission.read || permission.edit)
       .map(([username]) => username),
     canEdit: hasFolderEditAccess(req, folder),
-    canManageAccess: canManageAccess(req) || hasFolderEditAccess(req, folder),
+    canManageAccess: hasFolderEditAccess(req, folder),
   };
 }
 
@@ -5158,25 +5215,6 @@ function toPublicUserRecord({ password, totpSecret, totpPendingSecret, totpRecov
   return user;
 }
 
-function getFolderEligibleUsers(folder) {
-  const users = loadUsers().map(toPublicUserRecord);
-
-  if (folder.isRoot || folder.id === ROOT_FOLDER_ID) {
-    return users;
-  }
-
-  const folderUsers = normalizeFolderAccessEntry(folder).users;
-
-  return users.filter((user) => (
-    user.role === "admin" ||
-    user.permissions?.manageUsers ||
-    folder.createdBy === user.username ||
-    groupsStore?.isMember(user.username, folder.groupIds) ||
-    Boolean(folderUsers[user.username]?.read) ||
-    Boolean(folderUsers[user.username]?.edit)
-  ));
-}
-
 function normalizeFolderGroupIds(value, allowMissing = true) {
   if (value === undefined && allowMissing) return undefined;
   if (!groupsStore) return null;
@@ -5184,47 +5222,23 @@ function normalizeFolderGroupIds(value, allowMissing = true) {
 }
 
 function hasFileAccess(req, folder, fileName, entries = loadFilePermissions(), expirationEntries = loadFileExpirations(), orphanSnapshot = null) {
-  if (!hasFolderAccess(req, folder) || isFileExpired(folder.id, fileName, expirationEntries)) return false;
+  if (!hasFolderAccess(req, folder, entries) || isFileExpired(folder.id, fileName, expirationEntries)) return false;
   if (restoreProviderOrphans.isSuppressed(folder.id, fileName, "uploads", orphanSnapshot)) return canManageAccess(req);
-  if (canManageAccess(req)) return true;
-
-  const entry = getFilePermissionEntry(folder.id, fileName, entries);
-  const permissions = normalizeFilePermissionEntry(entry);
-  const userAccess = permissions.users[req.user?.username];
-
-  return (
-    permissions.public ||
-    // Usernames are distinct case-sensitive account principals in login/DB.
-    // Case-folding would disclose another account's private file bytes.
-    permissions.owner === req.user?.username ||
-    Boolean(userAccess?.read) ||
-    Boolean(userAccess?.edit)
-  );
+  if (seesOtherAccountsContent(req)) return true;
+  return getFileGrant(req, folder, fileName, entries).read;
 }
 
 function hasFileEditAccess(req, folder, fileName, entries = loadFilePermissions(), orphanSnapshot = null) {
-  if (!hasFolderAccess(req, folder)) return false;
+  if (!hasFolderAccess(req, folder, entries)) return false;
   if (restoreProviderOrphans.isSuppressed(folder.id, fileName, "uploads", orphanSnapshot)) return canManageAccess(req);
-  if (canManageAccess(req)) return true;
-
-  const entry = getFilePermissionEntry(folder.id, fileName, entries);
-  if (!entry) return false;
-
-  const permissions = normalizeFilePermissionEntry(entry);
-  // A case-colliding account is not the original file owner and must not
-  // modify its ACL, content or other owner-controlled file state.
-  if (permissions.owner === req.user?.username) return true;
-  if (permissions.public && Object.keys(permissions.users).length === 0) {
-    return Boolean(req.user?.permissions?.delete);
-  }
-
-  return Boolean(permissions.users[req.user?.username]?.edit);
+  if (seesOtherAccountsContent(req)) return true;
+  return getFileGrant(req, folder, fileName, entries).edit;
 }
 
 function hasPublicShareAccess(req, folder, fileName, entries = loadFilePermissions(), expirationEntries = loadFileExpirations(), orphanSnapshot = null) {
-  if (!hasFolderAccess(req, folder) || isFileExpired(folder.id, fileName, expirationEntries)) return false;
+  if (!hasFolderAccess(req, folder, entries) || isFileExpired(folder.id, fileName, expirationEntries)) return false;
   if (restoreProviderOrphans.isSuppressed(folder.id, fileName, "uploads", orphanSnapshot)) return canManageAccess(req);
-  if (canManageAccess(req)) return true;
+  if (seesOtherAccountsContent(req)) return true;
   const owner = getFilePermissionEntry(folder.id, fileName, entries)?.owner;
   // Authentication and the account store distinguish "Alice" from "alice".
   // A different account with only a case-colliding name must never mint a
@@ -5322,13 +5336,16 @@ function setFileOwner(folderId, fileName, owner) {
   const entries = loadFilePermissions();
   const key = getFilePermissionKey(folderId, fileName);
   const current = normalizeFilePermissionEntry(entries[key]);
+  const recordedOwner = entries[key]?.owner;
 
   entries[key] = {
     folderId,
     fileName,
-    owner,
+    // A new version never takes the file away from its owner (issue #472).
+    owner: recordedOwner && recordedOwner !== "sistema" ? recordedOwner : owner,
     public: current.public,
     users: current.users,
+    groupIds: entries[key]?.groupIds || [],
     updatedAt: new Date().toISOString(),
     updatedBy: "sistema",
   };
@@ -5353,6 +5370,11 @@ function removeFilePermissionsForFolder(folderId) {
 function removeUserFromFilePermissions(username) {
   const entries = loadFilePermissions();
   let changed = false;
+
+  if (entries[getAccountShareKey(username)]) {
+    delete entries[getAccountShareKey(username)];
+    changed = true;
+  }
 
   for (const entry of Object.values(entries)) {
     if (Array.isArray(entry.allowedUsers)) {
@@ -5908,7 +5930,9 @@ function shortenFileName(fileName) {
   return `${baseName.slice(0, maxBaseLength)}${extension}`;
 }
 
-function getAvailableUploadFileName(originalName, folderId = ROOT_FOLDER_ID, allowExistingPublic = false) {
+// `replacingRequest` lets an upload reuse a published name (a new version), which
+// is allowed only to someone who may edit that file.
+function getAvailableUploadFileName(originalName, folderId = ROOT_FOLDER_ID, replacingRequest = null) {
   const shortenedName = shortenFileName(originalName);
   const extension = path.extname(shortenedName);
   const baseName = path.basename(shortenedName, extension);
@@ -5917,10 +5941,14 @@ function getAvailableUploadFileName(originalName, folderId = ROOT_FOLDER_ID, all
   const uploadDir = getFolderStoragePath("./uploads", folderId);
   const tempDir = getFolderStoragePath("./temp", folderId);
 
-  while (
-    fs.existsSync(path.join(tempDir, candidate)) ||
-    (!allowExistingPublic && fs.existsSync(path.join(uploadDir, candidate)))
-  ) {
+  const folder = replacingRequest && getFolderById(folderId);
+  const mayReplace = (name) => Boolean(folder) && hasFileEditAccess(replacingRequest, folder, name);
+  // A file that exists only in cloud storage still has its ownership entry.
+  const isTaken = (name) => fs.existsSync(path.join(tempDir, name))
+    || (fs.existsSync(path.join(uploadDir, name)) && !mayReplace(name))
+    || (Boolean(folder) && Boolean(getFilePermissionEntry(folderId, name)) && !mayReplace(name));
+
+  while (isTaken(candidate)) {
     const suffix = `-${counter}`;
     const maxBaseLength = Math.max(1, MAX_FILE_NAME_LENGTH - extension.length - suffix.length);
     candidate = `${baseName.slice(0, maxBaseLength)}${suffix}${extension}`;
@@ -8047,7 +8075,7 @@ app.get("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
     return res.status(400).json({ error: "Nome de arquivo invalido" });
   }
 
-  if (!canManageAccess(req) && !hasFileEditAccess(req, folder, name)) {
+  if (!hasFileEditAccess(req, folder, name)) {
     return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
   }
   if (!consumeCloudMetadataRateLimit(req, res)) return;
@@ -8068,7 +8096,9 @@ app.get("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
     owner: normalizedEntry.owner,
     public: normalizedEntry.public,
     users: normalizedEntry.users,
-    eligibleUsers: getFolderEligibleUsers(currentFolder),
+    groupIds: entry?.groupIds || [],
+    groups: listShareGroups(),
+    eligibleUsers: loadUsers().map(toPublicUserRecord),
     allowedUsers: Object.entries(normalizedEntry.users)
       .filter(([, access]) => access.read || access.edit)
       .map(([username]) => username),
@@ -8087,7 +8117,7 @@ app.put("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
   }
 
   return runCloudFileLifecycleMutation(folder.id, name, async () => {
-  if (!canManageAccess(req) && !hasFileEditAccess(req, folder, name)) {
+  if (!hasFileEditAccess(req, folder, name)) {
     return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
   }
   if (!consumeCloudMetadataRateLimit(req, res)) return;
@@ -8101,8 +8131,9 @@ app.put("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
     return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
   }
 
-  const eligibleUsers = getFolderEligibleUsers(currentFolder);
-  const validUsernames = new Set(eligibleUsers.map((user) => user.username));
+  const validUsernames = new Set(loadUsers().map((user) => user.username));
+  const groupIds = normalizeFolderGroupIds(req.body.groupIds);
+  if (groupIds === null) return res.status(400).json({ error: "Grupos invalidos" });
   const publicAccess = Boolean(req.body.public);
   const requestedUsers = req.body.users && typeof req.body.users === "object"
     ? req.body.users
@@ -8144,17 +8175,15 @@ app.put("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
   if (!finalFolder || !hasFileEditAccess(req, finalFolder, name)) {
     return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
   }
-  const finalEligibleUsers = getFolderEligibleUsers(finalFolder);
-  const finalEligibleUsernames = new Set(finalEligibleUsers.map((user) => user.username));
-  const noLongerEligibleUsers = Object.keys(userAccess).filter((username) => !finalEligibleUsernames.has(username));
-  if (noLongerEligibleUsers.length) {
-    return res.status(400).json({
-      error: `Usuarios sem acesso a pasta ou invalidos: ${noLongerEligibleUsers.join(", ")}`,
-    });
+  const finalUsernames = new Set(loadUsers().map((user) => user.username));
+  const removedUsers = Object.keys(userAccess).filter((username) => !finalUsernames.has(username));
+  if (removedUsers.length) {
+    return res.status(400).json({ error: `Usuarios invalidos: ${removedUsers.join(", ")}` });
   }
   const entries = loadFilePermissions();
   const key = getFilePermissionKey(folder.id, name);
-  const hasSpecificUsers = Object.keys(userAccess).length > 0;
+  const sharedGroupIds = groupIds === undefined ? entries[key]?.groupIds || [] : groupIds;
+  const hasSpecificUsers = Object.keys(userAccess).length > 0 || sharedGroupIds.length > 0;
 
   if (publicAccess && !hasSpecificUsers) {
     if (entries[key]) {
@@ -8165,6 +8194,7 @@ app.put("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
         owner: previous.owner,
         public: true,
         users: {},
+        groupIds: [],
         inheritFolderAccess: true,
         updatedAt: new Date().toISOString(),
         updatedBy: req.user.username,
@@ -8180,6 +8210,7 @@ app.put("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
       owner: previous.owner,
       public: publicAccess,
       users: userAccess,
+      groupIds: sharedGroupIds,
       updatedAt: new Date().toISOString(),
       updatedBy: req.user.username,
     };
@@ -8201,7 +8232,7 @@ app.put("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
     owner: entries[key]?.owner || "sistema",
     public: publicAccess,
     users: userAccess,
-    eligibleUsers: finalEligibleUsers,
+    eligibleUsers: loadUsers().map(toPublicUserRecord),
     allowedUsers: Object.keys(userAccess),
     inherited: publicAccess && !hasSpecificUsers,
   });
@@ -8215,7 +8246,7 @@ const storage = multer.diskStorage({
   },
   filename: (req, file, cb) => {
     try {
-      req.uploadFinalFileName = getAvailableUploadFileName(file.originalname, req.uploadFolder?.id || ROOT_FOLDER_ID, true);
+      req.uploadFinalFileName = getAvailableUploadFileName(file.originalname, req.uploadFolder?.id || ROOT_FOLDER_ID, req);
       const filename = `${Date.now()}-${crypto.randomBytes(8).toString("hex")}.upload`;
       req[UPLOAD_STAGING_PATH] = path.join(SIMPLE_UPLOAD_INCOMING_DIR, filename);
       cb(null, filename);
@@ -8645,6 +8676,57 @@ function prepareUploadFolder(req, res, next) {
   next();
 }
 
+function listShareGroups() {
+  return (groupsStore?.list() || []).map((group) => ({ id: group.id, name: group.name }));
+}
+
+// "Share everything I own": always and only the signed-in account's own entry.
+function getAccountAccessPayload(username) {
+  const share = getAccountShare(username, loadFilePermissions());
+  return {
+    users: share?.users || {},
+    groupIds: share?.groupIds || [],
+    groups: listShareGroups(),
+    eligibleUsers: loadUsers().map((user) => user.username).filter((name) => name !== username),
+  };
+}
+
+app.get("/account-access", fileAccessRateLimit, authenticate, (req, res) => {
+  res.json(getAccountAccessPayload(req.user.username));
+});
+
+app.put("/account-access", fileAccessRateLimit, authenticate, (req, res) => {
+  const owner = req.user.username;
+  const requested = req.body?.users;
+  const groupIds = req.body?.groupIds === undefined ? [] : normalizeFolderGroupIds(req.body.groupIds);
+  const validUsernames = new Set(loadUsers().map((user) => user.username));
+  if (!requested || typeof requested !== "object" || Array.isArray(requested)
+    || Object.keys(requested).some((name) => !validUsernames.has(name))) {
+    return res.status(400).json({ error: "Usuarios invalidos" });
+  }
+  if (groupIds === null) return res.status(400).json({ error: "Grupos invalidos" });
+  // "sistema" marks files without an owner; an account with that name owns none of them.
+  if (sameUsername(owner, "sistema")) return res.status(403).json({ error: "Conta sem arquivos proprios" });
+
+  const users = normalizeFilePermissionEntry({ users: requested }).users;
+  delete users[owner];
+  const entries = loadFilePermissions();
+  const key = getAccountShareKey(owner);
+  if (Object.keys(users).length || groupIds.length) {
+    entries[key] = {
+      folderId: ROOT_FOLDER_ID, fileName: key.slice(ROOT_FOLDER_ID.length + 1), owner, public: false,
+      users, groupIds, updatedAt: new Date().toISOString(), updatedBy: owner,
+    };
+  } else {
+    delete entries[key];
+  }
+  saveFilePermissions(entries);
+  auditLog("account.access.changed", getAuditActor(req), { type: "user", id: owner }, "modified", "success", {
+    users, groupIds,
+  });
+  res.json(getAccountAccessPayload(owner));
+});
+
 app.get("/folders", authenticate, (req, res) => {
   const folders = loadFolders()
     .filter((folder) => hasFolderAccess(req, folder))
@@ -8749,6 +8831,8 @@ app.get("/folders/:id/access", authenticate, (req, res) => {
     folderName: folder.name,
     owner: normalized.owner,
     users: normalized.users,
+    groupIds: folder.groupIds || [],
+    groups: listShareGroups(),
     eligibleUsers: loadUsers().map(toPublicUserRecord),
   });
 });
@@ -11118,7 +11202,7 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
     }
 
     if (!metadata) {
-      const fileName = getAvailableUploadFileName(originalName, folderId, true);
+      const fileName = getAvailableUploadFileName(originalName, folderId, req);
       const createdAt = new Date().toISOString();
       metadata = {
         uploadId,
@@ -11331,7 +11415,7 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
           return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
         }
         req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(folderId) };
-        finalFileName = getAvailableUploadFileName(metadata.fileName, folderId, true);
+        finalFileName = getAvailableUploadFileName(metadata.fileName, folderId, req);
         chunkUploadQuota.transition({ operationId: req[CHUNK_UPLOAD_QUOTA_ASSEMBLY_ID], state: "encrypting", chargeBytes: assemblyChargeBytes });
         encryptionMetadata = await encryptFileInPlace(stagedPath, {
           req,
@@ -11498,7 +11582,7 @@ const finalizeSimpleUpload = async (req, res) => {
       if (!currentFolder || !isFolderAvailable(folderId)) return res.status(404).json({ error: "Pasta nao encontrada" });
       if (!req.user?.permissions?.upload || !hasWritableFolderContent(req, currentFolder)) return res.status(403).json({ error: "Permissao negada para upload nesta pasta" });
       req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(folderId) };
-      fileName = getAvailableUploadFileName(originalName, folderId, true);
+      fileName = getAvailableUploadFileName(originalName, folderId, req);
       // This is the authoritative, serialized filename decision. A sync client
       // owns only its requested basename; a suffix (-1), shortening or ADS
       // rewrite can instead target another source's already-approved file.
@@ -11683,7 +11767,12 @@ function buildVisibleFileEntry(req, folder, file, caches = getFileListCaches()) 
   const normalizedEntry = normalizeFilePermissionEntry(entry);
   const expiration = getFileExpirationEntry(folder.id, file.name, caches.fileExpirations);
   const versions = getVersionHistory(folder.id, file.name, caches.fileVersions);
-  const shared = Boolean(normalizedEntry.public) || Object.keys(normalizedEntry.users || {}).length > 0 || hasPublicLinkForFile(folder.id, file.name, caches.publicLinks);
+  const hasSharing = (acl) => Boolean(Object.keys(acl?.users || {}).length || acl?.groupIds?.length);
+  const shared = hasSharing({ users: normalizedEntry.users, groupIds: entry?.groupIds })
+    || hasSharing(getAccountShare(normalizedEntry.owner, caches.filePermissions))
+    || (normalizedEntry.public && !folder.isRoot && folder.id !== ROOT_FOLDER_ID
+      && hasSharing({ users: normalizeFolderAccessEntry(folder).users, groupIds: folder.groupIds }))
+    || hasPublicLinkForFile(folder.id, file.name, caches.publicLinks);
 
   return {
     ...file,
@@ -11704,7 +11793,7 @@ function buildVisibleFileEntry(req, folder, file, caches = getFileListCaches()) 
     versionCount: versions.versions.length,
     encryption: getPublicEncryptionMetadata(encryption),
     canEdit: hasFileEditAccess(req, folder, file.name, caches.filePermissions, caches.restoreProviderOrphanSnapshot),
-    canManageAccess: canManageAccess(req) || hasFileEditAccess(req, folder, file.name, caches.filePermissions, caches.restoreProviderOrphanSnapshot),
+    canManageAccess: hasFileEditAccess(req, folder, file.name, caches.filePermissions, caches.restoreProviderOrphanSnapshot),
     canShare: hasPublicShareAccess(req, folder, file.name, caches.filePermissions, caches.fileExpirations, caches.restoreProviderOrphanSnapshot),
   };
 }
@@ -12084,7 +12173,7 @@ async function handleWebDavPut(req, res, segments) {
       if (!currentFolder || !isFolderAvailable(currentFolder.id)) return res.status(404).send("Folder not found");
       if (!hasWritableFolderContent(req, currentFolder) || !req.user.permissions?.upload) return res.status(403).send("Upload permission required");
       req.uploadFolder = { ...currentFolder, ...ensureFolderDirectories(currentFolder.id) };
-      finalFileName = getAvailableUploadFileName(target.fileName, target.folder.id, true);
+      finalFileName = getAvailableUploadFileName(target.fileName, target.folder.id, req);
       const scan = await scanUploadBeforePending(req, {
         filePath: incomingPath,
         fileName: finalFileName,
@@ -13279,7 +13368,7 @@ app.get("/versions/:filename", versionsRateLimit, authenticate, requirePermissio
     folderId: folder.id,
     fileName: name,
     currentVersion: history.currentVersion,
-    canDeleteVersions: Boolean(req.user?.permissions?.delete && (canManageAccess(req) || owner === req.user?.username)),
+    canDeleteVersions: Boolean(req.user?.permissions?.delete && (seesOtherAccountsContent(req) || owner === req.user?.username)),
     canRestore: hasFileEditAccess(req, folder, name),
     versions: history.versions.slice().sort((a, b) => b.version - a.version),
     actionHistory: getActionHistoryForFile(folder.id, name),
@@ -13597,7 +13686,7 @@ app.delete("/versions/:filename/v/:version", versionsRateLimit, authenticate, re
     if (!currentFolder) return;
     if (isFileInTrash(currentFolder.id, name)) return res.status(404).json({ error: "Arquivo nao encontrado" });
     const owner = normalizeFilePermissionEntry(getFilePermissionEntry(currentFolder.id, name)).owner;
-    if (!canManageAccess(req) && owner !== req.user?.username) return res.status(403).json({ error: "Apenas o dono ou admin pode deletar versoes" });
+    if (!seesOtherAccountsContent(req) && owner !== req.user?.username) return res.status(403).json({ error: "Apenas o dono ou admin pode deletar versoes" });
 
     const entries = loadFileVersions();
     const key = getFileVersionKey(currentFolder.id, name);
@@ -13626,11 +13715,14 @@ app.delete("/versions/:filename/v/:version", versionsRateLimit, authenticate, re
 });
 
 function canViewActionHistoryEntry(req, entry) {
-  if (canManageAccess(req)) return true;
+  if (seesOtherAccountsContent(req)) return true;
   if (entry?.actor === req.user?.username) return true;
   const details = entry?.details || {};
   const folderIds = [details.folderId, details.fromFolderId, details.toFolderId].filter((id) => typeof id === "string" && id);
-  return folderIds.length > 0 && folderIds.every((id) => hasFolderAccess(req, getFolderById(id)));
+  return folderIds.length > 0 && folderIds.every((id) => {
+    const folder = getFolderById(id);
+    return Boolean(folder) && isFolderAvailable(id) && getFolderGrant(req, folder).read;
+  });
 }
 
 app.get("/history", authenticate, requirePermission("listFiles"), (req, res) => {
