@@ -101,6 +101,7 @@ test("strict SQLite folder errors cannot be converted into an apparently empty f
     dbConfig: { isStrictSyncModeObserved: () => strict },
     getDefaultFolders: () => [{ id: "root" }],
     console: { error: () => {} },
+    sanitizeLogValue: require("../src/services/deploymentResilience").sanitizeLogValue,
     fs: { existsSync: () => false },
   });
   vm.runInContext(source.slice(start, end), context, { filename: "server.js/loadFolders" });

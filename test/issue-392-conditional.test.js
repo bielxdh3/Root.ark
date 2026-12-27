@@ -277,8 +277,8 @@ test("stored version names that are not plain file names are never rewritten int
 test("strict version history reads reject corrupt data", () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
   const body = source.match(/^function loadFileVersions\([\s\S]*?^}/m)[0];
-  const load = new Function("shouldUseDatabase", "isStoreMissing", "assertStoreShape", "fs", "FILE_VERSIONS_FILE", "console",
-    `${body}; return loadFileVersions;`)(() => false, () => false, (value) => value, { readFileSync: () => "{broken", existsSync: () => true }, "versions.json", { error() {} });
+  const load = new Function("shouldUseDatabase", "isStoreMissing", "assertStoreShape", "fs", "FILE_VERSIONS_FILE", "console", "sanitizeLogValue",
+    `${body}; return loadFileVersions;`)(() => false, () => false, (value) => value, { readFileSync: () => "{broken", existsSync: () => true }, "versions.json", { error() {} }, require("../src/services/deploymentResilience").sanitizeLogValue);
   assert.deepEqual(load(), {});
   assert.throws(() => load({ strict: true }), SyntaxError);
 

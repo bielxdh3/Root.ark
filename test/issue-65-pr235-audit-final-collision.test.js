@@ -79,6 +79,7 @@ test("strict audit repository failures cannot be disguised as a successful empty
     dbConfig: {isStrictSyncModeObserved: () => true},
     getDefaultAuditLogs: () => ({logs:[]}),
     console: {error: (...args) => logs.push(args)},
+    sanitizeLogValue: require("../src/services/deploymentResilience").sanitizeLogValue,
     fs: {existsSync: () => false},
   });
   vm.runInContext(source.slice(start, end), context, {filename:"server.js/loadAuditLogs"});

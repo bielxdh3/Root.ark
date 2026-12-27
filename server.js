@@ -658,7 +658,7 @@ function loadUsers({ failOnDatabaseError = false, allowJsonFallback = true } = {
     try {
       users = usersRepository.loadUsers();
     } catch (error) {
-      console.error("Falha ao ler usuarios do SQLite:", error.message);
+      console.error("Falha ao ler usuarios do SQLite:", sanitizeLogValue(error.message));
       if (!jsonFallbackEnabled || !allowJsonFallback) {
         if (failOnDatabaseError) {
           throw Object.assign(new Error("Authorization store unavailable"), { code: "AUTHORIZATION_STORE_UNAVAILABLE" });
@@ -893,7 +893,7 @@ function loadPendingUploads({ strict = false } = {}) {
       const entries = pendingUploadsRepository.loadPendingUploads({ strict });
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
-      console.error("Falha ao ler uploads pendentes do SQLite:", error.message);
+      console.error("Falha ao ler uploads pendentes do SQLite:", sanitizeLogValue(error.message));
       if (strict) throw error;
       if (!shouldReadJsonFallback()) return {};
     }
@@ -919,7 +919,7 @@ function loadQuarantine() {
     const entries = JSON.parse(fs.readFileSync(QUARANTINE_FILE, "utf-8"));
     return { items: Array.isArray(entries?.items) ? entries.items : [] };
   } catch (error) {
-    console.error("Falha ao ler quarentena:", error.message);
+    console.error("Falha ao ler quarentena:", sanitizeLogValue(error.message));
     return getDefaultQuarantine();
   }
 }
@@ -950,7 +950,7 @@ function loadFolders({ strict = false } = {}) {
       const jsonHasFolders = shouldReadJsonFallback() && !isStoreMissing(FOLDERS_FILE, strict);
       if (folders.length > 1 || !jsonHasFolders) return folders;
     } catch (error) {
-      console.error("Falha ao ler pastas do SQLite:", error.message);
+      console.error("Falha ao ler pastas do SQLite:", sanitizeLogValue(error.message));
       if (strict) throw error;
       if (dbConfig.isStrictSyncModeObserved() || error?.code === "SYNC_ATOMIC_ACCOUNT_UNAVAILABLE") {
         throw Object.assign(new Error("Strict SQLite folders unavailable", { cause: error }), {
@@ -978,7 +978,7 @@ function loadFilePermissions({ strict = false } = {}) {
       const entries = filePermissionsRepository.loadFilePermissions({ strict });
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
-      console.error("Falha ao ler permissoes do SQLite:", error.message);
+      console.error("Falha ao ler permissoes do SQLite:", sanitizeLogValue(error.message));
       if (strict) throw error;
       if (!shouldReadJsonFallback()) return {};
     }
@@ -989,7 +989,7 @@ function loadFilePermissions({ strict = false } = {}) {
     if (strict) return assertStoreShape(entries);
     return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
   } catch (error) {
-    console.error("Falha ao ler permissoes de arquivos:", error.message);
+    console.error("Falha ao ler permissoes de arquivos:", sanitizeLogValue(error.message));
     if (strict) throw error;
     return {};
   }
@@ -1007,7 +1007,7 @@ function loadFileExpirations() {
       const entries = fileExpirationsRepository.loadFileExpirations();
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
-      console.error("Falha ao ler expiracoes do SQLite:", error.message);
+      console.error("Falha ao ler expiracoes do SQLite:", sanitizeLogValue(error.message));
       if (!shouldReadJsonFallback()) return {};
     }
   }
@@ -1017,7 +1017,7 @@ function loadFileExpirations() {
     const entries = JSON.parse(fs.readFileSync(FILE_EXPIRATIONS_FILE, "utf-8"));
     return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
   } catch (error) {
-    console.error("Falha ao ler expiracoes de arquivos:", error.message);
+    console.error("Falha ao ler expiracoes de arquivos:", sanitizeLogValue(error.message));
     return {};
   }
 }
@@ -1034,7 +1034,7 @@ function loadFileVersions({ strict = false } = {}) {
       const entries = fileVersionsRepository.loadFileVersions({ strict });
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
-      console.error("Falha ao ler versoes do SQLite:", error.message);
+      console.error("Falha ao ler versoes do SQLite:", sanitizeLogValue(error.message));
       if (strict) throw error;
       if (!shouldReadJsonFallback()) return {};
     }
@@ -1045,7 +1045,7 @@ function loadFileVersions({ strict = false } = {}) {
     if (strict) return assertStoreShape(entries);
     return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
   } catch (error) {
-    console.error("Falha ao ler versoes de arquivos:", error.message);
+    console.error("Falha ao ler versoes de arquivos:", sanitizeLogValue(error.message));
     if (strict) throw error;
     return {};
   }
@@ -1070,7 +1070,7 @@ function loadEncryptedFiles({ strict = false } = {}) {
       const entries = encryptedFilesRepository.loadEncryptedFiles({ strict });
       if (Object.keys(entries).length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
-      console.error("Falha ao ler criptografia do SQLite:", error.message);
+      console.error("Falha ao ler criptografia do SQLite:", sanitizeLogValue(error.message));
       if (strict) throw error;
       if (!shouldReadJsonFallback()) return {};
     }
@@ -1081,7 +1081,7 @@ function loadEncryptedFiles({ strict = false } = {}) {
     if (strict) return assertStoreShape(entries);
     return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
   } catch (error) {
-    console.error("Falha ao ler metadados de criptografia:", error.message);
+    console.error("Falha ao ler metadados de criptografia:", sanitizeLogValue(error.message));
     if (strict) throw error;
     return {};
   }
@@ -1120,7 +1120,7 @@ function loadAnalytics() {
       const hasEvents = Object.values(entries).some((items) => Array.isArray(items) && items.length);
       if (hasEvents || !shouldReadJsonFallback()) return normalizeAnalytics(entries);
     } catch (error) {
-      console.error("Falha ao ler analytics do SQLite:", error.message);
+      console.error("Falha ao ler analytics do SQLite:", sanitizeLogValue(error.message));
       if (!shouldReadJsonFallback()) return getDefaultAnalytics();
     }
   }
@@ -1129,7 +1129,7 @@ function loadAnalytics() {
   try {
     return normalizeAnalytics(JSON.parse(fs.readFileSync(ANALYTICS_FILE, "utf-8")));
   } catch (error) {
-    console.error("Falha ao ler analytics:", error.message);
+    console.error("Falha ao ler analytics:", sanitizeLogValue(error.message));
     return getDefaultAnalytics();
   }
 }
@@ -1263,7 +1263,7 @@ function logAnalyticsEvent(type, payload = {}) {
     saveAnalytics(entries);
     invalidateAnalyticsCache();
   } catch (error) {
-    console.error("Falha ao registrar analytics:", error.message);
+    console.error("Falha ao registrar analytics:", sanitizeLogValue(error.message));
   }
 }
 
@@ -1435,7 +1435,7 @@ function loadPublicLinks({ strict = false } = {}) {
         fallbackEntries = loadPublicLinksFile(PUBLIC_LINKS_FILE);
         if (strict) assertStoreShape(fallbackEntries);
       } catch (error) {
-        console.error("Falha ao ler links publicos JSON de fallback:", error.message);
+        console.error("Falha ao ler links publicos JSON de fallback:", sanitizeLogValue(error.message));
         if (strict) throw error;
         return entries;
       }
@@ -1447,7 +1447,7 @@ function loadPublicLinks({ strict = false } = {}) {
         recordedTokens = publicLinksRepository.getRecordedPublicLinkTokens(candidates);
         revokedJsonKeys = publicLinksRepository.getRevokedPublicLinkJsonKeys();
       } catch (error) {
-        console.error("Falha ao reconciliar links publicos JSON com SQLite:", error.message);
+        console.error("Falha ao reconciliar links publicos JSON com SQLite:", sanitizeLogValue(error.message));
         if (strict) throw error;
         return entries;
       }
@@ -1471,7 +1471,7 @@ function loadPublicLinks({ strict = false } = {}) {
       );
       return { ...unrecordedFallbackEntries, ...entries };
     } catch (error) {
-      console.error("Falha ao ler links publicos do SQLite:", error.message);
+      console.error("Falha ao ler links publicos do SQLite:", sanitizeLogValue(error.message));
       if (strict) throw error;
       return {};
     }
@@ -1500,7 +1500,7 @@ function loadPublicLinkByToken(token) {
     return publicLinksRepository.getRecordedPublicLinkTokens([token]).has(token)
       ? null : fallbackEntries[entryKey];
   } catch (error) {
-    console.error("Falha ao ler link publico pelo token:", error.message);
+    console.error("Falha ao ler link publico pelo token:", sanitizeLogValue(error.message));
     return null;
   }
 }
@@ -1563,7 +1563,7 @@ function loadActionHistory() {
       const entries = actionHistoryRepository.loadActionHistory();
       if (entries.length || !shouldReadJsonFallback()) return entries;
     } catch (error) {
-      console.error("Falha ao ler historico do SQLite:", error.message);
+      console.error("Falha ao ler historico do SQLite:", sanitizeLogValue(error.message));
       if (!shouldReadJsonFallback()) return [];
     }
   }
@@ -1573,7 +1573,7 @@ function loadActionHistory() {
     const entries = JSON.parse(fs.readFileSync(ACTION_HISTORY_FILE, "utf-8"));
     return Array.isArray(entries) ? entries : [];
   } catch (error) {
-    console.error("Falha ao ler historico de acoes:", error.message);
+    console.error("Falha ao ler historico de acoes:", sanitizeLogValue(error.message));
     return [];
   }
 }
@@ -1600,6 +1600,7 @@ const AUDIT_EVENTS = {
   "sync.burst.paused": { severity: "warning" },
   "sync.device.resumed": { severity: "info" },
   "sync.device.resume.failed": { severity: "warning" },
+  "sync.burst.reviewed": { severity: "info" },
   "quarantine.deleted": { severity: "critical" },
   "file.download": { severity: "info" },
   "file.delete": { severity: "warning" },
@@ -1707,7 +1708,7 @@ function loadAuditLogs(file = AUDIT_LOGS_FILE, strictJson = false, options = {})
       const entries = auditRepository.loadAuditLogs({ forAppend });
       if (entries.logs.length || !shouldReadJsonFallback()) return withAppendSource(entries);
     } catch (error) {
-      console.error("Falha ao ler auditoria do SQLite:", error.message);
+      console.error("Falha ao ler auditoria do SQLite:", sanitizeLogValue(error.message));
       // An enrolled strict audit authority must never be represented as an
       // empty, successful audit history after an integrity/sidecar failure.
       if (["AUDIT_INTEGRITY_FAILED", "AUDIT_HMAC_KEY_INVALID"].includes(error?.code)) {
@@ -1728,7 +1729,7 @@ function loadAuditLogs(file = AUDIT_LOGS_FILE, strictJson = false, options = {})
     const entries = JSON.parse(fs.readFileSync(file, "utf-8"));
     return withAppendSource({ logs: Array.isArray(entries?.logs) ? entries.logs : [] }, shouldUseDatabase());
   } catch (error) {
-    console.error("Falha ao ler audit logs:", error.message);
+    console.error("Falha ao ler audit logs:", sanitizeLogValue(error.message));
     return withAppendSource(getDefaultAuditLogs());
   }
 }
@@ -2178,7 +2179,7 @@ function addActionHistory(action, fileName, actor, details = {}) {
 
     saveActionHistory(entries.slice(0, MAX_ACTION_HISTORY_ENTRIES));
   } catch (error) {
-    console.error("Falha ao registrar historico de acoes:", error.message);
+    console.error("Falha ao registrar historico de acoes:", sanitizeLogValue(error.message));
   }
 }
 
@@ -4920,7 +4921,7 @@ async function sendOptimizedFile(req, res, filePath, downloadName, dispositionTy
   } catch (error) {
     const unavailable = new Set(["ENOENT", "ENOTDIR", "ELOOP", "FILE_NOT_REGULAR", "FILE_HANDLE_CHANGED"]);
     if (unavailable.has(error.code)) return res.status(404).send("Arquivo nao encontrado");
-    console.error("Erro ao abrir arquivo para transmissao:", error.message);
+    console.error("Erro ao abrir arquivo para transmissao:", sanitizeLogValue(error.message));
     return res.status(500).send("Nao foi possivel abrir o arquivo");
   }
   const { stats } = readHandle;
@@ -5054,7 +5055,7 @@ async function sendOptimizedFile(req, res, filePath, downloadName, dispositionTy
   }
 
   stream.on("error", (error) => {
-    console.error("Erro ao transmitir arquivo:", error.message);
+    console.error("Erro ao transmitir arquivo:", sanitizeLogValue(error.message));
     if (!res.headersSent) res.status(500).end("Erro ao transmitir arquivo");
     else res.destroy(error);
   });
@@ -5588,7 +5589,7 @@ async function cleanupExpiredTemporaryItems() {
       });
     }
   } catch (error) {
-    console.error("Falha ao limpar arquivos temporarios:", error.message);
+    console.error("Falha ao limpar arquivos temporarios:", sanitizeLogValue(error.message));
   }
 }
 
@@ -7889,7 +7890,7 @@ app.post("/users", userChangeRateLimit, authenticate, requirePermission("manageU
       loadPendingUploads(strict),
     ], identity) || ownsRetainedSyncContent(syncRoutes.store.readSnapshot().users, identity));
   } catch (error) {
-    console.error("Falha ao confirmar recursos de conta excluida:", error.message);
+    console.error("Falha ao confirmar recursos de conta excluida:", sanitizeLogValue(error.message));
     auditLog("user.created", getAuditActor(req), { type: "user", id: username }, "attempted", "failure", {
       reason: "retained_resources_unreadable",
     });
@@ -13013,9 +13014,9 @@ function registerWebDavRoutes() {
   // legacy background path pending an independently guarded job protocol.
   if (!strictZk10WebDav) {
     recoverWebDavMoveJournals();
-    resumeWebDavMoveCloudJournals().catch((error) => console.error("[webdav] cloud reconciliation: ", error.message));
+    resumeWebDavMoveCloudJournals().catch((error) => console.error("[webdav] cloud reconciliation: ", sanitizeLogValue(error.message)));
     if (!webDavReconciliationTimer) {
-      webDavReconciliationTimer = setInterval(() => resumeWebDavMoveCloudJournals().catch((error) => console.error("[webdav] cloud reconciliation: ", error.message)), WEBDAV_MOVE_RECONCILIATION_INTERVAL_MS);
+      webDavReconciliationTimer = setInterval(() => resumeWebDavMoveCloudJournals().catch((error) => console.error("[webdav] cloud reconciliation: ", sanitizeLogValue(error.message))), WEBDAV_MOVE_RECONCILIATION_INTERVAL_MS);
       server.once("close", () => clearInterval(webDavReconciliationTimer));
     }
   }
@@ -13570,7 +13571,7 @@ app.post("/restore/:filename/v/:version", authenticate, async (req, res) => {
         }
       }
       if (restoreStagePath) fs.rmSync(restoreStagePath, { force: true });
-      console.error("Erro ao restaurar versao:", error.message);
+      console.error("Erro ao restaurar versao:", sanitizeLogValue(error.message));
       return res.status(500).json({ error: "Erro ao restaurar versao" });
     }
   }, res);
@@ -14619,7 +14620,7 @@ app.post("/approve/:name", approveRateLimit, authenticate, requirePermission("ap
       });
     });
   } catch (error) {
-    console.error("Erro ao aprovar arquivo:", error.message);
+    console.error("Erro ao aprovar arquivo:", sanitizeLogValue(error.message));
     res.status(500).json({ error: "Erro ao aprovar" });
   }
 });
@@ -15040,7 +15041,7 @@ if (!startupRestoreCoordinator) {
     console.error("Falha ao limpar lixeira expirada:", sanitizeLogValue(error.message));
   });
   restoreRequestGate.run(() => repairCompressedTempUploads()).catch((error) => {
-    console.error("Falha ao reparar uploads temporarios:", error.message);
+    console.error("Falha ao reparar uploads temporarios:", sanitizeLogValue(error.message));
   });
   cleanupOrphanTempUploads();
   cleanupIncomingUploads();

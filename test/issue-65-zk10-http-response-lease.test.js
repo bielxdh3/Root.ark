@@ -157,7 +157,9 @@ test("ZK10 real HTTP prevents late body bytes even if a busy event loop delays t
     "the physical HTTP client must not receive bytes after external lease deadline");
 });
 
-test("ZK10 synchronously rejects every available HTTP egress method at a stale wall-clock deadline", async () => {
+test("ZK10 synchronously rejects every available HTTP egress method at a stale wall-clock deadline", async (t) => {
+  // Only Date is faked: the deadline passes when the test says so, never because a loaded runner stalled.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   for (const method of ["write", "end", "writeHead", "flushHeaders", "writeContinue",
     "writeProcessing", "writeEarlyHints", "addTrailers", "uncork"]) {
     const res = response();
@@ -165,12 +167,13 @@ test("ZK10 synchronously rejects every available HTTP egress method at a stale w
     res[method] = () => { emitted++; };
     const abort = new AbortController();
     const deadline = Date.now() + 5;
+    const stall = performance.now() + 10; // regression: real time lost before arming must not expire the lease
+    while (performance.now() < stall) { /* simulated runner preemption */ }
     const guard = createZk10HttpResponseLeaseGuard(res, abort.signal, () => {
       if (abort.signal.aborted || Date.now() >= deadline)
         throw new Error("ZK10_LEASE_EXPIRED");
     });
-    const until = Date.now() + 15;
-    while (Date.now() < until) { /* timer-free, no signal.abort() */ }
+    t.mock.timers.setTime(deadline + 10); // timer-free, no signal.abort()
     assert.equal(abort.signal.aborted, false);
     assert.throws(() => res[method](), /ZK10_LEASE_EXPIRED/, method);
     assert.equal(emitted, 0, `${method} must not pass through to the underlying response`);

@@ -488,7 +488,7 @@ async function createInitialJournalExclusive(filePath, value) {
   // A crash during this first write can leave a torn journal; subsequent
   // cold open must fail closed, never silently reset pending/seen authority.
   const directory = path.dirname(filePath);
-  await fsp.mkdir(directory, { recursive: true });
+  await fsp.mkdir(directory, { recursive: true, mode: 0o700 });
   let handle;
   try {
     handle = await fsp.open(filePath, fs.constants.O_WRONLY | fs.constants.O_CREAT
