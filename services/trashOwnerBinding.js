@@ -1,10 +1,8 @@
-function isTrashOwner(user, item) {
-  // Session-version changes conservatively revoke self-service access to earlier trash.
-  const generation = item.metadata?.deleterSessionVersion;
+// An account owns what it deleted. A name recreated later is another account.
+function isTrashOwner(user, item, accountStart) {
   return typeof user?.username === "string" && user.username.length > 0
     && user.username === item.deletedBy
-    && Number.isSafeInteger(generation) && generation >= 0
-    && user.sessionVersion === generation;
+    && !(item.deletedAt < accountStart);
 }
 
 module.exports = { isTrashOwner };

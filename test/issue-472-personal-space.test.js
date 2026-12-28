@@ -108,7 +108,7 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     };
     return call;
   }
-  const alice = await signIn("alice");
+  let alice = await signIn("alice");
   const bob = await signIn("bob");
   const admin = await signIn("root-admin");
   const manager = await signIn("manager");
@@ -216,6 +216,71 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
   const shareFile = (name, folderId, users, groupIds = []) =>
     alice("PUT", "/file-access", { name, folderId, public: Object.keys(users).length === 0 && !groupIds.length, users, groupIds });
   const read = { bob: { read: true, edit: false } };
+
+  // Windows and macOS open the same file under other spellings; none of them may look unowned.
+  await t.test("another spelling of a name never reaches another account's file", async () => {
+    const variants = ["ALICE.TXT", "Alice.txt"];
+    if (process.platform === "win32") variants.push("alice.txt.", "alice.txt::$DATA");
+    for (const who of [admin, manager, bob]) {
+      for (const name of variants) {
+        const encoded = encodeURIComponent(name);
+        for (const [method, url, body] of [
+          ["GET", `/files/${encoded}`],
+          ["GET", `/preview/text/public/${encoded}`],
+          ["GET", `/versions/${encoded}`],
+          ["GET", `/download/${encoded}/v/1`],
+          ["POST", "/file-open-token", { name }],
+          ["GET", `/file-access?name=${encoded}`],
+          ["PUT", "/file-access", { name, public: false, users: { manager: { read: true } } }],
+          ["POST", "/share", { name, expiresInMinutes: 60 }],
+          ["PUT", "/rename", { oldName: name, newName: "taken.txt" }],
+          ["PUT", "/move", { name, fromFolderId: "root", toFolderId: "fa" }],
+          ["POST", `/delete/${encoded}`],
+        ]) {
+          const response = await who(method, url, body);
+          assert.ok([400, 403, 404].includes(response.status), `${method} ${url} answered ${response.status}`);
+        }
+        const dav = await who.dav("GET", `/dav/${encoded}`);
+        assert.ok([400, 403, 404].includes(dav.status), `WebDAV GET ${name} answered ${dav.status}`);
+      }
+    }
+    assert.equal(fs.readFileSync(path.join(directory, "uploads", "alice.txt"), "utf8"), "alice root");
+  });
+
+  await t.test("the owner still sees their trash after signing out and in again", async () => {
+    assert.equal((await alice("POST", "/delete/other.txt?folderId=fa")).status, 200);
+    assert.equal((await alice("POST", "/auth/logout", {})).status, 204);
+    const again = await signIn("alice");
+    const items = JSON.parse((await again("GET", "/trash")).text).items;
+    const item = items.find((entry) => entry.originalFileName === "other.txt");
+    assert.ok(item, "the deleted file is listed");
+    assert.equal((await again("POST", `/trash/${item.id}/restore`)).status, 200);
+    alice = again;
+  });
+
+  await t.test("a recreated name does not see the trash of the account before it", async () => {
+    const create = () => admin("POST", "/users", { username: "carol", password, permissions: { listFiles: true, upload: true, delete: true } });
+    assert.equal((await create()).status, 201);
+    const first = await signIn("carol");
+    assert.equal((await first.dav("PUT", "/dav/carol.txt", "carol content")).status, 201);
+    assert.equal((await admin("POST", "/approve/carol.txt")).status, 200);
+    assert.equal((await first("POST", "/delete/carol.txt")).status, 200);
+    const item = JSON.parse((await first("GET", "/trash")).text).items.find((entry) => entry.originalFileName === "carol.txt");
+    assert.ok(item);
+    assert.equal((await admin("DELETE", "/users/carol")).status, 200);
+    assert.equal((await create()).status, 201);
+    const second = await signIn("carol");
+    assert.doesNotMatch((await second("GET", "/trash")).text, /carol\.txt/);
+    assert.ok([403, 404].includes((await second("POST", `/trash/${item.id}/restore`)).status));
+  });
+
+  await t.test("only who may change sharing is offered it", async () => {
+    assert.equal((await alice("PUT", "/account-access", { users: { bob: { read: true, edit: true } } })).status, 200);
+    const flag = async (who) => JSON.parse((await who("GET", "/list")).text).find((file) => file.name === "alice.txt").canManageAccess;
+    assert.equal(await flag(alice), true);
+    assert.equal(await flag(bob), false);
+    assert.equal((await alice("PUT", "/account-access", { users: {} })).status, 200);
+  });
 
   await t.test("sharing one file, then revoking it", async () => {
     assert.equal((await shareFile("alice.txt", "root", read)).status, 200);

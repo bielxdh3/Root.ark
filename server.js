@@ -216,6 +216,7 @@ if (process.env.NODE_ENV === "production" && !SESSION_COOKIE_OPTIONS.secure) {
 const USERS_SEED_FILE = "./data/users.json";
 const USERS_FILE = "./data/users.local.json";
 const USER_GENERATIONS_FILE = "./data/user-generations.local.json";
+const ACCOUNT_STARTS_FILE = "./data/user-account-starts.local.json";
 const PENDING_UPLOADS_FILE = "./data/pending-uploads.json";
 const PUBLIC_LINKS_FILE = "./data/public-links.json";
 const ACTION_HISTORY_FILE = "./data/actions-history.json";
@@ -720,6 +721,19 @@ function getRememberedUserGeneration(username) {
 function wasUsernameDeleted(username) {
   return (shouldUseDatabase() && usersRepository.wasDeleted(username))
     || getRememberedUserGeneration(username) !== null;
+}
+
+// When each name was last (re)created. A session version cannot identify an account:
+// it also moves on logout, password, 2FA and permission changes.
+function loadAccountStarts() {
+  if (isStoreMissing(ACCOUNT_STARTS_FILE, true)) return Object.create(null);
+  return Object.assign(Object.create(null), JSON.parse(fs.readFileSync(ACCOUNT_STARTS_FILE, "utf-8")));
+}
+
+function rememberAccountStart(username) {
+  const starts = loadAccountStarts();
+  starts[username.trim()] = new Date().toISOString();
+  fs.writeFileSync(ACCOUNT_STARTS_FILE, JSON.stringify(starts, null, 2));
 }
 
 function getCreatedUserSessionVersion(username) {
@@ -3799,6 +3813,23 @@ function getRecordedOwner(folderId, fileName, entries) {
   return getFilePermissionEntry(folderId, fileName, entries)?.owner;
 }
 
+// Windows and macOS open the same file under other spellings (case, trailing dot,
+// short name, stream), which would miss its owner record and look unowned.
+function isAliasName(folderId, fileName, entries) {
+  const name = path.basename(fileName || "");
+  if (!name) return false;
+  try {
+    return path.basename(fs.realpathSync.native(path.join(getFolderStoragePath("./uploads", folderId), name))) !== name;
+  } catch (error) {
+    if (error.code !== "ENOENT") return true;
+  }
+  // Cloud-only file: the permission records hold the only spelling.
+  const key = getFilePermissionKey(folderId, name);
+  if (entries[key]) return false;
+  const lower = key.toLowerCase();
+  return Object.keys(entries).some((other) => other.toLowerCase() === lower);
+}
+
 // "Share everything I own" lives in its own file: a row in the file permissions
 // would look like a file to the database, trash and evidence readers.
 function loadAccountShares() {
@@ -5276,6 +5307,7 @@ function normalizeFolderGroupIds(value, allowMissing = true) {
 
 function hasFileAccess(req, folder, fileName, entries = loadFilePermissions(), expirationEntries = loadFileExpirations(), orphanSnapshot = null) {
   if (!hasFolderAccess(req, folder, entries) || isFileExpired(folder.id, fileName, expirationEntries)) return false;
+  if (isAliasName(folder.id, fileName, entries)) return false;
   if (managesUnowned(req, getRecordedOwner(folder.id, fileName, entries))) return true;
   const grant = getFileGrant(req, folder, fileName, entries);
   if (restoreProviderOrphans.isSuppressed(folder.id, fileName, "uploads", orphanSnapshot)) return Boolean(canManageAccess(req)) && grant.read;
@@ -5283,7 +5315,7 @@ function hasFileAccess(req, folder, fileName, entries = loadFilePermissions(), e
 }
 
 function hasFileEditAccess(req, folder, fileName, entries = loadFilePermissions(), orphanSnapshot = null) {
-  if (!hasFolderAccess(req, folder, entries)) return false;
+  if (!hasFolderAccess(req, folder, entries) || isAliasName(folder.id, fileName, entries)) return false;
   if (managesUnowned(req, getRecordedOwner(folder.id, fileName, entries))) return true;
   const grant = getFileGrant(req, folder, fileName, entries);
   if (restoreProviderOrphans.isSuppressed(folder.id, fileName, "uploads", orphanSnapshot)) return Boolean(canManageAccess(req)) && grant.edit;
@@ -5292,6 +5324,7 @@ function hasFileEditAccess(req, folder, fileName, entries = loadFilePermissions(
 
 function hasPublicShareAccess(req, folder, fileName, entries = loadFilePermissions(), expirationEntries = loadFileExpirations(), orphanSnapshot = null) {
   if (!hasFolderAccess(req, folder, entries) || isFileExpired(folder.id, fileName, expirationEntries)) return false;
+  if (isAliasName(folder.id, fileName, entries)) return false;
   if (managesUnowned(req, getRecordedOwner(folder.id, fileName, entries))) return true;
   if (restoreProviderOrphans.isSuppressed(folder.id, fileName, "uploads", orphanSnapshot)
     && !(canManageAccess(req) && getFileGrant(req, folder, fileName, entries).read)) return false;
@@ -6002,7 +6035,8 @@ function getAvailableUploadFileName(originalName, folderId = ROOT_FOLDER_ID, rep
   // A file that exists only in cloud storage still has its ownership entry.
   const isTaken = (name) => fs.existsSync(path.join(tempDir, name))
     || (fs.existsSync(path.join(uploadDir, name)) && !mayReplace(name))
-    || (Boolean(folder) && Boolean(getFilePermissionEntry(folderId, name)) && !mayReplace(name));
+    || (Boolean(folder) && !mayReplace(name)
+      && (Boolean(getFilePermissionEntry(folderId, name)) || isAliasName(folderId, name, loadFilePermissions())));
 
   while (isTaken(candidate)) {
     const suffix = `-${counter}`;
@@ -6880,13 +6914,15 @@ function serializeTrashItemForUser(item) {
 
 // Who a trashed item belongs to, and who may therefore see it.
 function canSeeTrashItem(req, item) {
+  const accountStart = loadAccountStarts()[String(req.user?.username || "").trim()];
+  const deletedHere = isTrashOwner(req.user, item, accountStart);
   const owner = item.restoreMetadata?.permissions?.owner || item.restoreMetadata?.folder?.createdBy;
   if (owner && owner !== "sistema") {
     // An item the owner deleted is bound to that account, not to whoever reuses the name.
-    if (item.deletedBy === owner) return isTrashOwner(req.user, item);
-    return owner === req.user?.username || isTrashOwner(req.user, item) && item.itemType === "file";
+    if (item.deletedBy === owner) return deletedHere;
+    return owner === req.user?.username && !(item.deletedAt < accountStart) || deletedHere && item.itemType === "file";
   }
-  return canManageTrash(req) || isTrashOwner(req.user, item);
+  return canManageTrash(req) || deletedHere;
 }
 
 function canRestoreTrashItem(req, item) {
@@ -8046,6 +8082,7 @@ app.post("/users", userChangeRateLimit, authenticate, requirePermission("manageU
     sessionVersion: getCreatedUserSessionVersion(username),
   });
 
+  rememberAccountStart(username);
   saveUsers(users, { allowRecreateUsernames: [username] });
   auditLog("user.created", getAuditActor(req), { type: "user", id: username }, "created", "success", {
     role: role || "user",
@@ -11886,7 +11923,8 @@ function buildVisibleFileEntry(req, folder, file, caches = getFileListCaches()) 
     versionCount: versions.versions.length,
     encryption: getPublicEncryptionMetadata(encryption),
     canEdit: hasFileEditAccess(req, folder, file.name, caches.filePermissions, caches.restoreProviderOrphanSnapshot),
-    canManageAccess: hasFileEditAccess(req, folder, file.name, caches.filePermissions, caches.restoreProviderOrphanSnapshot),
+    canManageAccess: administersAccess(req, getRecordedOwner(folder.id, file.name, caches.filePermissions))
+      && hasFileEditAccess(req, folder, file.name, caches.filePermissions, caches.restoreProviderOrphanSnapshot),
     canShare: hasPublicShareAccess(req, folder, file.name, caches.filePermissions, caches.fileExpirations, caches.restoreProviderOrphanSnapshot),
   };
 }

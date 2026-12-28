@@ -33,7 +33,7 @@ const { revokeIssuedSessions } = require("../src/services/sessionCutoff");
 const MAX_BACKUP_MANIFEST_BYTES = backupService.MAX_BACKUP_MANIFEST_BYTES;
 const MAX_LEGACY_BACKUP_MANIFEST_BYTES = 64 * 1024 * 1024;
 const RESTORABLE_JSON_STATE_FILES = new Set([
-  "users.json", "users.local.json", "user-generations.local.json", "pending-uploads.json",
+  "users.json", "users.local.json", "user-generations.local.json", "user-account-starts.local.json", "pending-uploads.json",
   "public-links.json", "actions-history.json", "folders.json", "file-permissions.json",
   "file-expirations.json", "file-versions.json", "encrypted-files.json", "analytics.json",
   "audit-logs.json", "audit-logs-archive.json", "groups.json", "account-shares.json", "sync-objects.json",

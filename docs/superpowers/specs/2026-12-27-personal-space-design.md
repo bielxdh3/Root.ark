@@ -44,5 +44,9 @@ recorded owner stay with whoever manages access.
 4. A downloaded backup archive contains every upload.
 5. An administrator can add an account to a group that already has access.
 
+An account keeps its own trash across logout and credential changes. A name
+recreated later does not get it (`data/user-account-starts.local.json`); names
+recreated before that record existed cannot be told apart.
+
 `DELETE /trash` (empty all, `manageTrash`) still purges other accounts' items; it
 returns counts only.
