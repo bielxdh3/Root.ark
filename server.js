@@ -3818,8 +3818,11 @@ function getRecordedOwner(folderId, fileName, entries) {
 function isAliasName(folderId, fileName, entries) {
   const name = path.basename(fileName || "");
   if (!name) return false;
+  const directory = path.resolve(getFolderStoragePath("./uploads", folderId));
+  const target = path.resolve(directory, name);
+  if (!target.startsWith(directory + path.sep)) return true;
   try {
-    return path.basename(fs.realpathSync.native(path.join(getFolderStoragePath("./uploads", folderId), name))) !== name;
+    return path.basename(fs.realpathSync.native(target)) !== name;
   } catch (error) {
     if (error.code !== "ENOENT") return true;
   }
