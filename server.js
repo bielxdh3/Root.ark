@@ -3884,7 +3884,7 @@ function holdsSharedFile(req, folder, entries) {
 
 // Approvers must reach a folder to decide on what is waiting in it.
 function holdsPendingForApprover(req, folder) {
-  return Boolean(req.user?.permissions?.listPending) && Object.entries(loadPendingUploads())
+  return Boolean(req.user?.permissions?.approve) && Object.entries(loadPendingUploads())
     .some(([key, entry]) => (entry?.folderId || (key.includes("/") ? key.split("/")[0] : ROOT_FOLDER_ID)) === folder.id);
 }
 

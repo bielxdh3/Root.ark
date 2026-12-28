@@ -29,7 +29,7 @@ recorded owner stay with whoever manages access.
 | folder rename, delete | `hasFolderEditAccess` |
 | public links | owner only (unchanged) |
 | same-name upload (HTTP, chunk, WebDAV) | reuses a name only with edit access |
-| approval | keeps the recorded owner of a replaced file |
+| approval | keeps the recorded owner of a replaced file; only accounts with `approve` reach a folder that has uploads waiting |
 | action history | own entries, or folders shared with you |
 | trash | owned items: owner (or the account that deleted the file); ownerless: `manageTrash` |
 | analytics, audit, quarantine | counts and events stay; a name shows only to the account that did the action |
