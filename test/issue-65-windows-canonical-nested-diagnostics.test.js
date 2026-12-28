@@ -31,8 +31,9 @@ test("nested TAP failure retains bounded indentation and location evidence witho
   assert.match(summary, new RegExp(`lastNestedFailureSha256=${hash(sensitiveName)}`));
   assert.match(messages.join("\n"), new RegExp(`nameSha256=${hash(sensitiveName)}`));
   assert.match(messages.join("\n"), new RegExp(`testPathSha256=${hash(nestedPath)}`));
+  assert.match(messages.join("\n"), /locationLine=14/);
   assert.match(messages.join("\n"), /code=ERR_ASSERTION/);
-  assert.doesNotMatch(summary + messages.join("\n"), /NEVER_PRINT|hidden|C:\\private|secret=|nested C:/);
+  assert.doesNotMatch(summary + messages.join("\n"), /NEVER_PRINT|hidden|C:\\private|secret=|nested C:|:14:3/);
 });
 
 test("nested failure pending transitions on a new result and finish, without altering top-level status", () => {

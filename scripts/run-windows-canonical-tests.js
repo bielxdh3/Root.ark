@@ -268,6 +268,10 @@ function createTapProgressRecorder(write) {
     const file = /(?:^|[\\/]+)test[\\/]+([A-Za-z0-9._-]{1,160}\.test\.js):\d+:\d+$/.exec(location);
     return file ? hash(`test/${file[1]}`) : "none";
   };
+  const fileLocationLine = (location) => {
+    const file = /(?:^|[\\/]+)test[\\/]+[A-Za-z0-9._-]{1,160}\.test\.js:(\d+):\d+$/.exec(location);
+    return file ? Number(file[1]) : null;
+  };
   // Node TAP quotes Windows locations with doubled backslashes, but prints
   // stack frames with ordinary separators. Match the complete source path
   // in memory, not merely its basename. Do not guess case or resolve aliases.
@@ -282,7 +286,8 @@ function createTapProgressRecorder(write) {
       nestedFailurePaths.set(nestedPending.pathHash, (nestedFailurePaths.get(nestedPending.pathHash) || 0) + 1);
     }
     if (nestedDetailed < 8) {
-      write(`FAIL nested detail depth=${nestedPending.depth} index=${nestedPending.index} nameSha256=${nestedPending.nameHash} testPathSha256=${nestedPending.pathHash} failureType=${nestedPending.failureType} code=${nestedPending.code}`);
+      const location = nestedPending.locationLine === null ? "" : ` locationLine=${nestedPending.locationLine}`;
+      write(`FAIL nested detail depth=${nestedPending.depth} index=${nestedPending.index} nameSha256=${nestedPending.nameHash} testPathSha256=${nestedPending.pathHash} failureType=${nestedPending.failureType} code=${nestedPending.code}${location}`);
       nestedDetailed++;
     }
     nestedPending = null;
@@ -467,7 +472,7 @@ function createTapProgressRecorder(write) {
             state.nestedFailures++;
             state.lastNestedFailureHash = hash(nestedResult[4]);
             nestedPending = { depth, index: nestedResult[3], nameHash: state.lastNestedFailureHash,
-              pathHash: "none", failureType: "unknown", code: "unknown" };
+              pathHash: "none", locationLine: null, failureType: "unknown", code: "unknown" };
           }
         }
       }
@@ -505,7 +510,10 @@ function createTapProgressRecorder(write) {
         const detail = line.slice(nestedPending.depth + 2);
         if (line.startsWith(" ".repeat(nestedPending.depth + 2))) {
           const location = /^location: ['"](.{1,2048})['"]$/.exec(detail);
-          if (location) nestedPending.pathHash = fileLocation(location[1]);
+          if (location) {
+            nestedPending.pathHash = fileLocation(location[1]);
+            if (nestedPending.pathHash !== "none") nestedPending.locationLine = fileLocationLine(location[1]);
+          }
           const kind = /^failureType: '([A-Za-z]{1,40})'$/.exec(detail);
           if (kind && SAFE_FAILURE_TYPES.has(kind[1])) nestedPending.failureType = kind[1];
           const code = /^code: '([A-Z0-9_]{1,40})'$/.exec(detail);
