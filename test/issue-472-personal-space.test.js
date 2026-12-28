@@ -76,6 +76,9 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     env: {
       ...process.env,
       NODE_ENV: "test",
+      // This fixture covers privacy and authorization decisions, not the shared
+      // per-IP request quota; its many route checks reuse one loopback address.
+      ROUTE_RATE_LIMIT_MAX: "10000",
       PORT: String(port),
       DB_ENABLED: "false",
       ROOTARK_BOOTSTRAP_USERS_FROM_SEED: "true",
