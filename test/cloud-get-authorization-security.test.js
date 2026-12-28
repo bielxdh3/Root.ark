@@ -765,12 +765,12 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.equal(pendingOrphan?.availability, "recovery_required");
   const pendingOrphanPreview = await request(port, "/preview/text/pending/restore-orphan-pending.txt?folderId=root", { headers: { cookie } });
   assert.equal(pendingOrphanPreview.status, 409, pendingOrphanPreview.body);
-  const pendingOrphanApproval = await mutateAsOwner("/approve/restore-orphan-pending.txt?folderId=root", "POST", {});
+  const pendingOrphanApproval = await mutateAsOwner(`/pending/${pendingOrphan.approvalId}/approve`, "POST", {});
   assert.equal(pendingOrphanApproval.status, 409, pendingOrphanApproval.body);
   assert.equal(fs.readFileSync(path.join(directory, "temp", "restore-orphan-pending.txt"), "utf8"), "stale local pending cache", "approval does not promote stale cached bytes");
   assert.equal(fs.existsSync(path.join(directory, "uploads", "restore-orphan-pending.txt")), false);
   assert.equal(cloud.getObjects.includes("rootark/temp/root/restore-orphan-pending.txt"), false, "preview and approval do not hydrate a suppressed temp object");
-  const pendingOrphanReject = await mutateAsOwner("/reject/restore-orphan-pending.txt?folderId=root", "POST", {});
+  const pendingOrphanReject = await mutateAsOwner(`/pending/${pendingOrphan.approvalId}/reject`, "POST", {});
   assert.ok([200, 202].includes(pendingOrphanReject.status), pendingOrphanReject.body);
   assert.equal(fs.existsSync(path.join(directory, "temp", "restore-orphan-pending.txt")), false, "authorized rejection cleans stale local cache without fetching provider bytes");
   assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(path.join(dataDir, "pending-uploads.json"), "utf8")), "root/restore-orphan-pending.txt"), false, "authorized rejection removes stale metadata explicitly");

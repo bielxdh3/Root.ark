@@ -267,7 +267,7 @@ test("local-storage GET version history and pending listing do not initialize or
   fs.writeFileSync(compressedPath, compressedBytes);
   const pendingUploadsPath = path.join(dataDir, "pending-uploads.json");
   const pendingUploadsBeforeGet = JSON.stringify({
-    "root/legacy-pending.txt": { folderId: "root", fileName: "legacy-pending.txt", uploadedBy: "admin" },
+    "root/legacy-pending.txt": { folderId: "root", fileName: "legacy-pending.txt", uploadedBy: "admin", approvalId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" },
   });
   fs.writeFileSync(pendingUploadsPath, pendingUploadsBeforeGet);
   const pending = await request(port, "/pending?folderId=root", { headers: { cookie: session.cookie, origin: "https://attacker.invalid" } });

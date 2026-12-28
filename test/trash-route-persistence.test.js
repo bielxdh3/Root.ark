@@ -10,6 +10,7 @@ const originalCwd = process.cwd();
 const runtime = createPrivateAuthorityFixture("rootark-trash-route-");
 process.chdir(runtime);
 process.env.DB_ENABLED = "false";
+process.env.ROOTARK_ZK10_SYNC_CUTOVER_STRICT = "off";
 
 const trashRepository = require("../repositories/trashRepository");
 const trashService = require("../services/trashService");

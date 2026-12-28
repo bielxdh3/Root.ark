@@ -838,7 +838,7 @@ test("P2 SQLite: case-distinct ACL reader cannot decrypt owner-only user-key fil
   ]) {
     const created = await authed("/users", {
       username, password, role: "user",
-      permissions: { upload: uploadAllowed, listFiles: true, listPending: false },
+      permissions: { upload: uploadAllowed, listFiles: true, listPending: false, approve: username === "tester" },
     });
     assert.equal(created.status, 201, created.body);
   }
