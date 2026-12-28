@@ -79,7 +79,8 @@ test("F002/F187/F193: user delegation, audit trail and audit filters", { timeout
   const create = (body) => delegate("POST", "/users", { password: next(), role: "user", ...body });
 
   assert.equal((await create({ username: "forged", permissions: { manageBackups: true } })).status, 403);
-  assert.equal((await create({ username: "peer", permissions: { manageUsers: true } })).status, 201);
+  const peerPassword = next();
+  assert.equal((await create({ username: "peer", password: peerPassword, permissions: { manageUsers: true } })).status, 201);
   assert.equal((await delegate("PUT", "/users/peer", { permissions: { viewAuditLogs: true } })).status, 403);
   // Re-sending what the account already holds is not a new grant.
   assert.equal((await delegate("PUT", "/users/plain", { permissions: { listFiles: true, viewAuditLogs: true } })).status, 200);
@@ -87,7 +88,8 @@ test("F002/F187/F193: user delegation, audit trail and audit filters", { timeout
   // Taking over a stronger account would hand the delegate its permissions.
   assert.equal((await delegate("PUT", "/users/plain", { password: next() })).status, 403);
   assert.equal((await delegate("POST", "/users/plain/2fa/reset", { password })).status, 403);
-  assert.equal((await delegate("PUT", "/users/peer", { password: next() })).status, 200);
+  assert.equal((await delegate("PUT", "/users/peer", { password: next() })).status, 403);
+  await server.login("peer", peerPassword);
 
   const session = await server.login("delegate", password);
   assert.equal((await session("POST", "/auth/logout")).status, 204);

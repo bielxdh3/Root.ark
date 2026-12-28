@@ -141,7 +141,7 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
       ["GET", "/versions/alice.txt"],
       ["GET", "/download/alice.txt/v/1"],
       ["POST", "/file-open-token", { name: "alice.txt" }],
-      ["POST", "/version-open-token", { name: "alice.txt" }],
+      ["POST", "/version-open-token", { name: "alice.txt", version: 1 }],
       ["POST", "/versions/alice.txt/initialize", {}],
       ["POST", "/restore/alice.txt/v/1", {}],
       ["DELETE", "/versions/alice.txt/v/1"],
@@ -182,7 +182,7 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
         ["GET", "/versions/alice.txt"],
         ["GET", "/download/alice.txt/v/1"],
         ["POST", "/file-open-token", { name: "alice.txt" }],
-        ["POST", "/version-open-token", { name: "alice.txt" }],
+        ["POST", "/version-open-token", { name: "alice.txt", version: 1 }],
         ["POST", "/versions/alice.txt/initialize", {}],
         ["POST", "/restore/alice.txt/v/1", {}],
         ["DELETE", "/versions/alice.txt/v/1"],
@@ -226,7 +226,7 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
       assert.equal(JSON.parse(emptied.text).deletedCount, 0);
       assert.match((await alice("GET", "/trash")).text, /other\.txt/);
     }
-    const backup = await admin("POST", "/backups", {});
+    const backup = await admin("POST", "/backups", { notes: "issue-472-route-inventory" });
     assert.ok([200, 201].includes(backup.status), backup.text);
     const backupId = JSON.parse((await admin("GET", "/backups")).text);
     const id = (backupId.backups || backupId.items || backupId)[0].id;
@@ -319,6 +319,8 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
   });
 
   await t.test("encrypted-file grants reject administrator and user-manager recipients", async () => {
+    const encryptedPath = path.join(directory, "data", "encrypted-files.json");
+    const encryptedBefore = fs.existsSync(encryptedPath) ? fs.readFileSync(encryptedPath) : null;
     write("data/encrypted-files.json", {
       "root/alice.txt": {
         encryptionLevel: "client-key",
@@ -326,14 +328,19 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
         accessControl: { owner: "alice", authorizedUsers: ["alice"] },
       },
     });
-    for (const username of ["root-admin", "manager"]) {
-      const response = await alice("POST", "/encrypted/alice.txt/grant-access", {
-        folderId: "root",
-        username,
-      });
-      assert.equal(response.status, 400, response.text);
-      const metadata = JSON.parse(fs.readFileSync(path.join(directory, "data", "encrypted-files.json"), "utf8"));
-      assert.deepEqual(metadata["root/alice.txt"].accessControl.authorizedUsers, ["alice"]);
+    try {
+      for (const username of ["root-admin", "manager"]) {
+        const response = await alice("POST", "/encrypted/alice.txt/grant-access", {
+          folderId: "root",
+          username,
+        });
+        assert.equal(response.status, 400, response.text);
+        const metadata = JSON.parse(fs.readFileSync(encryptedPath, "utf8"));
+        assert.deepEqual(metadata["root/alice.txt"].accessControl.authorizedUsers, ["alice"]);
+      }
+    } finally {
+      if (encryptedBefore) fs.writeFileSync(encryptedPath, encryptedBefore);
+      else fs.rmSync(encryptedPath, { force: true });
     }
   });
 
@@ -463,14 +470,14 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
 
   await t.test("sharing a folder, then revoking it", async () => {
     assert.equal((await alice("PUT", "/folders/fa/access", { users: read })).status, 200);
-    assert.deepEqual(await bobSees(), { root: [], folder: ["inside.txt", "other.txt"], search: ["inside.txt", "other.txt"] });
+    assert.deepEqual(await bobSees(), { root: [], folder: ["alice-pending.txt", "inside.txt", "other.txt"], search: ["alice-pending.txt", "inside.txt", "other.txt"] });
     assert.match((await bob.dav("PROPFIND", "/dav/alice-folder/")).text, /inside\.txt/);
     assert.equal((await alice("PUT", "/folders/fa/access", { users: {} })).status, 200);
     assert.deepEqual(await bobSees(), nothing);
   });
 
   await t.test("sharing everything with an account or a group, then revoking it", async () => {
-    const all = { root: ["alice.txt"], folder: ["inside.txt", "other.txt"], search: ["alice.txt", "inside.txt", "other.txt"] };
+    const all = { root: ["alice.txt"], folder: ["alice-pending.txt", "inside.txt", "other.txt"], search: ["alice-pending.txt", "alice.txt", "inside.txt", "other.txt"] };
     assert.equal((await alice("PUT", "/account-access", { users: read })).status, 200);
     assert.deepEqual(await bobSees(), all);
     assert.deepEqual(JSON.parse((await alice("GET", "/account-access")).text).users, read);
@@ -516,10 +523,10 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
 
   await t.test("account managers cannot expand a private share through group membership", async () => {
     assert.equal((await admin("POST", "/users", {
-      username: "carol", password,
+      username: "carol-group", password,
       permissions: { listFiles: true, upload: true, delete: true, createFolders: true },
     })).status, 201);
-    const carol = await signIn("carol");
+    const carol = await signIn("carol-group");
     const created = await admin("POST", "/groups", { name: "private-group", members: ["bob"] });
     assert.equal(created.status, 201, created.text);
     const groupId = JSON.parse(created.text).group.id;
@@ -548,11 +555,12 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     assert.equal((await bob("PUT", "/move", { name: "alice.txt", fromFolderId: "root", toFolderId: folderId })).status, 200);
     assert.equal((await bob("GET", `/files/alice.txt?folderId=${encodeURIComponent(folderId)}`)).status, 200);
     assert.equal((await bob("PUT", `/folders/${folderId}/access`, { users: { dave: { read: true } } })).status, 200);
-    assert.equal((await dave("GET", `/files/alice.txt?folderId=${encodeURIComponent(folderId)}`)).status, 200);
+    assert.ok([403, 404].includes((await dave("GET", `/files/alice.txt?folderId=${encodeURIComponent(folderId)}`)).status));
     assert.equal((await alice("PUT", "/file-access", { name: "alice.txt", folderId, public: false, users: {} })).status, 200);
     assert.ok([403, 404].includes((await bob("GET", `/files/alice.txt?folderId=${encodeURIComponent(folderId)}`)).status));
     assert.ok([403, 404].includes((await dave("GET", `/files/alice.txt?folderId=${encodeURIComponent(folderId)}`)).status));
     assert.equal((await alice("GET", `/files/alice.txt?folderId=${encodeURIComponent(folderId)}`)).status, 200);
+    assert.equal((await alice("PUT", "/move", { name: "alice.txt", fromFolderId: folderId, toFolderId: "root" })).status, 200);
   });
 
   await t.test("sharing everything is stored apart from the file permissions", async () => {

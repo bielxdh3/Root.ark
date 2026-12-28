@@ -69,8 +69,8 @@ function createHarness(users, options = {}) {
     sessionCookieOptions: { httpOnly: true, sameSite: "lax" },
   };
   registerAuthRoutes(app, context);
-  async function call(method, path, body = {}, username = "alice", headers = {}, responseOverride) {
-    const req = { app: { get: () => false }, body, user: path.startsWith("/auth/login") ? undefined : { username }, headers, method, path, ip, params: path.includes(":username") ? { username: "alice" } : {} };
+  async function call(method, path, body = {}, username = "alice", headers = {}, responseOverride, targetUsername = username) {
+    const req = { app: { get: () => false }, body, user: path.startsWith("/auth/login") ? undefined : { username }, headers, method, path, ip, params: path.includes(":username") ? { username: targetUsername } : {} };
     const res = responseOverride || response();
     for (const handler of routes.get(`${method} ${path}`) || []) {
       let continued = false;
@@ -207,7 +207,7 @@ test("logout does not trust an empty JSON fallback after an authoritative SQLite
   assert.equal(alice.sessionVersion, 0);
 });
 
-test("TOTP enrollment, challenge, recovery single-use, disable, and admin reset preserve revocation", async () => {
+test("TOTP enrollment, challenge, recovery, disable, and self-reset preserve revocation", async () => {
   const originalPolicy = process.env.TOTP_POLICY;
   process.env.TOTP_POLICY = "optional";
   const alice = user("alice");
@@ -262,11 +262,11 @@ test("TOTP enrollment, challenge, recovery single-use, disable, and admin reset 
     assert.equal(currentAlice.totpRecoveryHashes.length, 0);
 
     await harness.call("POST", "/auth/2fa/enroll", { password: RANDOM_TEST_PASSWORD_1 }, "alice");
-    const unenrolledReset = await harness.call("POST", "/users/:username/2fa/reset", { password: RANDOM_TEST_PASSWORD_1 }, "admin");
-    assert.equal(unenrolledReset.code, 200);
+    const crossAccountReset = await harness.call("POST", "/users/:username/2fa/reset", { password: RANDOM_TEST_PASSWORD_1 }, "admin", {}, undefined, "alice");
+    assert.equal(crossAccountReset.code, 403);
     currentAlice = harness.users.find((entry) => entry.username === "alice");
-    assert.equal(currentAlice.totpPendingSecret, null);
-    assert.equal(currentAlice.sessionVersion, 3);
+    assert.ok(currentAlice.totpPendingSecret);
+    assert.equal(currentAlice.sessionVersion, 2);
 
     await harness.call("POST", "/auth/2fa/enroll", { password: RANDOM_TEST_PASSWORD_1 }, "alice");
     const admin = harness.users.find((entry) => entry.username === "admin");
@@ -280,9 +280,11 @@ test("TOTP enrollment, challenge, recovery single-use, disable, and admin reset 
     const reset = await harness.call("POST", "/users/:username/2fa/reset", { password: RANDOM_TEST_PASSWORD_1, code: adminRecovery.codes[0] }, "admin");
     assert.equal(reset.code, 200);
     currentAlice = harness.users.find((entry) => entry.username === "alice");
-    assert.equal(currentAlice.totpSecret, null);
-    assert.equal(currentAlice.totpPendingSecret, null);
-    assert.equal(currentAlice.sessionVersion, 4);
+    assert.ok(currentAlice.totpPendingSecret);
+    assert.equal(currentAlice.sessionVersion, 2);
+    const currentAdmin = harness.users.find((entry) => entry.username === "admin");
+    assert.equal(currentAdmin.totpEnabled, false);
+    assert.equal(currentAdmin.sessionVersion, 1);
     assert.equal(JSON.stringify(harness.events).includes(pendingSecret), false);
   } finally {
     if (originalPolicy === undefined) delete process.env.TOTP_POLICY;
@@ -703,8 +705,8 @@ test("every rejected 2FA and re-authentication request is audited", async () => 
     ["confirm on a changed account", seed("m-confstale", pending), "/auth/2fa/confirm", { code: code() }, 400, "auth.2fa.enrollment.failed", "account_changed", { stale: true }],
     ["confirm without the key", seed("m-nokey", pending), "/auth/2fa/confirm", { code: "000000" }, 503, "auth.2fa.enrollment.failed", "unavailable", { noKey: true }],
     ["disable without the key", seed("m-disnokey", enrolled), "/auth/2fa/disable", { password, code: "000000" }, 503, "auth.2fa.disable.failed", "unavailable", { noKey: true }],
-    ["reset of an unknown user", seed("m-admin404", undefined, "admin"), reset, { password }, 404, "auth.2fa.admin_reset", "target_not_found"],
-    ["reset of an admin by a non-admin", (key) => [user("m-manager"), user("alice", "admin")], reset, { password }, 403, "auth.2fa.admin_reset", "forbidden"],
+    ["reset of an unknown user", seed("m-admin404", undefined, "admin"), reset, { password }, 404, "auth.2fa.admin_reset", "target_not_found", { targetUsername: "missing" }],
+    ["reset of an admin by a non-admin", (key) => [user("m-manager"), user("alice", "admin")], reset, { password }, 403, "auth.2fa.admin_reset", "forbidden", { targetUsername: "alice" }],
     ["reset with a wrong password", (key) => [user("m-admin", "admin"), user("alice")], reset, { password: wrongPassword }, 401, "auth.2fa.admin_reset", "reauthentication_failed"],
   ];
 
@@ -715,7 +717,7 @@ test("every rejected 2FA and re-authentication request is audited", async () => 
       ...(options.stale ? { loadUsers: changedAfterFirstLoad(accounts) } : {}),
       ...(options.noKey ? { getTotpKey: () => { throw new Error("no key"); } } : {}),
     });
-    const res = await harness.call("POST", path, body, accounts[0].username);
+    const res = await harness.call("POST", path, body, accounts[0].username, {}, undefined, options.targetUsername || accounts[0].username);
     assert.equal(res.code, status, name);
     assert.deepEqual(auditedAs(harness.events, type), [reason], name);
     assertNoSecretsAudited(harness.events, password, secret);

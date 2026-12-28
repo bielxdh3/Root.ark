@@ -78,7 +78,7 @@ async function stop(child) {
     new Promise((resolve) => setTimeout(resolve, 8000)),
   ]);
 }
-test("JWT manager cannot create, restore or download another account's legacy backup in STRICT; OFF remains legacy", { timeout: 110000 }, async (t) => {
+test("JWT manager cannot create or restore in STRICT and cannot download a whole-instance archive", { timeout: 110000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-w147-http-"));
   const password = crypto.randomBytes(24).toString("base64url");
   const uploadDir = path.join(root, "uploads", "root");
@@ -109,7 +109,6 @@ test("JWT manager cannot create, restore or download another account's legacy ba
   const body = Buffer.from("{}");
   for (const [method, route] of [
     ["POST", "/backups"], ["POST", "/backups/" + backup.id + "/restore"],
-    ["GET", "/backups/" + backup.id + "/download"], ["HEAD", "/backups/" + backup.id + "/download"],
     ["DELETE", "/backups/" + backup.id],
   ]) {
     const response = await request(port, route, { method, headers: { ...auth(port, session),
@@ -118,6 +117,15 @@ test("JWT manager cannot create, restore or download another account's legacy ba
     assert.equal(response.status, 503, method + " " + route + ": " + response.body.toString().slice(0, 200));
     assert.equal(response.headers["cache-control"], "no-store");
     assert.equal(response.body.includes(Buffer.from("W147_OTHER_ACCOUNT_PLAINTEXT_TEST_ONLY")), false);
+  }
+  for (const method of ["GET", "HEAD"]) {
+    const response = await request(port, "/backups/" + backup.id + "/download", {
+      method,
+      headers: auth(port, session),
+    });
+    assert.equal(response.status, 403, method + " must not export the whole-instance archive");
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.equal(response.body.includes("W147_OTHER_ACCOUNT_PLAINTEXT_TEST_ONLY"), false);
   }
   assert.equal(fs.readdirSync(path.join(root, "data", "backups")).filter((name) => name.endsWith(".zip")).length,
     1, "strict attempts cannot create another ZIP");
@@ -128,6 +136,7 @@ test("JWT manager cannot create, restore or download another account's legacy ba
   const legacy = await request(port, "/backups/" + backup.id + "/download", {
     headers: auth(port, legacySession),
   });
-  assert.equal(legacy.status, 200, "OFF after restart still permits old plaintext ZIP; this is a documented downgrade");
-  assert.deepEqual(legacy.body, fs.readFileSync(path.join(root, "data", "backups", backup.filename)));
+  assert.equal(legacy.status, 403, "the application cannot export whole-instance archives even when legacy strict mode is off");
+  assert.equal(legacy.headers["cache-control"], "no-store");
+  assert.equal(legacy.body.includes("W147_OTHER_ACCOUNT_PLAINTEXT_TEST_ONLY"), false);
 });

@@ -1376,7 +1376,11 @@ test("folder-scoped pending repair cannot rewrite a same-named upload in another
   const inaccessibleFolder = await request(harness.port, `/pending?folderId=${FOLDER_ID}`, {
     headers: { cookie: session.cookie },
   });
-  assert.equal(inaccessibleFolder.status, 403, inaccessibleFolder.body);
+  assert.equal(inaccessibleFolder.status, 200, inaccessibleFolder.body);
+  const pendingItems = JSON.parse(inaccessibleFolder.body);
+  assert.equal(pendingItems.some((entry) => entry.name === name && entry.folderId === FOLDER_ID), false,
+    "the global approver queue may show an opaque ID but never the inaccessible pending name");
+  assert.equal(pendingItems.filter((entry) => !entry.name && entry.approvalId).length, 1);
 
   const repaired = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
   assert.equal(repaired.status, 200, repaired.body);
@@ -1450,7 +1454,10 @@ test("folder-scoped pending cleanup cannot delete a same-named orphan from anoth
   const inaccessibleFolder = await request(harness.port, `/pending?folderId=${FOLDER_ID}`, {
     headers: { cookie: session.cookie },
   });
-  assert.equal(inaccessibleFolder.status, 403, inaccessibleFolder.body);
+  assert.equal(inaccessibleFolder.status, 200, inaccessibleFolder.body);
+  const pendingItems = JSON.parse(inaccessibleFolder.body);
+  assert.equal(pendingItems.some((entry) => entry.name === name && entry.folderId === FOLDER_ID), false,
+    "an orphan without a matching pending record is not selected by its same-named root record");
 
   const repaired = await postJson(harness.port, session, "/pending/repair?folderId=root", {});
   assert.equal(repaired.status, 200, repaired.body);

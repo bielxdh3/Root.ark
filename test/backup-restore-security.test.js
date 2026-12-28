@@ -162,9 +162,10 @@ test("backup and restore stay in the child runtime root", { timeout: 45_000 }, a
   const manifest = await request(port, `/backups/${backup.id}/manifest`, { headers: { cookie: manager.cookie } });
   assert.equal(manifest.status, 200, manifest.body); assert.equal(JSON.parse(manifest.body).backup_id, backup.id);
   const download = await request(port, `/backups/${backup.id}/download`, { headers: { cookie: manager.cookie }, binary: true });
-  assert.equal(download.status, 200); assert.ok(download.body.length > 0);
-  assert.equal(crypto.createHash("sha256").update(download.body).digest("hex"), backup.checksum);
-  assert.deepEqual(download.body, fs.readFileSync(archivePath));
+  assert.equal(download.status, 403);
+  assert.equal(download.headers["cache-control"], "no-store");
+  assert.equal(download.body.includes(runtimeJson), false);
+  assert.notDeepEqual(download.body, fs.readFileSync(archivePath), "application sessions never receive whole-instance archive bytes");
 
   write(sandbox, "data/runtime-only.json", Buffer.from("mutated-json")); write(sandbox, "uploads/runtime-folder/runtime-upload.txt", Buffer.from("mutated-upload"));
   const invalidBody = JSON.stringify({ confirmation: "NO" });

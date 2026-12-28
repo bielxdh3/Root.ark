@@ -154,7 +154,11 @@ test("real admin can still create, edit and delete accounts including admins", {
   const create = await request(port, "/users", { method: "POST", headers: mutatingHeaders(admin, origin, createBody), body: createBody });
   assert.equal(create.status, 201);
 
-  const editBody = JSON.stringify({ password: crypto.randomBytes(24).toString("base64url") });
+  const passwordBody = JSON.stringify({ password: crypto.randomBytes(24).toString("base64url") });
+  const passwordEdit = await request(port, "/users/newadmin", { method: "PUT", headers: mutatingHeaders(admin, origin, passwordBody), body: passwordBody });
+  assert.equal(passwordEdit.status, 403);
+
+  const editBody = JSON.stringify({ permissions: { listFiles: true } });
   const edit = await request(port, "/users/newadmin", { method: "PUT", headers: mutatingHeaders(admin, origin, editBody), body: editBody });
   assert.equal(edit.status, 200);
 
