@@ -9676,9 +9676,9 @@ app.post("/encrypted/:filename/grant-access", authenticate, (req, res) => {
   const entries = loadEncryptedFiles();
   const key = getEncryptedFileKey(finalFolder.id, name);
   if (!entries[key]?.accessControl) return res.status(404).json({ error: "Arquivo criptografado nao encontrado" });
-  const users = new Set(entries[key].accessControl.authorizedUsers || []);
-  users.add(username);
-  entries[key].accessControl.authorizedUsers = [...users];
+  const authorizedUsers = new Set(entries[key].accessControl.authorizedUsers || []);
+  authorizedUsers.add(username);
+  entries[key].accessControl.authorizedUsers = [...authorizedUsers];
   saveEncryptedFiles(entries);
   auditLog("file.encryption.access.grant", getAuditActor(req), { type: "file", id: name }, "granted", "success", {
     folderId: folder.id,
