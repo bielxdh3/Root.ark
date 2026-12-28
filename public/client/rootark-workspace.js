@@ -152,6 +152,7 @@
     if (state.route !== "files") return "";
     const buttons = [];
     if (hasPermission("createFolders") || canManageAccess()) buttons.push(actionButton("create-folder", "Nova pasta", {}, "button-quiet"));
+    buttons.push(actionButton("account-access", "Compartilhar tudo", {}, "button-quiet"));
     if (hasPermission("upload")) buttons.push('<button type="button" class="button button-primary" data-action="focus-upload"' + (uploadInProgress || state.loading || !canUploadToCurrentFolder() ? " disabled" : "") + '>Enviar arquivos</button>');
     if (hasPermission("listFiles")) buttons.push(actionButton("manage-public-shares", "Links públicos", {}, "button-quiet"));
     return buttons.join("");
@@ -219,7 +220,7 @@
     if (!folders.length) return "";
     return '<section class="panel"><div class="panel-heading"><div><p class="eyebrow">PASTAS</p><h2>Suas pastas</h2></div></div><div class="folder-card-grid">' + folders.map((folder) => {
       const actions = folderActions(folder);
-      return '<article class="folder-card"><button type="button" class="folder-card-main" data-action="select-folder" data-id="' + esc(folder.id) + '"><span class="folder-glyph" aria-hidden="true">▱</span><span><strong>' + esc(folder.name) + '</strong><small>' + (folder.expiresAt ? 'Expira em ' + esc(date(folder.expiresAt)) : 'Pasta compartilhada') + '</small></span></button>' + (actions ? '<div class="folder-card-actions">' + actions + "</div>" : "") + "</article>";
+      return '<article class="folder-card"><button type="button" class="folder-card-main" data-action="select-folder" data-id="' + esc(folder.id) + '"><span class="folder-glyph" aria-hidden="true">▱</span><span><strong>' + esc(folder.name) + '</strong><small>' + (folder.expiresAt ? 'Expira em ' + esc(date(folder.expiresAt)) : folder.shared ? 'Pasta compartilhada' : 'Pasta privada') + '</small></span></button>' + (actions ? '<div class="folder-card-actions">' + actions + "</div>" : "") + "</article>";
     }).join("") + "</div></section>";
   }
 
@@ -254,13 +255,17 @@
     if (!hasPermission("listPending") && !hasPermission("upload")) return "";
     const cards = state.pending.map((file) => {
       const recoveryRequired = file.restoreOrphan === true && file.availability === "recovery_required";
-      return '<article class="pending-row"><div class="file-cell"><span class="file-type-mark" aria-hidden="true">↑</span><span><strong>' + esc(file.name) + '</strong>' +
+      const canSeeName = typeof file.name === "string" && file.name.length > 0;
+      const label = canSeeName ? file.name : "Envio privado";
+      const approval = typeof file.approvalId === "string" ? file.approvalId : "";
+      const detail = canSeeName ? esc(ownerOf(file)) + " · " + esc(ui.formatBytes(file.size)) : "Aguardando revisão";
+      return '<article class="pending-row"><div class="file-cell"><span class="file-type-mark" aria-hidden="true">↑</span><span><strong>' + esc(label) + '</strong>' +
         (recoveryRequired ? '<span class="badge badge-warning">Recuperação necessária</span>' : "") +
-        '<small>' + esc(ownerOf(file)) + ' · ' + esc(ui.formatBytes(file.size)) + '</small>' +
+        '<small>' + detail + '</small>' +
         (recoveryRequired ? '<small class="pending-recovery-note">Arquivo original indisponível. Solicite um novo envio.</small>' : "") +
         '</span></div><div class="row-actions">' +
-        (!recoveryRequired && !isEncrypted(file) ? actionButton("preview-pending", "Pré-visualizar", { name: file.name, folder: fileFolderId(file) }, "button-quiet") : "") +
-        (hasPermission("approve") ? (recoveryRequired ? '<button type="button" class="button button-primary button-small" disabled>Aprovação indisponível</button>' : actionButton("approve-file", "Aprovar", { name: file.name, folder: fileFolderId(file) }, "button-primary")) + actionButton("reject-file", "Rejeitar", { name: file.name, folder: fileFolderId(file) }, "button-quiet") : "") +
+        (canSeeName && !recoveryRequired && !isEncrypted(file) ? actionButton("preview-pending", "Pré-visualizar", { name: file.name, folder: fileFolderId(file) }, "button-quiet") : "") +
+        (hasPermission("approve") ? (recoveryRequired ? '<button type="button" class="button button-primary button-small" disabled>Aprovação indisponível</button>' : actionButton("approve-file", canSeeName ? "Aprovar" : "Aprovar envio", { name: canSeeName ? file.name : "", folder: canSeeName ? fileFolderId(file) : "", approval }, "button-primary")) + actionButton("reject-file", canSeeName ? "Rejeitar" : "Rejeitar envio", { name: canSeeName ? file.name : "", folder: canSeeName ? fileFolderId(file) : "", approval }, "button-quiet") : "") +
         "</div></article>";
     }).join("");
     return '<section class="panel" id="pending-section"><div class="panel-heading"><div><p class="eyebrow">REVISÃO</p><h2 tabindex="-1">Aguardando aprovação</h2></div><span class="count-pill">' + state.pending.length + '</span></div>' + (cards || '<p class="empty-inline">Nenhum envio aguardando aprovação.</p>') + '</section>';
@@ -694,21 +699,43 @@
     }).join("");
   }
 
+  function groupAccessRows(groups, selected) {
+    if (!groups || !groups.length) return "";
+    const chosen = new Set(selected || []);
+    return '<fieldset class="access-list"><legend>Grupos (somente leitura)</legend><p class="muted">Administradores e gerentes não recebem acesso, mesmo quando pertencem a um grupo selecionado.</p>' + groups.map((group) => '<label class="checkbox-row"><input type="checkbox" name="groupIds" value="' + esc(group.id) + '"' + (chosen.has(group.id) ? " checked" : "") + '> ' + esc(group.name) + '</label>').join("") + '</fieldset>';
+  }
+
+  function chosenAccess(form, eligibleUsers) {
+    const read = new Set(form.getAll("read").map(String));
+    const edit = new Set(form.getAll("edit").map(String));
+    const users = {};
+    (eligibleUsers || []).forEach((user) => {
+      if (read.has(user.username) || edit.has(user.username)) users[user.username] = { read: read.has(user.username), edit: edit.has(user.username) };
+    });
+    return { users, groupIds: form.getAll("groupIds").map(String) };
+  }
+
   async function editFolderAccess(id) {
     try {
       const data = await api.get("/folders/" + encodeURIComponent(id) + "/access");
-      const form = await dialogConfirm({ title: "Acesso da pasta", eyebrow: "COMPARTILHAMENTO", confirmLabel: "Salvar acesso", content: '<p class="muted">Responsável: ' + esc(data.owner || "—") + '</p><div class="access-list">' + userAccessRows(data.eligibleUsers, data.users) + '</div>' });
+      const form = await dialogConfirm({ title: "Acesso da pasta", eyebrow: "COMPARTILHAMENTO", confirmLabel: "Salvar acesso", content: '<p class="muted">Responsável: ' + esc(data.owner || "—") + '</p><div class="access-list">' + userAccessRows(data.eligibleUsers, data.users) + '</div>' + groupAccessRows(data.groups, data.groupIds) });
       if (!form) return;
-      const read = new Set(form.getAll("read").map(String));
-      const edit = new Set(form.getAll("edit").map(String));
-      const users = {};
-      (data.eligibleUsers || []).forEach((user) => {
-        if (read.has(user.username) || edit.has(user.username)) users[user.username] = { read: read.has(user.username), edit: edit.has(user.username) };
-      });
-      await api.put("/folders/" + encodeURIComponent(id) + "/access", { users });
+      await api.put("/folders/" + encodeURIComponent(id) + "/access", chosenAccess(form, data.eligibleUsers));
       await loadFolders();
       render();
       ui.toast("Acesso da pasta atualizado.", "success");
+    } catch (error) { reportError(error); }
+  }
+
+  async function editAccountAccess() {
+    try {
+      const data = await api.get("/account-access");
+      const accounts = (data.eligibleUsers || []).map((username) => ({ username }));
+      const form = await dialogConfirm({ title: "Compartilhar tudo", eyebrow: "COMPARTILHAMENTO", confirmLabel: "Salvar acesso", content: '<p class="muted">Quem você marcar verá todos os seus arquivos e pastas, inclusive os que você enviar depois. Desmarque para retirar.</p><div class="access-list">' + userAccessRows(accounts, data.users) + '</div>' + groupAccessRows(data.groups, data.groupIds) });
+      if (!form) return;
+      await api.put("/account-access", chosenAccess(form, accounts));
+      await loadFiles();
+      ui.toast("Compartilhamento da conta atualizado.", "success");
     } catch (error) { reportError(error); }
   }
 
@@ -726,16 +753,10 @@
   async function editFileAccess(name, folderId) {
     try {
       const data = await api.get(api.query("/file-access", { name, folderId }));
-      const content = '<p class="muted">Responsável: ' + esc(data.owner || "—") + (data.inherited ? ' · Permissões herdadas da pasta' : '') + '</p><label class="access-public"><input type="checkbox" name="public"' + (data.public ? " checked" : "") + '> Acesso para quem pode abrir esta pasta</label><p class="muted">A pasta continua controlando quem pode ver o arquivo. Com esta opção ligada e sem acessos individuais, o arquivo herda as permissões da pasta.</p><div class="access-list">' + userAccessRows(data.eligibleUsers, data.users) + '</div>';
+      const content = '<p class="muted">Responsável: ' + esc(data.owner || "—") + (data.inherited ? ' · Permissões herdadas da pasta' : '') + '</p><label class="access-public"><input type="checkbox" name="public"' + (data.public ? " checked" : "") + '> Usar também o compartilhamento da pasta</label><p class="muted">' + (!folderId || folderId === "root" ? "A raiz não é compartilhada: sem marcar ninguém abaixo, só você vê o arquivo." : "Quem a pasta alcança também vê o arquivo.") + ' Contas e grupos marcados abaixo têm acesso por si.</p><div class="access-list">' + userAccessRows(data.eligibleUsers, data.users) + '</div>' + groupAccessRows(data.groups, data.groupIds);
       const form = await dialogConfirm({ title: "Permissões do arquivo", eyebrow: "ACESSO AO ARQUIVO", confirmLabel: "Salvar permissões", content });
       if (!form) return;
-      const read = new Set(form.getAll("read").map(String));
-      const edit = new Set(form.getAll("edit").map(String));
-      const users = {};
-      (data.eligibleUsers || []).forEach((user) => {
-        if (read.has(user.username) || edit.has(user.username)) users[user.username] = { read: read.has(user.username), edit: edit.has(user.username) };
-      });
-      await api.put("/file-access", { name, folderId, public: form.get("public") === "on", users });
+      await api.put("/file-access", { name, folderId, public: form.get("public") === "on", ...chosenAccess(form, data.eligibleUsers) });
       ui.toast("Permissões do arquivo atualizadas.", "success");
     } catch (error) { reportError(error); }
   }
@@ -1285,11 +1306,14 @@
     }, true);
   }
 
-  async function approve(name, yes, folderId) {
+  async function approve(name, yes, folderId, approvalId = "") {
     const verb = yes ? "Aprovar" : "Rejeitar";
-    await confirmThen(verb + " envio?", '<p>Confirma ' + verb.toLowerCase() + ' o arquivo <strong>' + esc(name) + '</strong>?</p>', async () => {
+    const label = name || "envio privado";
+    await confirmThen(verb + " envio?", '<p>Confirma ' + verb.toLowerCase() + ' o <strong>' + esc(label) + '</strong>?</p>', async () => {
       try {
-        const path = api.query("/" + (yes ? "approve" : "reject") + "/" + encodeURIComponent(name), { folderId });
+        const path = approvalId
+          ? "/pending/" + encodeURIComponent(approvalId) + (yes ? "/approve" : "/reject")
+          : api.query("/" + (yes ? "approve" : "reject") + "/" + encodeURIComponent(name), { folderId });
         const result = await api.post(path, {});
         let message;
         let tone = "success";
@@ -1338,12 +1362,12 @@
   }
 
   async function emptyTrash() {
-    const form = await dialogConfirm({ title: "Esvaziar toda a lixeira?", eyebrow: "AÇÃO IRREVERSÍVEL", confirmLabel: "Excluir itens", danger: true, content: '<p>Todos os itens visíveis serão excluídos permanentemente.</p><label class="field-row"><span>Digite DELETE para confirmar</span><input class="field" name="confirmation" autocomplete="off" required></label>' });
+    const form = await dialogConfirm({ title: "Esvaziar itens acess\u00edveis da lixeira?", eyebrow: "AÇÃO IRREVERSÍVEL", confirmLabel: "Excluir itens", danger: true, content: '<p>Todos os itens da lixeira que voc\u00ea pode acessar ser\u00e3o exclu\u00eddos permanentemente.</p><label class="field-row"><span>Digite DELETE para confirmar</span><input class="field" name="confirmation" autocomplete="off" required></label>' });
     if (!form || form.get("confirmation") !== "DELETE") {
       if (form) ui.toast("A confirmação não corresponde.", "error");
       return;
     }
-    try { await api.delete("/trash", { json: { confirmation: "DELETE" } }); ui.toast("Lixeira esvaziada.", "success"); await loadRoute(); }
+    try { await api.delete("/trash", { json: { confirmation: "DELETE" } }); ui.toast("Itens acess\u00edveis exclu\u00eddos permanentemente.", "success"); await loadRoute(); }
     catch (error) { reportError(error); }
   }
 
@@ -1353,6 +1377,7 @@
     const action = button.dataset.action;
     const name = button.dataset.name || "";
     const id = button.dataset.id || "";
+    const approvalId = button.dataset.approval || "";
     const folderId = button.dataset.folder || state.folderId;
     if (uploadInProgress && ["create-folder", "select-folder", "rename-folder", "folder-access", "folder-expiration", "delete-folder"].includes(action)) {
       return ui.toast("Aguarde o envio terminar antes de alterar ou trocar de pasta.", "error");
@@ -1367,6 +1392,7 @@
       return ui.toast("Aguarde o envio terminar antes de continuar com outras ações.", "error");
     }
     if (action === "create-folder") return createFolder();
+    if (action === "account-access") return editAccountAccess();
     if (action === "manage-public-shares") return managePublicShares();
     if (action === "focus-upload") { document.getElementById("upload-panel")?.scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("upload-files")?.click(); return; }
     if (action === "select-folder") { state.folderId = id; state.search = {}; return loadFiles(); }
@@ -1392,8 +1418,8 @@
       return;
     }
     if (action === "delete-file") return moveFileToTrash(name, folderId);
-    if (action === "approve-file") return approve(name, true, folderId);
-    if (action === "reject-file") return approve(name, false, folderId);
+    if (action === "approve-file") return approve(name, true, folderId, approvalId);
+    if (action === "reject-file") return approve(name, false, folderId, approvalId);
     if (action === "copy-share-link") {
       const input = document.getElementById("share-link-value");
       try {

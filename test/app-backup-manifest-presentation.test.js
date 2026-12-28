@@ -155,6 +155,7 @@ function deferred() {
 async function directViewFixture() {
   const clicks = [];
   const requests = [];
+  const downloads = [];
   const scrolls = [];
   const element = () => ({
     hidden: false,
@@ -198,6 +199,10 @@ async function directViewFixture() {
       requests.push({ id: match[1], ...request });
       return request.promise;
     },
+    download(route, filename) {
+      downloads.push({ route, filename });
+      return Promise.resolve();
+    },
   };
   const window = {
     RootarkApi: api,
@@ -229,7 +234,7 @@ async function directViewFixture() {
     const button = { dataset: { action, backupIndex: String(index) } };
     return clicks[0]({ target: { closest: () => button } });
   }
-  return { panel, content, requests, scrolls, click };
+  return { panel, content, requests, downloads, scrolls, bodyMarkup: body.innerHTML, click };
 }
 
 const payload = (name) => ({ title: "Synthetic " + name });
@@ -303,4 +308,15 @@ test("ordinary failure remains visible and reopening replaces it with loading an
   requests[1].resolve(payload("B"));
   await b;
   assert.equal(content.textContent, displayed("B"));
+});
+
+test("backup history does not render a whole-instance download control", async () => {
+  const { bodyMarkup } = await directViewFixture();
+  assert.doesNotMatch(bodyMarkup, /data-action="download-backup"/);
+});
+
+test("a stale backup download action cannot call the archive endpoint", async () => {
+  const { click, downloads } = await directViewFixture();
+  await click("download-backup", 0);
+  assert.deepEqual(downloads, []);
 });

@@ -260,7 +260,7 @@ test("login: account disabled or password changed while bcrypt.compare is in fli
 
 function adminHarness(users, onCompare) {
   const harness = createHarness(users, { onCompare });
-  const reset = (actorName, targetName) => harness.call("/users/:username/2fa/reset", { password: RANDOM_TEST_PASSWORD_2 }, `10.209.0.${++counter}`, {
+  const reset = (actorName, targetName, proof = {}) => harness.call("/users/:username/2fa/reset", { password: RANDOM_TEST_PASSWORD_2, ...proof }, `10.209.0.${++counter}`, {
     user: { username: actorName, role: users.find((u) => u.username === actorName).role, sessionVersion: 0 },
     params: { username: targetName },
   });
@@ -292,11 +292,15 @@ test("2FA reset: target promoted to admin during reauthentication by a non-admin
 
 test("2FA reset still succeeds when nothing changes during reauthentication", async () => {
   await withEnv({ TOTP_POLICY: "optional" }, async () => {
-    const users = [mkUser("mgr203c", "user", { manageUsers: true }), mkUser("target203c", "user")];
-    users[1].totpEnabled = true; users[1].totpRecoveryHashes = ["x"];
-    const { reset } = adminHarness(users);
-    assert.equal((await reset("mgr203c", "target203c")).code, 200);
-    assert.equal(users[1].totpEnabled, false);
+    const users = [mkUser("mgr203c", "user", { manageUsers: true })];
+    const { harness, reset } = adminHarness(users);
+    const recovery = generateRecoveryCodes(1);
+    users[0].totpEnabled = true;
+    users[0].totpSecret = encryptSecret(generateSecret(), harness.key, "Root.ark/TOTP/mgr203c");
+    users[0].totpRecoveryHashes = recovery.hashes;
+    assert.equal((await reset("mgr203c", "mgr203c", { code: recovery.codes[0] })).code, 200);
+    assert.equal(users[0].totpEnabled, false);
+    assert.equal(users[0].sessionVersion, 1);
   });
 });
 

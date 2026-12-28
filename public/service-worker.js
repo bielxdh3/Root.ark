@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "rootark-public-shell-v29";
+const CACHE_NAME = "rootark-public-shell-v31";
 const SHELL_ASSETS = [
   "/",
   "/index.html",

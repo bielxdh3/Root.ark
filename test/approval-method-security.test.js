@@ -74,9 +74,9 @@ test("approval, rejection, and trash actions reject legacy GET without mutation 
   fs.writeFileSync(path.join(uploadsDir, "trash.txt"), "trash fixture\n");
   const pendingFile = path.join(dataDir, "pending-uploads.json");
   fs.writeFileSync(pendingFile, JSON.stringify({
-    "root/approve.txt": { folderId: "root", fileName: "approve.txt", uploadedBy: "submitter" },
-    "root/reject.txt": { folderId: "root", fileName: "reject.txt", uploadedBy: "submitter" },
-    "root/legacy-pending.txt": { folderId: "root", fileName: "legacy-pending.txt", uploadedBy: "admin" },
+    "root/approve.txt": { folderId: "root", fileName: "approve.txt", uploadedBy: "submitter", approvalId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+    "root/reject.txt": { folderId: "root", fileName: "reject.txt", uploadedBy: "submitter", approvalId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
+    "root/legacy-pending.txt": { folderId: "root", fileName: "legacy-pending.txt", uploadedBy: "admin", approvalId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" },
   }));
   const pendingUploadsBeforeGets = JSON.parse(fs.readFileSync(pendingFile, "utf8"));
   const pendingTrashId = "45454545-4545-4545-8545-454545454545";
@@ -159,7 +159,7 @@ test("approval, rejection, and trash actions reject legacy GET without mutation 
   assert.equal(noCsrf.status, 403);
   assert.equal(fs.existsSync(path.join(tempDir, "approve.txt")), true);
 
-  const approved = await request(port, "/approve/approve.txt", { method: "POST", headers: postHeaders });
+  const approved = await request(port, "/pending/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/approve", { method: "POST", headers: postHeaders });
   assert.equal(approved.status, 200, approved.body);
   assert.equal(fs.existsSync(path.join(tempDir, "approve.txt")), false);
   assert.equal(fs.existsSync(path.join(uploadsDir, "approve.txt")), true);
@@ -168,7 +168,7 @@ test("approval, rejection, and trash actions reject legacy GET without mutation 
   assert.equal(retiredDeletion.metadata.remoteDeletion.state, "cancelled");
   assert.equal(retiredDeletion.metadata.remoteDeletion.cancellationReason, "replacement_active");
 
-  const rejected = await request(port, "/reject/reject.txt", { method: "POST", headers: postHeaders });
+  const rejected = await request(port, "/pending/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/reject", { method: "POST", headers: postHeaders });
   assert.equal(rejected.status, 200, rejected.body);
   assert.equal(fs.existsSync(path.join(tempDir, "reject.txt")), false);
   const trashed = await request(port, "/delete/trash.txt", { method: "POST", headers: postHeaders });
@@ -267,7 +267,7 @@ test("local-storage GET version history and pending listing do not initialize or
   fs.writeFileSync(compressedPath, compressedBytes);
   const pendingUploadsPath = path.join(dataDir, "pending-uploads.json");
   const pendingUploadsBeforeGet = JSON.stringify({
-    "root/legacy-pending.txt": { folderId: "root", fileName: "legacy-pending.txt", uploadedBy: "admin" },
+    "root/legacy-pending.txt": { folderId: "root", fileName: "legacy-pending.txt", uploadedBy: "admin", approvalId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" },
   });
   fs.writeFileSync(pendingUploadsPath, pendingUploadsBeforeGet);
   const pending = await request(port, "/pending?folderId=root", { headers: { cookie: session.cookie, origin: "https://attacker.invalid" } });

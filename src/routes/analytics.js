@@ -12,7 +12,7 @@ function registerAnalyticsRoutes(app, context) {
   } = context;
 
   app.get("/analytics/summary", authenticate, requireAnalyticsAccess, (req, res) => {
-    res.json(getAnalyticsSummary());
+    res.json(getAnalyticsSummary(req.user?.username));
   });
 
   app.get("/analytics/uploads-by-month", authenticate, requireAnalyticsAccess, (req, res) => {
@@ -32,11 +32,11 @@ function registerAnalyticsRoutes(app, context) {
   });
 
   app.get("/analytics/downloads-by-file", authenticate, requireAnalyticsAccess, (req, res) => {
-    res.json(getMostDownloadedFiles(req.query.limit));
+    res.json(getMostDownloadedFiles(req.query.limit, req.user?.username));
   });
 
   app.get("/analytics/recent", authenticate, requireAnalyticsAccess, (req, res) => {
-    res.json(getRecentAnalyticsEvents(req.query.limit));
+    res.json(getRecentAnalyticsEvents(req.query.limit, req.user?.username));
   });
 }
 

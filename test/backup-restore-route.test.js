@@ -380,9 +380,10 @@ test("backup restore reports a sanitized 503 when authorization cleanup is pendi
   assert.doesNotMatch(JSON.stringify(auditEvents), /private cleanup failure|EIO/i);
 });
 
-test("backup HEAD metadata checks do not create download audit events", async () => {
+test("whole-instance archive downloads are denied for GET and HEAD", async () => {
   let downloadHandler;
   const auditEvents = [];
+  let lookupCalls = 0;
   registerBackupRoutes({
     get(route, ...handlers) {
       if (route === "/backups/:id/download") downloadHandler = handlers.at(-1);
@@ -393,7 +394,7 @@ test("backup HEAD metadata checks do not create download audit events", async ()
     auditLog(...event) { auditEvents.push(event); },
     authenticate() {},
     backupService: {
-      getBackupOrThrow(id) { return { backup: { id, filename: "fixture.zip" }, archivePath: "/fixture.zip" }; },
+      getBackupOrThrow(id) { lookupCalls += 1; return { backup: { id, filename: "fixture.zip" }, archivePath: "/fixture.zip" }; },
     },
     getAuditActor() { return { username: "fixture-manager" }; },
     requireBackupAccess() {},
@@ -402,11 +403,22 @@ test("backup HEAD metadata checks do not create download audit events", async ()
     waitForRequestQuiescence: async () => true,
   });
 
-  const response = { download(path, filename) { this.downloaded = { path, filename }; } };
-  await downloadHandler({ method: "HEAD", params: { id: "fixture-id" } }, response);
-  assert.deepEqual(auditEvents, [], "HEAD inspects the resource without claiming that bytes were downloaded");
-  await downloadHandler({ method: "GET", params: { id: "fixture-id" } }, response);
-  assert.equal(auditEvents.filter((event) => event[0] === "backup.downloaded").length, 1, "GET still records backup downloads");
+  for (const method of ["HEAD", "GET"]) {
+    const response = {
+      statusCode: null,
+      headers: {},
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      set(name, value) { this.headers[name.toLowerCase()] = value; return this; },
+      json(body) { this.body = body; return this; },
+    };
+    await downloadHandler({ method, params: { id: "fixture-id" } }, response);
+    assert.equal(response.statusCode, 403);
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.deepEqual(response.body, { error: "Download de backup integral indisponivel pelo aplicativo." });
+  }
+  assert.equal(lookupCalls, 0, "denial happens before opening the whole-instance archive");
+  assert.equal(auditEvents.filter((event) => event[0] === "backup.download.blocked").length, 2);
 });
 
 test("backup route failures return generic server errors and retain sanitized diagnostics", async () => {
@@ -446,7 +458,6 @@ test("backup route failures return generic server errors and retain sanitized di
 
   const requests = [
     ["POST", "/backups", { body: {}, user: { username: "fixture-manager" } }, 500, "Não foi possível criar o backup."],
-    ["GET", "/backups/:id/download", { method: "GET", params: { id: "fixture-id" } }, 500, "Nao foi possivel baixar o backup."],
     ["GET", "/backups/:id/manifest", { params: { id: "fixture-id" } }, 503, "Nao foi possivel carregar o manifesto do backup."],
     ["POST", "/backups/:id/restore", { params: { id: "fixture-id" }, body: { confirmation: "RESTORE" }, user: { username: "fixture-manager" } }, 500, "Nao foi possivel restaurar o backup."],
     ["DELETE", "/backups/:id", { params: { id: "fixture-id" } }, 500, "Nao foi possivel excluir o backup."],
@@ -550,7 +561,6 @@ test("backup lookup client failures retain their existing route statuses", async
   });
 
   for (const [route, request, expectedStatus] of [
-    ["/backups/:id/download", { method: "GET", params: { id: "fixture-id" } }, 404],
     ["/backups/:id/manifest", { params: { id: "fixture-id" } }, 400],
     ["/backups/:id", { params: { id: "fixture-id" } }, 400],
   ]) {
@@ -566,38 +576,40 @@ test("backup lookup client failures retain their existing route statuses", async
   }
 });
 
-test("issue 392 F045 uses allowlisted text for backup client errors", async () => {
-  let downloadHandler;
+test("issue 392 F045 keeps backup manifest client errors allowlisted", async () => {
+  let manifestHandler;
   const internalPath = "C:\\private-runtime\\data\\backup.zip";
   const failure = Object.assign(new Error(`Backup nao encontrado while reading ${internalPath}`), {
     code: "BACKUP_NOT_FOUND",
   });
   registerBackupRoutes({
     get(route, ...routeHandlers) {
-      if (route === "/backups/:id/download") downloadHandler = routeHandlers.at(-1);
+      if (route === "/backups/:id/manifest") manifestHandler = routeHandlers.at(-1);
     },
     post() {},
     delete() {},
   }, {
     auditLog() {},
     authenticate() {},
-    backupService: { getBackupOrThrow() { throw failure; } },
+    backupService: {},
     getAuditActor() { return { username: "fixture-manager" }; },
     requireBackupAccess() {},
     restoreRequestBudget: testRestoreRequestBudget,
-    restoreService: {},
+    restoreService: { async getBackupManifest() { throw failure; } },
     waitForRequestQuiescence: async () => true,
   });
 
   const response = {
     statusCode: null,
     body: null,
+    headers: {},
     status(code) { this.statusCode = code; return this; },
+    set(name, value) { this.headers[name.toLowerCase()] = value; return this; },
     json(body) { this.body = body; return this; },
   };
-  await downloadHandler({ method: "GET", params: { id: "fixture-id" } }, response);
+  await manifestHandler({ method: "GET", params: { id: "fixture-id" } }, response);
 
-  assert.equal(response.statusCode, 404);
+  assert.equal(response.statusCode, 400);
   assert.deepEqual(response.body, { error: "Backup nao encontrado" });
   assert.equal(JSON.stringify(response.body).includes(internalPath), false);
 });

@@ -10,9 +10,12 @@ const originalCwd = process.cwd();
 const runtime = createPrivateAuthorityFixture("rootark-trash-route-");
 process.chdir(runtime);
 process.env.DB_ENABLED = "false";
+process.env.ROOTARK_ZK10_SYNC_CUTOVER_STRICT = "0";
 
 const trashRepository = require("../repositories/trashRepository");
 const trashService = require("../services/trashService");
+const { isZk10LegacyBackupStrict } = require("../src/services/zk10LegacyBackupDeny");
+assert.equal(isZk10LegacyBackupStrict(), false, "remote deletion state tests run with the strict external authority gate disabled");
 const { isTrashOwner } = require("../services/trashOwnerBinding");
 const registerTrashRoutes = require("../src/routes/trash");
 
@@ -24,6 +27,8 @@ let restoreSession = { username: "tester", role: "admin", permissions: { manageT
 let nextLifecycleGate = null;
 let onCloudList = () => {};
 let missingFolders = new Set();
+let canSeeTrashItemForTest = () => true;
+let bulkTrashDeleteCalls = [];
 const app = {
   get(route, ...handlers) { routes[`GET ${route}`] = handlers.at(-1); },
   post(route, ...handlers) { routes[`POST ${route}`] = handlers.at(-1); },
@@ -36,6 +41,7 @@ registerTrashRoutes(app, {
   authenticate() {},
   broadcastDataChanged(...event) { broadcasts.push(event); },
   canManageTrash() { return true; },
+  canSeeTrashItem(req, trashItem) { return canSeeTrashItemForTest(req, trashItem); },
   revalidateTrashManageAccess(_req, res) {
     if (trashManagerStillAuthorized) return true;
     res.status(403).json({ error: "Permissao negada: manageTrash" });
@@ -52,7 +58,7 @@ registerTrashRoutes(app, {
   canRestoreTrashItem(req, trashItem) {
     return Boolean(req.user?.permissions?.manageTrash) || isTrashOwner(req.user, trashItem);
   },
-  deleteCloudTrashItem: async () => true,
+  deleteCloudTrashItem: async (trashItem) => { bulkTrashDeleteCalls.push(trashItem.id); return true; },
   deleteCloudTrashItemLater() {},
   ensureFolderDirectories() { return {}; },
   getAuditActor() { return { username: "tester", role: "admin" }; },
@@ -221,6 +227,26 @@ test("DELETE /trash stops its batch when manager authorization is revoked while 
   assert.equal(res.result.status, 403);
   assert.equal(trashRepository.getTrashItem(firstId).status, "trashed");
   assert.equal(trashRepository.getTrashItem(secondId).status, "trashed");
+});
+
+test("DELETE /trash processes only items the manager can see", async () => {
+  const privateId = require("node:crypto").randomUUID();
+  const visibleId = require("node:crypto").randomUUID();
+  item(privateId, { deletedBy: "alice" });
+  item(visibleId);
+  trashManagerStillAuthorized = true;
+  canSeeTrashItemForTest = (_req, trashItem) => trashItem.id === visibleId;
+  bulkTrashDeleteCalls = [];
+  const res = response();
+  try {
+    await routes["DELETE /trash"]({ ...request("unused"), body: { confirmation: "DELETE" } }, res);
+  } finally {
+    canSeeTrashItemForTest = () => true;
+    trashManagerStillAuthorized = true;
+  }
+  assert.deepEqual(bulkTrashDeleteCalls, [visibleId]);
+  assert.ok(trashRepository.getTrashItem(privateId), "the caller cannot purge an item outside its visible trash");
+  assert.equal(res.result.status, undefined);
 });
 
 test("POST /trash/:id/restore uses current permissions after waiting for the lifecycle lock", async () => {

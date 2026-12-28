@@ -590,6 +590,9 @@ function registerAuthRoutes(app, context) {
       auditResetFailure("target_not_found");
       return sensitiveAuthResponse(res).status(404).json({ error: "Usuario nao encontrado" });
     }
+    if (req.params.username !== req.user.username) {
+      return forbid({ error: "Nao e permitido redefinir o 2FA de outra conta pelo aplicativo" });
+    }
     if (user.role === "admin" && req.user.role !== "admin") {
       return forbid({ error: "Somente administradores podem alterar administradores" });
     }

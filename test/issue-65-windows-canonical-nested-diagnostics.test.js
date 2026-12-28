@@ -15,8 +15,14 @@ test("nested TAP failure retains bounded indentation and location evidence witho
   tracker.accept(`# Subtest: ${sensitiveName}`);
   tracker.accept(`    not ok 2 - ${sensitiveName}`);
   tracker.accept(`      location: 'C:\\private\\hidden\\${nestedPath.replaceAll("/", "\\")}:14:3'`);
+  tracker.accept("      stack: |");
+  tracker.accept(`        AssertionError: ${sensitiveName}`);
+  tracker.accept(`            at TestContext.<anonymous> (C:\\private\\hidden\\${nestedPath.replaceAll("/", "\\")}:19:5)`);
   tracker.accept("      failureType: 'testCodeFailure'");
   tracker.accept("      code: 'ERR_ASSERTION'");
+  tracker.accept("      expected: 200");
+  tracker.accept("      actual: 429");
+  tracker.accept("      operator: 'strictEqual'");
   assert.match(tracker.safeSummary(), /nestedPending=1/);
   tracker.accept("    ok 3 - subsequent nested test");
   tracker.accept("ok 1 - top-level completed");
@@ -31,8 +37,11 @@ test("nested TAP failure retains bounded indentation and location evidence witho
   assert.match(summary, new RegExp(`lastNestedFailureSha256=${hash(sensitiveName)}`));
   assert.match(messages.join("\n"), new RegExp(`nameSha256=${hash(sensitiveName)}`));
   assert.match(messages.join("\n"), new RegExp(`testPathSha256=${hash(nestedPath)}`));
+  assert.match(messages.join("\n"), /locationLine=14/);
+  assert.match(messages.join("\n"), /assertionLine=19/);
+  assert.match(messages.join("\n"), /expectedStatus=200 actualStatus=429/);
   assert.match(messages.join("\n"), /code=ERR_ASSERTION/);
-  assert.doesNotMatch(summary + messages.join("\n"), /NEVER_PRINT|hidden|C:\\private|secret=|nested C:/);
+  assert.doesNotMatch(summary + messages.join("\n"), /NEVER_PRINT|hidden|C:\\private|secret=|nested C:|:14:3|:19:5/);
 });
 
 test("nested failure pending transitions on a new result and finish, without altering top-level status", () => {

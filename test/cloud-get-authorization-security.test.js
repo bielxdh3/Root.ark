@@ -342,12 +342,14 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   fs.writeFileSync(path.join(directory, "uploads", "version-primary.txt"), "authorized version primary fixture");
   fs.writeFileSync(path.join(directory, "uploads", "Case-Orphan.TXT"), "stale mixed-case orphan cache");
   OBJECTS.set("rootark/uploads/root/restore-orphan.txt", Buffer.from("post-backup provider bytes"));
+  OBJECTS.set("rootark/uploads/root/restore-orphan-theirs.txt", Buffer.from("another account's post-backup bytes"));
   const orphanStatePath = path.join(dataDir, ".rootark-restore-provider-orphans-state.json");
   fs.writeFileSync(path.join(dataDir, ".rootark-restore-provider-orphans.json"), JSON.stringify({
     version: 1,
     providerInventory: { state: "known" },
     objects: [
       { area: "uploads", folderId: "root", name: "restore-orphan.txt" },
+      { area: "uploads", folderId: "root", name: "restore-orphan-theirs.txt" },
       { area: "uploads", folderId: "root", name: "version-primary.txt.v1" },
       { area: "uploads", folderId: "root", name: "Case-Orphan.TXT" },
     ],
@@ -366,6 +368,13 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   ]));
   fs.writeFileSync(path.join(dataDir, "file-permissions.json"), JSON.stringify({
     "root/private.txt": { public: false, owner: "owner", users: {} },
+    // Issue #472: without a recorded owner only account managers read a file.
+    "root/legacy.v9": { public: false, owner: "owner", users: { viewer: { read: true, edit: false } } },
+    "root/private.txt.v8": { public: false, owner: "owner", users: { viewer: { read: true, edit: false } } },
+    "root/encrypted.txt": { public: false, owner: "owner", users: { viewer: { read: true, edit: false } } },
+    "root/share-download-race.txt": { public: false, owner: "owner", users: { viewer: { read: true, edit: false } } },
+    "root/version-race.txt": { public: false, owner: "owner", users: { viewer: { read: true, edit: false } } },
+    "root/token-race.txt": { public: false, owner: "owner", users: { viewer: { read: true, edit: false } } },
     "root/revoke-download.txt": { public: false, owner: "owner", users: { viewer: { read: true, edit: false } } },
     "root/file-access-session-revocation.txt": { public: false, owner: "owner", users: {} },
     "root/share-session-revocation.txt": { public: false, owner: "owner", users: {} },
@@ -382,6 +391,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     "root/webdav-session-revocation.txt": { public: false, owner: "owner", users: { viewer: { read: true, edit: false } } },
     "root/webdav-listfiles-revocation.txt": { public: false, owner: "owner", users: { viewer: { read: true, edit: false } } },
     "root/webdav-acl-revocation.txt": { public: false, owner: "owner", users: { viewer: { read: true, edit: false } } },
+    "root/editor-owned.txt": { public: false, owner: "editor", users: {} },
     "root/session-target.txt": { public: false, owner: "owner", users: { editor: { read: true, edit: true } } },
     "root/orphan-private.txt": { public: false, owner: "owner", users: {} },
     "root/public.txt": { public: true, owner: "viewer", users: {} },
@@ -393,12 +403,14 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     [`root/${providerOnlyWebDavName}`]: { public: false, owner: "viewer", users: {} },
     "root/notes.v2": { public: false, owner: "viewer", users: {} },
     "root/private.txt.v7": { public: false, owner: "viewer", users: {} },
+    "root/restore-orphan-theirs.txt": { public: false, owner: "viewer", users: {} },
+    "root/case-orphan.txt": { public: false, owner: "viewer", users: {} },
     "root/denied.v2": { public: false, owner: "owner", users: {} },
     "root/cloud-limit.txt": { public: false, owner: "cache-limiter", users: {} },
     "root/cloud-open-token-limit.txt": { public: false, owner: "cache-limiter", users: {} },
     "root/local-limit.txt": { public: false, owner: "cache-limiter", users: {} },
     "root/restore-limit.txt": { public: false, owner: "restore-limiter", users: {} },
-    "root/version-primary.txt": { public: false, owner: "viewer", users: { viewer: { read: true, edit: true } } },
+    "root/version-primary.txt": { public: false, owner: "owner", users: { viewer: { read: true, edit: true } } },
     "root/cloud-only-version-init.txt": { public: false, owner: "viewer", users: { viewer: { read: true, edit: true } } },
     "root/restore-race.txt": { public: false, owner: "viewer", users: { viewer: { read: true, edit: true } } },
     "root/issued-token-race.txt": { public: false, owner: "viewer", users: { viewer: { read: true, edit: false } } },
@@ -481,6 +493,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     providerInventory: { state: "known" },
     objects: [
       { area: "uploads", folderId: "root", name: "restore-orphan.txt" },
+      { area: "uploads", folderId: "root", name: "restore-orphan-theirs.txt" },
       { area: "uploads", folderId: "root", name: "version-primary.txt.v1" },
       { area: "uploads", folderId: "root", name: "Case-Orphan.TXT" },
       { area: "temp", folderId: "root", name: "restore-orphan-pending.txt" },
@@ -752,12 +765,12 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.equal(pendingOrphan?.availability, "recovery_required");
   const pendingOrphanPreview = await request(port, "/preview/text/pending/restore-orphan-pending.txt?folderId=root", { headers: { cookie } });
   assert.equal(pendingOrphanPreview.status, 409, pendingOrphanPreview.body);
-  const pendingOrphanApproval = await mutateAsOwner("/approve/restore-orphan-pending.txt?folderId=root", "POST", {});
+  const pendingOrphanApproval = await mutateAsOwner(`/pending/${pendingOrphan.approvalId}/approve`, "POST", {});
   assert.equal(pendingOrphanApproval.status, 409, pendingOrphanApproval.body);
   assert.equal(fs.readFileSync(path.join(directory, "temp", "restore-orphan-pending.txt"), "utf8"), "stale local pending cache", "approval does not promote stale cached bytes");
   assert.equal(fs.existsSync(path.join(directory, "uploads", "restore-orphan-pending.txt")), false);
   assert.equal(cloud.getObjects.includes("rootark/temp/root/restore-orphan-pending.txt"), false, "preview and approval do not hydrate a suppressed temp object");
-  const pendingOrphanReject = await mutateAsOwner("/reject/restore-orphan-pending.txt?folderId=root", "POST", {});
+  const pendingOrphanReject = await mutateAsOwner(`/pending/${pendingOrphan.approvalId}/reject`, "POST", {});
   assert.ok([200, 202].includes(pendingOrphanReject.status), pendingOrphanReject.body);
   assert.equal(fs.existsSync(path.join(directory, "temp", "restore-orphan-pending.txt")), false, "authorized rejection cleans stale local cache without fetching provider bytes");
   assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(path.join(dataDir, "pending-uploads.json"), "utf8")), "root/restore-orphan-pending.txt"), false, "authorized rejection removes stale metadata explicitly");
@@ -781,9 +794,11 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   const list = await request(port, "/list", { headers: { cookie, referer: "https://attacker.invalid/" } });
   assert.equal(list.status, 200, list.body);
   assert.equal(JSON.parse(list.body).some((file) => file.name === "restore-orphan.txt"), false, "persisted restore orphans remain hidden after server restart");
-  const expectedVisibleNames = ["ambiguous-orphan.v1", "budget.v2", providerOnlyWebDavName, "cloud-only-version-init.txt", "encrypted.txt", "legacy.v9", "notes.v2", "private.txt.v7", "private.txt.v8", "public.txt", "share-download-race.txt", "version-primary.txt", "webdav-acl-revocation.txt", "webdav-listfiles-revocation.txt", "webdav-session-revocation.txt"];
+  const expectedVisibleNames = ["budget.v2", providerOnlyWebDavName, "cloud-only-version-init.txt", "encrypted.txt", "legacy.v9", "notes.v2", "private.txt.v7", "private.txt.v8", "public.txt", "share-download-race.txt", "version-primary.txt", "webdav-acl-revocation.txt", "webdav-listfiles-revocation.txt", "webdav-session-revocation.txt"];
   if (process.platform !== "win32") expectedVisibleNames.push("case-orphan.txt");
   assert.deepEqual(JSON.parse(list.body).map((file) => file.name).sort(), expectedVisibleNames.sort());
+  const managerList = await request(port, "/list", { headers: { cookie: ownerCookie } });
+  assert.equal(JSON.parse(managerList.body).some((file) => file.name === "ambiguous-orphan.v1"), true, "a suffix-named file without a recorded owner is listed only to account managers");
   assert.equal(cloud.getObjects.length, providerGetsBeforeList, "listing reads provider metadata without materializing file bytes");
   assert.equal(fs.existsSync(path.join(directory, "uploads", "budget.v2")), false, "ordinary cloud file is visible before hydration");
   OBJECTS.set("rootark/uploads/root/revoke-download.txt", Buffer.from("download access revocation fixture"));
@@ -801,6 +816,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   OBJECTS.set("rootark/uploads/root/revoke-version-token.txt.v1", Buffer.from("version token history revocation fixture"));
   OBJECTS.set("rootark/uploads/root/revoke-encrypted.txt", Buffer.from("encrypted download revocation fixture"));
   OBJECTS.set("rootark/uploads/root/revoke-webdav.txt", Buffer.from("WebDAV access revocation fixture"));
+  OBJECTS.set("rootark/uploads/root/editor-owned.txt", Buffer.from("file access GET session fixture"));
   OBJECTS.set("rootark/uploads/root/session-target.txt", Buffer.from("session revocation fixture"));
 
   const ordinaryCloudFile = await request(port, "/files/budget.v2", { headers: sameOriginFileHeaders(cookie) });
@@ -826,6 +842,8 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   assert.equal(cloud.getObjects.includes("rootark/uploads/root/restore-orphan.txt"), true, "manager review may hydrate the reviewed provider orphan");
   const managerOrphanOpenAnonymous = await request(port, managerOrphanUrl);
   assert.notEqual(managerOrphanOpenAnonymous.status, 200, "a manager review token must not become an anonymous bearer link");
+  const theirOrphanToken = await mutateAsOwner("/file-open-token", "POST", { name: "restore-orphan-theirs.txt" });
+  assert.equal(theirOrphanToken.status, 403, "a restore orphan of another account stays closed to managers");
   const restoreOrphanSearch = await request(port, "/files/search?q=restore-orphan", { headers: { cookie } });
   assert.equal(restoreOrphanSearch.status, 200, restoreOrphanSearch.body);
   assert.deepEqual(JSON.parse(restoreOrphanSearch.body), [], "search uses the same restore-orphan visibility boundary");
@@ -1509,15 +1527,18 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     folderId,
     name: "folder-acl-race.txt",
     public: false,
-    users: { viewer: { read: true } },
+    users: { "cache-limiter": { read: true } },
   });
   await folderFileAccessGate.started;
-  const removeViewerFromFolder = await mutateAsOwner(`/folders/${folderId}/access`, "PUT", { users: {} });
-  assert.equal(removeViewerFromFolder.status, 200, removeViewerFromFolder.body);
+  // Issue #472: folder access no longer limits who a file is shared with; the
+  // account itself must still exist when the grant is persisted.
+  const usersBeforeRemoval = fs.readFileSync(webDavUsersPath, "utf8");
+  fs.writeFileSync(webDavUsersPath, JSON.stringify(JSON.parse(usersBeforeRemoval).filter((user) => user.username !== "cache-limiter")));
   folderFileAccessGate.release();
-  const staleFolderGrant = await folderFileAccess;
-  assert.equal(staleFolderGrant.status, 400, staleFolderGrant.body);
-  assert.equal(fs.readFileSync(filePermissionsPath, "utf8"), filePermissionsBeforeFolderAccessChange, "file ACL is not persisted for a target removed from folder eligibility during listing");
+  const staleAccountGrant = await folderFileAccess;
+  fs.writeFileSync(webDavUsersPath, usersBeforeRemoval);
+  assert.equal(staleAccountGrant.status, 400, staleAccountGrant.body);
+  assert.equal(fs.readFileSync(filePermissionsPath, "utf8"), filePermissionsBeforeFolderAccessChange, "file ACL is not persisted for an account removed during listing");
 
   async function assertFreshSessionBeforeMutationPersistence(requestPath, method, payload, gate, statePath) {
     const stateBefore = fs.readFileSync(statePath, "utf8");
@@ -1688,7 +1709,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
   const temporaryGate = cloud.blockList("rootark/uploads/root/");
   const expirationsPath = path.join(dataDir, "file-expirations.json");
   const expirationsBeforeStaleSession = fs.readFileSync(expirationsPath, "utf8");
-  const pendingAccessRead = request(port, "/file-access?name=session-target.txt", { headers: { cookie: editorCookie } });
+  const pendingAccessRead = request(port, "/file-access?name=editor-owned.txt", { headers: { cookie: editorCookie } });
   const pendingTemporaryUpdate = editorMutation("/file-temporary", "PUT", { name: "session-target.txt", durationAmount: 1, durationUnit: "hours" });
   await Promise.all([accessGate.started, temporaryGate.started]);
   const usersPath = path.join(dataDir, "users.local.json");

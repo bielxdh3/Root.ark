@@ -317,7 +317,7 @@ test("version and pending mutations serialize with cache hydration", { timeout: 
   const rollbackPolicyUploadName = "rollback-policy-clear.txt";
   const pendingRegistryPath = path.join(dataDir, "pending-uploads.json");
   const orphanReplacementPending = { fileName: orphanReplacementName, folderId: "root", uploadedBy: "limited", uploadedAt: "2026-10-01T00:00:00.000Z" };
-  const priorFailedUploadPending = { fileName: failedUploadName, folderId: "root", uploadedBy: "tester", uploadedAt: "2026-10-01T00:00:00.000Z", versionComment: "preserve pending" };
+  const priorFailedUploadPending = { fileName: failedUploadName, folderId: "root", uploadedBy: "tester", uploadedAt: "2026-10-01T00:00:00.000Z", versionComment: "preserve pending", approvalId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" };
   const priorFailedUploadEncryption = { originalFilename: "prior-encrypted-name.txt", fileName: failedUploadName, folderId: "root", encryptionLevel: "server-key", marker: "preserve encrypted metadata" };
   fs.writeFileSync(versionHistoryPath, JSON.stringify(initialHistory));
   fs.writeFileSync(versionReadMarker, "");
@@ -531,7 +531,7 @@ test("version and pending mutations serialize with cache hydration", { timeout: 
   assert.equal(cloud.deleteAttemptCount(approvalProviderKey), approvalDeleteAttempts, "restart cancellation detects the local replacement before provider deletion");
 
   fs.writeFileSync(failApprovalHistorySave, "fail once");
-  const failedReplacementApproval = await mutate(`/approve/${approveSaveFailureName}?folderId=root`, "POST");
+  const failedReplacementApproval = await mutateAsLimited(`/approve/${approveSaveFailureName}?folderId=root`, "POST");
   const replacementPending = JSON.parse(fs.readFileSync(pendingRegistryPath, "utf8"))[`root/${approveSaveFailureName}`];
   const replacementHistory = JSON.parse(fs.readFileSync(versionHistoryPath, "utf8"))[`root/${approveSaveFailureName}`];
   assert.equal(failedReplacementApproval.status, 500);
@@ -542,7 +542,7 @@ test("version and pending mutations serialize with cache hydration", { timeout: 
   assert.deepEqual(replacementHistory, initialHistory[`root/${approveSaveFailureName}`]);
 
   fs.writeFileSync(failApprovalHistorySave, "fail once");
-  const failedInitialApproval = await mutate(`/approve/${approveInitialSaveFailureName}?folderId=root`, "POST");
+  const failedInitialApproval = await mutateAsLimited(`/approve/${approveInitialSaveFailureName}?folderId=root`, "POST");
   const initialPending = JSON.parse(fs.readFileSync(pendingRegistryPath, "utf8"))[`root/${approveInitialSaveFailureName}`];
   const historyAfterInitialApproval = JSON.parse(fs.readFileSync(versionHistoryPath, "utf8"));
   assert.equal(failedInitialApproval.status, 500);
@@ -633,7 +633,7 @@ test("version and pending mutations serialize with cache hydration", { timeout: 
 
   const failedReplacementQueuePath = path.join(cloudUploadQueueDirectory, `${crypto.createHash("sha256").update(`root\0${approveSaveFailureName}`).digest("hex")}.json`);
   assert.equal(fs.existsSync(failedReplacementQueuePath), false, "a failed local version transaction removes the staged provider intent");
-  const successfulReplacementApproval = await mutate(`/approve/${approveSaveFailureName}?folderId=root`, "POST");
+  const successfulReplacementApproval = await mutateAsLimited(`/approve/${approveSaveFailureName}?folderId=root`, "POST");
   assert.equal(successfulReplacementApproval.status, 202, successfulReplacementApproval.body);
   assert.equal(JSON.parse(successfulReplacementApproval.body).cloudSyncPending, true);
   const replacementCurrentKey = `rootark/uploads/root/${approveSaveFailureName}`;
@@ -652,7 +652,7 @@ test("version and pending mutations serialize with cache hydration", { timeout: 
   const orphanReplacementKey = `rootark/uploads/root/${orphanReplacementName}`;
   const orphanReplacementQueuePath = path.join(cloudUploadQueueDirectory, `${crypto.createHash("sha256").update(`root\0${orphanReplacementName}`).digest("hex")}.json`);
   cloud.failNextUploads(orphanReplacementKey, 1);
-  const orphanReplacementApproval = await mutate(`/approve/${orphanReplacementName}?folderId=root`, "POST");
+  const orphanReplacementApproval = await mutateAsLimited(`/approve/${orphanReplacementName}?folderId=root`, "POST");
   assert.equal(orphanReplacementApproval.status, 202, orphanReplacementApproval.body);
   assert.equal(JSON.parse(orphanReplacementApproval.body).cloudSyncPending, true, "approval reports its durable provider reconciliation");
   assert.equal(fs.existsSync(orphanReplacementQueuePath), true, "provider intent is durable before approval responds");

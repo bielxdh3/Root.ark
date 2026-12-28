@@ -733,9 +733,9 @@ test("backup recovery stays blocked after an in-flight action returns a structur
   const source = fs.readFileSync(path.join(__dirname, "..", "public", "client", "rootark-management.js"), "utf8");
   for (const page of ["admin.html", "audit.html", "backups.html", "dashboard.html"]) {
     const html = fs.readFileSync(path.join(__dirname, "..", "public", page), "utf8");
-    assert.match(html, new RegExp(`rootark-management\\.js\\?v=20`));
+    assert.match(html, new RegExp(`rootark-management\\.js\\?v=21`));
   }
-  assert.match(fs.readFileSync(path.join(__dirname, "..", "public", "service-worker.js"), "utf8"), /rootark-public-shell-v29/);
+  assert.match(fs.readFileSync(path.join(__dirname, "..", "public", "service-worker.js"), "utf8"), /rootark-public-shell-v31/);
   const listeners = new Map();
   const buttons = [{ disabled: false }, { disabled: false }, { disabled: false }];
   const target = {
@@ -925,13 +925,13 @@ test("service worker caches only the public shell and bypasses protected paths",
       return cacheValue("network:" + pathname);
     },
   };
-  assert.match(source, /const CACHE_NAME = "rootark-public-shell-v29";/, "the capability share controls evict the previously cached shell");
+  assert.match(source, /const CACHE_NAME = "rootark-public-shell-v31";/, "the capability share controls evict the previously cached shell");
   const pageAssets = {
-    "index.html": [["rootark-api.js", 17], ["rootark-workspace.js", 22], ["rootark-ui.js", 17]],
-    "admin.html": [["rootark-api.js", 17], ["rootark-management.js", 20], ["rootark-ui.js", 17]],
-    "audit.html": [["rootark-api.js", 17], ["rootark-management.js", 20], ["rootark-ui.js", 17]],
-    "backups.html": [["rootark-api.js", 17], ["rootark-management.js", 20], ["rootark-ui.js", 17]],
-    "dashboard.html": [["rootark-api.js", 17], ["rootark-management.js", 20], ["rootark-ui.js", 17]],
+    "index.html": [["rootark-api.js", 17], ["rootark-workspace.js", 23], ["rootark-ui.js", 17]],
+    "admin.html": [["rootark-api.js", 17], ["rootark-management.js", 21], ["rootark-ui.js", 17]],
+    "audit.html": [["rootark-api.js", 17], ["rootark-management.js", 21], ["rootark-ui.js", 17]],
+    "backups.html": [["rootark-api.js", 17], ["rootark-management.js", 21], ["rootark-ui.js", 17]],
+    "dashboard.html": [["rootark-api.js", 17], ["rootark-management.js", 21], ["rootark-ui.js", 17]],
     "login.html": [["rootark-api.js", 17], ["rootark-login.js", 17]],
   };
   for (const [page, scripts] of Object.entries(pageAssets)) {
@@ -947,17 +947,17 @@ test("service worker caches only the public shell and bypasses protected paths",
   handlers.install({ waitUntil: (promise) => { installWait = promise; } });
   await installWait;
   assert.equal(skippedWaiting, 1, "a new worker must activate without waiting for old tabs to close");
-  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/"));
-  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-api.js"));
-  assert.equal(caches.get("rootark-public-shell-v29").has("https://rootark.test/login.html"), false);
-  assert.equal(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-login.js"), false);
-  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-workspace.js"));
-  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-bootstrap.js"));
-  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-protected-index.js"));
-  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-offline-queue.js"));
-  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-protected-session.js"));
-  assert.ok(caches.get("rootark-public-shell-v29").has("https://rootark.test/client/rootark-ui.js"));
-  assert.equal([...caches.get("rootark-public-shell-v29").keys()].some((asset) => /^https:\/\/rootark\.test\/(?:auth|api|files|preview|sync|encrypted|groups|folders)(?:\/|$)/i.test(new URL(asset).pathname)), false);
+  assert.ok(caches.get("rootark-public-shell-v31").has("https://rootark.test/"));
+  assert.ok(caches.get("rootark-public-shell-v31").has("https://rootark.test/client/rootark-api.js"));
+  assert.equal(caches.get("rootark-public-shell-v31").has("https://rootark.test/login.html"), false);
+  assert.equal(caches.get("rootark-public-shell-v31").has("https://rootark.test/client/rootark-login.js"), false);
+  assert.ok(caches.get("rootark-public-shell-v31").has("https://rootark.test/client/rootark-workspace.js"));
+  assert.ok(caches.get("rootark-public-shell-v31").has("https://rootark.test/client/rootark-bootstrap.js"));
+  assert.ok(caches.get("rootark-public-shell-v31").has("https://rootark.test/client/rootark-protected-index.js"));
+  assert.ok(caches.get("rootark-public-shell-v31").has("https://rootark.test/client/rootark-offline-queue.js"));
+  assert.ok(caches.get("rootark-public-shell-v31").has("https://rootark.test/client/rootark-protected-session.js"));
+  assert.ok(caches.get("rootark-public-shell-v31").has("https://rootark.test/client/rootark-ui.js"));
+  assert.equal([...caches.get("rootark-public-shell-v31").keys()].some((asset) => /^https:\/\/rootark\.test\/(?:auth|api|files|preview|sync|encrypted|groups|folders)(?:\/|$)/i.test(new URL(asset).pathname)), false);
   for (const requestPath of ["/login.html?returnTo=%2Ffiles", "/client/rootark-login.js?v=17"]) {
     let fetchResponse;
     handlers.fetch({ request: { method: "GET", url: "https://rootark.test" + requestPath }, respondWith: (promise) => { fetchResponse = promise; } });
@@ -974,7 +974,7 @@ test("service worker caches only the public shell and bypasses protected paths",
   let activateWait;
   handlers.activate({ waitUntil: (promise) => { activateWait = promise; } });
   await activateWait;
-  assert.deepEqual([...caches.keys()], ["rootark-public-shell-v29"], "activation must evict the v28 and older shell caches");
+  assert.deepEqual([...caches.keys()], ["rootark-public-shell-v31"], "activation must evict the v28 and older shell caches");
   assert.equal(claimedClients, 1, "new worker must claim already open pages");
   const shellPages = ["index.html", "login.html", "dashboard.html", "audit.html", "admin.html", "backups.html"];
   const versionedAssets = [...new Set(shellPages.flatMap((page) => {
@@ -985,7 +985,7 @@ test("service worker caches only the public shell and bypasses protected paths",
     let response;
     handlers.fetch({ request: { method: "GET", url: "https://rootark.test" + asset }, respondWith: (promise) => { response = promise; } });
     const canonicalUrl = new URL(asset, "https://rootark.test");
-    const publicShellCache = caches.get("rootark-public-shell-v29");
+    const publicShellCache = caches.get("rootark-public-shell-v31");
     if (!publicShellCache.has(canonicalUrl.origin + canonicalUrl.pathname)) {
       // A script or stylesheet referenced by a page is not automatically
       // public-shell material. In particular, the opt-in authenticated ZK
@@ -1012,13 +1012,13 @@ test("service worker caches only the public shell and bypasses protected paths",
 test("groups require manageUsers, persist atomically, and add folder membership access", async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "rootark-phase13-groups-"));
   const events = [];
-  const users = [{ username: "admin", role: "admin" }, { username: "alice", role: "user" }, { username: "bob", role: "user" }];
+  const users = [{ username: "admin", role: "admin" }, { username: "alice", role: "user" }, { username: "bob", role: "user" }, { username: "carol", role: "user" }];
   const folders = [{ id: "folder-1", createdBy: "owner", users: { bob: { read: true } }, groupIds: [] }];
   const app = express();
   app.use(express.json());
   const authenticate = (req, _res, next) => { req.user = users.find((user) => user.username === req.headers["x-user"]) || users[1]; next(); };
   const requirePermission = (permission) => (req, res, next) => req.user.role === "admin" || req.user.permissions?.[permission] ? next() : res.status(403).json({ error: `Permissao negada: ${permission}` });
-  const route = registerGroupRoutes({ app, authenticate, requirePermission, loadUsers: () => users, loadFolders: () => folders, saveFolders: (next) => folders.splice(0, folders.length, ...next), auditLog: (...args) => events.push(args), getAuditActor: () => ({ username: "admin" }), storagePath: path.join(dir, "groups.json") });
+  const route = registerGroupRoutes({ app, authenticate, requirePermission, loadUsers: () => users, loadFolders: () => folders, isGroupUsedForSharing: (groupId) => folders.some((folder) => folder.groupIds?.includes(groupId)), saveFolders: (next) => folders.splice(0, folders.length, ...next), auditLog: (...args) => events.push(args), getAuditActor: () => ({ username: "admin" }), storagePath: path.join(dir, "groups.json") });
   const server = await new Promise((resolve) => { const value = app.listen(0, "127.0.0.1", () => resolve(value)); });
   t.after(async () => { await new Promise((resolve) => server.close(resolve)); await fsp.rm(dir, { recursive: true, force: true }); });
   const port = server.address().port;
@@ -1031,20 +1031,32 @@ test("groups require manageUsers, persist atomically, and add folder membership 
   assert.equal(JSON.stringify(created.body).includes("password"), false);
   assert.equal(route.store.isMember("alice", [group.id]), true);
   assert.equal(isGroupMember(route.store, "alice", [group.id]), true);
+  const unsharedAdd = json({ username: "bob" });
+  assert.equal((await request(port, `/groups/${group.id}/members`, { method: "POST", headers: { "x-user": "admin", "content-type": "application/json", "content-length": unsharedAdd.length }, body: unsharedAdd })).status, 201);
   folders[0].groupIds = [group.id];
+  assert.deepEqual(route.store.get(group.id).members, ["alice", "bob"]);
   assert.equal(route.store.isMember("alice", folders[0].groupIds), true);
   const persisted = new AtomicGroupsStore(path.join(dir, "groups.json"));
   assert.equal(persisted.get(group.id).name, "docs");
-  const sharing = new GroupKeySharing({ groupId: group.id, members: ["alice"] });
+  const groupEpoch = route.store.get(group.id).keyEpoch;
+  const sharing = new GroupKeySharing({ groupId: group.id, members: ["alice", "bob"], epoch: groupEpoch });
   const cek = crypto.randomBytes(32);
   const cer = crypto.randomBytes(32);
-  const wrap = await sharing.wrapFor({ compartmentId: "private", epoch: 1, objectId: "object-1", versionId: "version-1", keyRef: "file-1", recipientId: "alice", deviceId: "device-a", cek, cer });
-  const manifestBody = json({ groupId: group.id, epoch: 1, wraps: [wrap] });
+  const wrap = await sharing.wrapFor({ compartmentId: "private", epoch: groupEpoch, objectId: "object-1", versionId: "version-1", keyRef: "file-1", recipientId: "alice", deviceId: "device-a", cek, cer });
+  const manifestBody = json({ groupId: group.id, epoch: groupEpoch, wraps: [wrap] });
   const manifest = await request(port, `/groups/${group.id}/key-manifest`, { method: "POST", headers: { "x-user": "admin", "content-type": "application/json", "content-length": manifestBody.length }, body: manifestBody });
   assert.equal(manifest.status, 201);
   assert.equal(JSON.stringify(await fsp.readFile(path.join(dir, "groups.json"), "utf8")).includes(cek.toString("base64")), false);
-  const changedMembers = json({ members: ["alice", "bob"] });
-  assert.equal((await request(port, `/groups/${group.id}/members`, { method: "PUT", headers: { "x-user": "admin", "content-type": "application/json", "content-length": changedMembers.length }, body: changedMembers })).status, 200);
+  const changedMembers = json({ members: ["alice", "bob", "carol"] });
+  assert.equal((await request(port, `/groups/${group.id}/members`, { method: "PUT", headers: { "x-user": "admin", "content-type": "application/json", "content-length": changedMembers.length }, body: changedMembers })).status, 403);
+  const changedGroup = json({ name: "docs", members: ["alice", "bob", "carol"] });
+  assert.equal((await request(port, `/groups/${group.id}`, { method: "PUT", headers: { "x-user": "admin", "content-type": "application/json", "content-length": changedGroup.length }, body: changedGroup })).status, 403);
+  const singleAdd = json({ username: "carol" });
+  assert.equal((await request(port, `/groups/${group.id}/members`, { method: "POST", headers: { "x-user": "admin", "content-type": "application/json", "content-length": singleAdd.length }, body: singleAdd })).status, 403);
+  assert.deepEqual(route.store.get(group.id).members, ["alice", "bob"]);
+  assert.equal(JSON.parse((await request(port, `/groups/${group.id}/key-manifest`, { headers: { "x-user": "admin" } })).body).wraps.length, 1);
+  const removedMembers = json({ members: ["alice"] });
+  assert.equal((await request(port, `/groups/${group.id}/members`, { method: "PUT", headers: { "x-user": "admin", "content-type": "application/json", "content-length": removedMembers.length }, body: removedMembers })).status, 200);
   assert.equal(JSON.parse((await request(port, `/groups/${group.id}/key-manifest`, { headers: { "x-user": "admin" } })).body).wraps.length, 0);
   assert.ok(events.some((entry) => entry[0] === "group.created"));
   route.store.state.groups[group.id].members = Array.from({ length: MAX_MEMBERS }, () => "alice");

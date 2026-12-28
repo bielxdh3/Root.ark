@@ -349,6 +349,7 @@ test("WebDAV Basic auth cannot bypass a required TOTP policy", { timeout: 20_000
   fs.mkdirSync(path.join(dir, "data"));
   fs.mkdirSync(path.join(dir, "uploads"));
   fs.writeFileSync(path.join(dir, "uploads", "source.txt"), "source");
+  fs.writeFileSync(path.join(dir, "data", "file-permissions.json"), JSON.stringify({ "root/source.txt": { owner: "user", public: false, users: {} } }));
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([
     { username: "admin", password: bcrypt.hashSync("admin-password", 10), role: "admin", permissions: {}, sessionVersion: 0 },
     { username: "user", password: bcrypt.hashSync("user-password", 10), role: "user", permissions: { listFiles: true }, sessionVersion: 0 },
@@ -368,6 +369,7 @@ test("WebDAV Basic auth rejects enrolled TOTP users under optional policy", { ti
   fs.mkdirSync(path.join(dir, "data"));
   fs.mkdirSync(path.join(dir, "uploads"));
   fs.writeFileSync(path.join(dir, "uploads", "source.txt"), "source");
+  fs.writeFileSync(path.join(dir, "data", "file-permissions.json"), JSON.stringify({ "root/source.txt": { owner: "unenrolled", public: false, users: {} } }));
   fs.writeFileSync(path.join(dir, "data", "users.json"), JSON.stringify([
     { username: "enrolled", password: bcrypt.hashSync("enrolled-password", 10), role: "user", totpEnabled: true, permissions: { listFiles: true }, sessionVersion: 0 },
     { username: "unenrolled", password: bcrypt.hashSync("unenrolled-password", 10), role: "user", permissions: { listFiles: true }, sessionVersion: 0 },

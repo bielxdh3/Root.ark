@@ -59,7 +59,7 @@ async function fixture(t, strict) {
     { id: "root", name: "Root", createdBy: "alice", allowedUsers: [], isRoot: true },
   ]));
   fs.writeFileSync(path.join(data, "file-permissions.json"), JSON.stringify({
-    [`root/${FILE_NAME}`]: { public: true, owner: "bob", users: {} },
+    [`root/${FILE_NAME}`]: { public: true, owner: strict ? "bob" : "alice", users: {} },
   }));
   const shareToken = crypto.randomBytes(24).toString("hex");
   fs.writeFileSync(path.join(data, "public-links.json"), JSON.stringify({

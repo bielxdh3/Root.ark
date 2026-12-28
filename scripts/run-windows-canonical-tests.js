@@ -268,6 +268,15 @@ function createTapProgressRecorder(write) {
     const file = /(?:^|[\\/]+)test[\\/]+([A-Za-z0-9._-]{1,160}\.test\.js):\d+:\d+$/.exec(location);
     return file ? hash(`test/${file[1]}`) : "none";
   };
+  const fileLocationLine = (location) => {
+    const file = /(?:^|[\\/]+)test[\\/]+[A-Za-z0-9._-]{1,160}\.test\.js:(\d+):\d+$/.exec(location);
+    return file ? Number(file[1]) : null;
+  };
+  const fileStackLocationLine = (frame, expectedPathHash) => {
+    const file = /(?:^|[\\/]+)test[\\/]+([A-Za-z0-9._-]{1,160}\.test\.js):(\d+):\d+\)?$/.exec(frame.trim());
+    if (!file || hash(`test/${file[1]}`) !== expectedPathHash) return null;
+    return Number(file[2]);
+  };
   // Node TAP quotes Windows locations with doubled backslashes, but prints
   // stack frames with ordinary separators. Match the complete source path
   // in memory, not merely its basename. Do not guess case or resolve aliases.
@@ -282,7 +291,12 @@ function createTapProgressRecorder(write) {
       nestedFailurePaths.set(nestedPending.pathHash, (nestedFailurePaths.get(nestedPending.pathHash) || 0) + 1);
     }
     if (nestedDetailed < 8) {
-      write(`FAIL nested detail depth=${nestedPending.depth} index=${nestedPending.index} nameSha256=${nestedPending.nameHash} testPathSha256=${nestedPending.pathHash} failureType=${nestedPending.failureType} code=${nestedPending.code}`);
+      const location = nestedPending.locationLine === null ? "" : ` locationLine=${nestedPending.locationLine}`;
+      const assertion = nestedPending.assertionLine === null ? "" : ` assertionLine=${nestedPending.assertionLine}`;
+      const statusComparison = nestedPending.operator === "strictEqual"
+        && nestedPending.expectedStatus !== null && nestedPending.actualStatus !== null
+        ? ` expectedStatus=${nestedPending.expectedStatus} actualStatus=${nestedPending.actualStatus}` : "";
+      write(`FAIL nested detail depth=${nestedPending.depth} index=${nestedPending.index} nameSha256=${nestedPending.nameHash} testPathSha256=${nestedPending.pathHash} failureType=${nestedPending.failureType} code=${nestedPending.code}${location}${assertion}${statusComparison}`);
       nestedDetailed++;
     }
     nestedPending = null;
@@ -467,7 +481,9 @@ function createTapProgressRecorder(write) {
             state.nestedFailures++;
             state.lastNestedFailureHash = hash(nestedResult[4]);
             nestedPending = { depth, index: nestedResult[3], nameHash: state.lastNestedFailureHash,
-              pathHash: "none", failureType: "unknown", code: "unknown" };
+              pathHash: "none", locationLine: null, assertionLine: null, stackOpen: false,
+              failureType: "unknown", code: "unknown", operator: null,
+              expectedStatus: null, actualStatus: null };
           }
         }
       }
@@ -503,13 +519,29 @@ function createTapProgressRecorder(write) {
       }
       if (nestedPending && !nestedResult) {
         const detail = line.slice(nestedPending.depth + 2);
+        const detailIndent = line.length - line.trimStart().length;
+        const detailBaseIndent = nestedPending.depth + 2;
+        if (nestedPending.stackOpen && detailIndent <= detailBaseIndent) nestedPending.stackOpen = false;
+        if (nestedPending.stackOpen && detailIndent > detailBaseIndent && nestedPending.assertionLine === null) {
+          nestedPending.assertionLine = fileStackLocationLine(line, nestedPending.pathHash);
+        }
         if (line.startsWith(" ".repeat(nestedPending.depth + 2))) {
           const location = /^location: ['"](.{1,2048})['"]$/.exec(detail);
-          if (location) nestedPending.pathHash = fileLocation(location[1]);
+          if (location) {
+            nestedPending.pathHash = fileLocation(location[1]);
+            if (nestedPending.pathHash !== "none") nestedPending.locationLine = fileLocationLine(location[1]);
+          }
+          if (/^stack: \|[-+]?$/.test(detail) && nestedPending.pathHash !== "none") nestedPending.stackOpen = true;
           const kind = /^failureType: '([A-Za-z]{1,40})'$/.exec(detail);
           if (kind && SAFE_FAILURE_TYPES.has(kind[1])) nestedPending.failureType = kind[1];
           const code = /^code: '([A-Z0-9_]{1,40})'$/.exec(detail);
           if (code && SAFE_CODES.has(code[1])) nestedPending.code = code[1];
+          const operator = /^operator: '([A-Za-z]{1,40})'$/.exec(detail);
+          if (operator && operator[1] === "strictEqual") nestedPending.operator = operator[1];
+          const expectedStatus = /^expected: ([1-5]\d{2})$/.exec(detail);
+          if (expectedStatus) nestedPending.expectedStatus = Number(expectedStatus[1]);
+          const actualStatus = /^actual: ([1-5]\d{2})$/.exec(detail);
+          if (actualStatus) nestedPending.actualStatus = Number(actualStatus[1]);
         }
       }
       if (pending) {
@@ -911,6 +943,8 @@ function run() {
       tracker.finish();
       process.exitCode = 1;
       writeFailureDiagnostic(`FAIL Windows canonical runner exited before child close: exit=${exitCode} TAPresults=${tracker.state.results} failures=${tracker.state.failures} ${tracker.safeSummary()} ${childProgress.safeSummary()}`);
+    } else if (exitCode !== 0) {
+      writeFailureDiagnostic(`FAIL Windows canonical runner final exit code=${exitCode} suiteReported=1 ${tracker.safeSummary()} ${childProgress.safeSummary()}`);
     }
   });
 

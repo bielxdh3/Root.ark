@@ -128,8 +128,8 @@ async function createHarness(t, { folders = [], items = [], autoCleanup = false,
 }
 
 test("folder trash lifecycle preserves bytes, authorization, restore, and containment", { timeout: 30_000 }, async (t) => {
-  const folder = (id, owner = "owner") => ({ id, name: id, createdBy: owner, users: { manager: { read: true } }, allowedUsers: ["manager"] });
-  const harness = await createHarness(t, { folders: [folder("folder-life"), folder("folder-permanent"), folder("folder-denied", "ordinary")] });
+  const folder = (id, owner = "owner") => ({ id, name: id, createdBy: owner, users: { manager: { read: true }, ...(owner === "manager" ? { owner: { read: true, edit: true } } : {}) }, allowedUsers: ["manager"] });
+  const harness = await createHarness(t, { folders: [folder("folder-life"), folder("folder-permanent", "manager"), folder("folder-denied", "ordinary")] });
   const { dir, port, password } = harness;
   const owner = await login(port, "owner", password);
   const ordinary = await login(port, "ordinary", password);
@@ -155,7 +155,7 @@ test("folder trash lifecycle preserves bytes, authorization, restore, and contai
   const ownerItems = JSON.parse((await request(port, "/trash", { headers: { cookie: owner.cookie } })).body).items;
   const managerItems = JSON.parse((await request(port, "/trash", { headers: { cookie: manager.cookie } })).body).items;
   assert.equal(ownerItems.some((item) => item.id === movedItem.id), true);
-  assert.equal(managerItems.some((item) => item.id === movedItem.id), true);
+  assert.equal(managerItems.some((item) => item.id === movedItem.id), false, "issue #472: a trash manager does not see another account's folder");
 
   const deniedSource = write(path.join(dir, "uploads", "folder-denied", "keep.txt"), "keep");
   const deniedBefore = [state(deniedSource), state(trashJson), state(trashRoot), state(path.join(dir, "data", "folders.json"))];
@@ -184,7 +184,7 @@ test("folder trash lifecycle preserves bytes, authorization, restore, and contai
   const sentinel = write(path.join(dir, "data", "outside-folder-sentinel.txt"), "outside");
   const tamperedId = crypto.randomUUID();
   const entries = readJson(trashJson);
-  entries.push({ id: tamperedId, itemType: "folder", originalFolderId: "tampered-folder", originalFolderName: "tampered", originalFileName: "tampered", deletedBy: "owner", deletedAt: new Date().toISOString(), sizeBytes: 7, trashPath: "../outside-folder-sentinel.txt", metadata: {}, restoreMetadata: { folder: folder("tampered-folder") }, status: "trashed" });
+  entries.push({ id: tamperedId, itemType: "folder", originalFolderId: "tampered-folder", originalFolderName: "tampered", originalFileName: "tampered", deletedBy: "owner", deletedAt: new Date().toISOString(), sizeBytes: 7, trashPath: "../outside-folder-sentinel.txt", metadata: {}, restoreMetadata: { folder: folder("tampered-folder", "manager") }, status: "trashed" });
   fs.writeFileSync(trashJson, JSON.stringify(entries, null, 2));
   const sentinelBefore = state(sentinel);
   const foldersBefore = state(path.join(dir, "data", "folders.json"));

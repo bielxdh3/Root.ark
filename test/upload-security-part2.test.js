@@ -21,13 +21,13 @@ test("authorized harmless multipart upload enters the selected folder pending ar
   assert.equal(result.message, "Upload enviado para aprovacao");
   assert.equal(result.fileName, "notes.txt");
   assert.equal(result.folderId, FOLDER_ID);
-  assert.deepEqual(pending(harness.dir)[`${FOLDER_ID}/notes.txt`], {
-    uploadedBy: "uploader",
-    uploadedAt: pending(harness.dir)[`${FOLDER_ID}/notes.txt`].uploadedAt,
-    versionComment: "",
-    compressedUpload: false,
-    folderId: FOLDER_ID,
-  });
+  const pendingEntry = pending(harness.dir)[`${FOLDER_ID}/notes.txt`];
+  assert.equal(pendingEntry.uploadedBy, "uploader");
+  assert.ok(Number.isFinite(Date.parse(pendingEntry.uploadedAt)));
+  assert.equal(pendingEntry.versionComment, "");
+  assert.equal(pendingEntry.compressedUpload, false);
+  assert.equal(pendingEntry.folderId, FOLDER_ID);
+  assert.match(pendingEntry.approvalId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   assert.deepEqual(fs.readFileSync(path.join(harness.dir, "temp", FOLDER_ID, "notes.txt")), bytes);
   assert.deepEqual(quarantine(harness.dir).items, []);
   assert.deepEqual(fs.existsSync(harness.quarantineDir) ? fs.readdirSync(harness.quarantineDir) : [], []);
