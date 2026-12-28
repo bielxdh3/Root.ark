@@ -404,6 +404,7 @@ test("cloud-backed file routes authorize access and bound repeated metadata list
     "root/notes.v2": { public: false, owner: "viewer", users: {} },
     "root/private.txt.v7": { public: false, owner: "viewer", users: {} },
     "root/restore-orphan-theirs.txt": { public: false, owner: "viewer", users: {} },
+    "root/case-orphan.txt": { public: false, owner: "viewer", users: {} },
     "root/denied.v2": { public: false, owner: "owner", users: {} },
     "root/cloud-limit.txt": { public: false, owner: "cache-limiter", users: {} },
     "root/cloud-open-token-limit.txt": { public: false, owner: "cache-limiter", users: {} },

@@ -36,6 +36,7 @@ registerTrashRoutes(app, {
   authenticate() {},
   broadcastDataChanged(...event) { broadcasts.push(event); },
   canManageTrash() { return true; },
+  canSeeTrashItem() { return true; },
   revalidateTrashManageAccess(_req, res) {
     if (trashManagerStillAuthorized) return true;
     res.status(403).json({ error: "Permissao negada: manageTrash" });

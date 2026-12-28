@@ -54,8 +54,9 @@ async function startFixture(t, mode, extraEnv = {}) {
     { id: "root", name: "Root", createdBy: "tester", allowedUsers: [], isRoot: true },
   ]));
   fs.writeFileSync(path.join(dataDir, "file-permissions.json"), JSON.stringify({
-    [`root/${FILE_NAME}`]: { public: true, owner: "tester", users: {} },
-    [`root/${PNG_NAME}`]: { public: true, owner: "tester", users: {} },
+    // Issue #472: only the owner shares a file, so it belongs to the signed-in account.
+    [`root/${FILE_NAME}`]: { public: true, owner: mode === "sqlite" ? "admin" : "tester", users: {} },
+    [`root/${PNG_NAME}`]: { public: true, owner: mode === "sqlite" ? "admin" : "tester", users: {} },
   }));
 
   // A legacy link created before the permissions capability existed: no permissions field at all.

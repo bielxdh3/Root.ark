@@ -126,7 +126,7 @@ test("file trash lifecycle keeps authorization and paths inside a disposable run
   ]));
   fs.writeFileSync(path.join(sandbox, "data", "file-permissions.json"), JSON.stringify({
     [`${FOLDER_ID}/authorized.txt`]: { owner: "deleter", public: false, users: {} },
-    [`${FOLDER_ID}/permanent.txt`]: { owner: "deleter", public: false, users: {} },
+    [`${FOLDER_ID}/permanent.txt`]: { owner: "manager", public: false, users: { deleter: { read: true, edit: true } } },
   }));
   const port = await getUnusedPort();
   const child = spawn(process.execPath, [SERVER], {
@@ -188,10 +188,10 @@ test("file trash lifecycle keeps authorization and paths inside a disposable run
   const managerList = JSON.parse((await request(port, "/trash", { headers: { cookie: manager.cookie } })).body);
   assert.equal(deleterList.items.some((entry) => entry.id === item.id), true);
   assert.equal(viewerList.items.some((entry) => entry.id === item.id), false);
-  assert.equal(managerList.items.some((entry) => entry.id === item.id), true);
+  assert.equal(managerList.items.some((entry) => entry.id === item.id), false, "issue #472: a trash manager does not see another account's item");
   assert.equal(JSON.parse((await request(port, "/trash/summary", { headers: { cookie: deleter.cookie } })).body).sizeBytes, bytes.length);
   assert.equal(JSON.parse((await request(port, "/trash/summary", { headers: { cookie: viewer.cookie } })).body).count, 0);
-  assert.equal(JSON.parse((await request(port, "/trash/summary", { headers: { cookie: manager.cookie } })).body).sizeBytes, bytes.length);
+  assert.equal(JSON.parse((await request(port, "/trash/summary", { headers: { cookie: manager.cookie } })).body).count, 0);
 
   const restored = await request(port, `/trash/${item.id}/restore`, { method: "POST", headers: headers(port, deleter) });
   assert.equal(restored.status, 200, restored.body);

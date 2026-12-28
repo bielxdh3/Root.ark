@@ -6881,7 +6881,11 @@ function serializeTrashItemForUser(item) {
 // Who a trashed item belongs to, and who may therefore see it.
 function canSeeTrashItem(req, item) {
   const owner = item.restoreMetadata?.permissions?.owner || item.restoreMetadata?.folder?.createdBy;
-  if (owner && owner !== "sistema") return owner === req.user?.username || isTrashOwner(req.user, item) && item.itemType === "file";
+  if (owner && owner !== "sistema") {
+    // An item the owner deleted is bound to that account, not to whoever reuses the name.
+    if (item.deletedBy === owner) return isTrashOwner(req.user, item);
+    return owner === req.user?.username || isTrashOwner(req.user, item) && item.itemType === "file";
+  }
   return canManageTrash(req) || isTrashOwner(req.user, item);
 }
 
