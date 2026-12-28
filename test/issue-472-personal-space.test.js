@@ -307,15 +307,35 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     assert.equal((await alice("PUT", "/account-access", { users: {} })).status, 200);
   });
 
-  await t.test("administrators and user managers do not receive another account's explicit shares", async () => {
-    assert.equal((await alice("PUT", "/file-access", {
-      name: "alice.txt", public: false,
-      users: { "root-admin": { read: true }, manager: { read: true } },
-    })).status, 200);
+  await t.test("administrators and user managers are not offered or accepted as share recipients", async () => {
+    const fileAccess = JSON.parse((await alice("GET", "/file-access?name=alice.txt")).text);
+    const folderAccess = JSON.parse((await alice("GET", "/folders/fa/access")).text);
+    const accountAccess = JSON.parse((await alice("GET", "/account-access")).text);
+    for (const username of ["root-admin", "manager"]) {
+      assert.equal(fileAccess.eligibleUsers.some((user) => user.username === username), false);
+      assert.equal(folderAccess.eligibleUsers.some((user) => user.username === username), false);
+      assert.equal(accountAccess.eligibleUsers.includes(username), false);
+      assert.equal((await alice("PUT", "/file-access", {
+        name: "alice.txt", public: false, users: { [username]: { read: true } },
+      })).status, 400);
+      assert.equal((await alice("PUT", "/folders/fa/access", {
+        users: { [username]: { read: true } },
+      })).status, 400);
+      assert.equal((await alice("POST", "/folders", {
+        name: "blocked-" + username, users: { [username]: { read: true } },
+      })).status, 400);
+      assert.equal((await alice("PUT", "/account-access", {
+        users: { [username]: { read: true } },
+      })).status, 400);
+    }
     for (const who of [admin, manager]) {
       assert.ok([403, 404].includes((await who("GET", "/files/alice.txt")).status));
       assert.doesNotMatch((await who("GET", "/list")).text, /alice\.txt/);
     }
+    assert.equal((await alice("PUT", "/file-access", {
+      name: "alice.txt", public: false, users: { bob: { read: true } },
+    })).status, 200);
+    assert.equal((await bob("GET", "/files/alice.txt")).status, 200);
     assert.equal((await alice("PUT", "/file-access", { name: "alice.txt", public: false, users: {} })).status, 200);
   });
 
@@ -423,12 +443,15 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     assert.equal((await alice("PUT", "/account-access", { users: {} })).status, 200);
     assert.deepEqual(await bobSees(), nothing);
 
-    const created = await admin("POST", "/groups", { name: "team", members: ["bob"] });
+    const created = await admin("POST", "/groups", { name: "team", members: ["bob", "manager", "root-admin"] });
     assert.equal(created.status, 201);
     const body = JSON.parse(created.text);
     const groupId = body.id || body.group.id;
     assert.equal((await alice("PUT", "/account-access", { users: {}, groupIds: [groupId] })).status, 200);
     assert.deepEqual(await bobSees(), all);
+    for (const who of [admin, manager]) {
+      assert.ok([403, 404].includes((await who("GET", "/files/alice.txt")).status));
+    }
     assert.equal((await alice("PUT", "/account-access", { users: {}, groupIds: [] })).status, 200);
     assert.deepEqual(await bobSees(), nothing);
     assert.equal((await shareFile("alice.txt", "root", {}, [groupId])).status, 200);

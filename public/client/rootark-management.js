@@ -616,7 +616,7 @@
       body.innerHTML = backups.map((backup, index) => {
         const status = Object.prototype.hasOwnProperty.call(labels, backup.status) ? backup.status : "unknown";
         const badge = status === "success" || status === "completed" ? "badge-success" : status === "failed" ? "badge-danger" : status === "creating" || status === "running" ? "badge-warning" : "";
-        const actions = `<div class="row-actions"><button type="button" class="button button-quiet button-small" data-action="download-backup" data-backup-index="${index}">Baixar</button><button type="button" class="button button-quiet button-small" data-action="show-manifest" data-backup-index="${index}">Manifesto</button><button type="button" class="button button-primary button-small" data-action="restore-backup" data-backup-index="${index}">Restaurar</button><button type="button" class="button button-danger button-small" data-action="delete-backup" data-backup-index="${index}">Excluir</button></div>`;
+        const actions = `<div class="row-actions"><button type="button" class="button button-quiet button-small" data-action="show-manifest" data-backup-index="${index}">Manifesto</button><button type="button" class="button button-primary button-small" data-action="restore-backup" data-backup-index="${index}">Restaurar</button><button type="button" class="button button-danger button-small" data-action="delete-backup" data-backup-index="${index}">Excluir</button></div>`;
         return `<tr><td data-label="Criado em"><time datetime="${esc(backup.createdAt || "")}">${esc(ui.formatDate(backup.createdAt))}</time></td><td data-label="Tipo">${esc(backup.type || "—")}</td><td data-label="Estado"><span class="badge ${badge}">${esc(labels[backup.status] || backup.status || "Desconhecido")}</span></td><td data-label="Tamanho">${esc(ui.formatBytes(backup.sizeBytes))}</td><td data-label="Ações">${actions}</td></tr>`;
       }).join("");
     }
@@ -674,17 +674,6 @@
         return;
       }
       const backup = backups[Number(button.dataset.backupIndex)]; if (!backup) return;
-      if (action === "download-backup") {
-        button.disabled = true;
-        try { await api.download(`/backups/${encodeURIComponent(backup.id)}/download`, String(backup.filename || "rootark-backup.zip")); ui.toast("Download iniciado.", "success"); }
-        catch (error) {
-          const message = publicError(error, "Não foi possível baixar o backup.");
-          blockOnRestoreRecovery(error, message);
-          if (message) ui.toast(message, "error");
-        }
-        finally { button.disabled = recoveryBlocked; }
-        return;
-      }
       if (action === "show-manifest") {
         const generation = ++manifestGeneration;
         manifestPanel.hidden = false; manifestContent.textContent = "Carregando manifesto…";

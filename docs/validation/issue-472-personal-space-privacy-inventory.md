@@ -28,7 +28,7 @@ An account can read a file when it owns the file or receives a direct, folder, a
 
 ## Findings addressed in this candidate
 
-- Manager and administrator access through direct file, folder, account-wide, and group grants is denied for another account's content.
+- Administrators and `manageUsers` accounts are omitted from file, folder, and account-wide recipient lists, and direct grant requests return 400. Group grants still work for eligible members and do not confer content access on managers.
 - Shared-group membership expansion is denied after a group is used by an owner-approved file, folder, or account-wide share. Group removal still revokes access.
 - Pending names and previews are removed from the global approver view; opaque IDs support approvals and rejections without returning or recording the name.
 - Cross-account password and 2FA reset are denied. Recreated account names do not inherit a prior account's retained files.

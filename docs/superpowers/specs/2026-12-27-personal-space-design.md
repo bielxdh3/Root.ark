@@ -36,17 +36,8 @@ recorded owner stay with whoever manages access.
 | backup manifest response | file count, no paths |
 | sync v1 | already per account (unchanged) |
 
-## Known ways around it (need a change to an important function)
-1. The upload approval queue shows pending names and previews to approvers,
-   because every upload waits for approval.
-2. An administrator can reset another account's password or 2FA and sign in as it.
-3. Deleting an account and creating one with the same name inherits its files.
-4. A downloaded backup archive contains every upload.
-5. An administrator can add an account to a group that already has access.
+## Remaining operational behavior
 
-An account keeps its own trash across logout and credential changes. A name
-recreated later does not get it (`data/user-account-starts.local.json`); names
-recreated before that record existed cannot be told apart.
+Approvers can still see the number of opaque pending entries. Managers can still read backup metadata and the aggregate manifest count, inspect the administrative quarantine metadata, restore an instance backup, and manage ownerless records under the existing rules. These are operational surfaces; this candidate does not expose private file bytes or file/folder names through them except where the quarantine uploader is the viewer.
 
-`DELETE /trash` (empty all, `manageTrash`) still purges other accounts' items; it
-returns counts only.
+See the [route inventory](../../validation/issue-472-personal-space-privacy-inventory.md#remaining-behavior-and-validation) for the corresponding surface-by-surface gates.

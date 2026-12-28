@@ -19,6 +19,7 @@ test("issue #472: the sharing dialog and folder cards describe the private defau
   assert.doesNotMatch(source, /A pasta continua controlando quem pode ver o arquivo/);
   assert.match(source, /A raiz não é compartilhada/);
   assert.match(source, /folder\.shared \? 'Pasta compartilhada' : 'Pasta privada'/);
+  assert.match(source, /Administradores e gerentes n\u00e3o recebem acesso, mesmo quando pertencem a um grupo selecionado/);
 });
 
 test("issue #472: approver UI renders opaque pending items without filenames or previews", () => {

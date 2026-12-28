@@ -702,7 +702,7 @@
   function groupAccessRows(groups, selected) {
     if (!groups || !groups.length) return "";
     const chosen = new Set(selected || []);
-    return '<fieldset class="access-list"><legend>Grupos (somente leitura)</legend>' + groups.map((group) => '<label class="checkbox-row"><input type="checkbox" name="groupIds" value="' + esc(group.id) + '"' + (chosen.has(group.id) ? " checked" : "") + '> ' + esc(group.name) + '</label>').join("") + '</fieldset>';
+    return '<fieldset class="access-list"><legend>Grupos (somente leitura)</legend><p class="muted">Administradores e gerentes não recebem acesso, mesmo quando pertencem a um grupo selecionado.</p>' + groups.map((group) => '<label class="checkbox-row"><input type="checkbox" name="groupIds" value="' + esc(group.id) + '"' + (chosen.has(group.id) ? " checked" : "") + '> ' + esc(group.name) + '</label>').join("") + '</fieldset>';
   }
 
   function chosenAccess(form, eligibleUsers) {

@@ -1648,6 +1648,7 @@ const AUDIT_EVENTS = {
   "backup.created": { severity: "info" },
   "backup.failed": { severity: "error" },
   "backup.deleted": { severity: "warning" },
+  "backup.download.blocked": { severity: "warning" },
   "backup.downloaded": { severity: "info" },
   "backup.manifest.viewed": { severity: "info" },
   "backup.restore.started": { severity: "critical" },
@@ -3931,6 +3932,30 @@ function hasFolderAccess(req, folder, entries) {
 
 function canManageAccess(req) {
   return req.user?.role === "admin" || req.user?.permissions?.manageUsers;
+}
+
+function isShareRecipientEligible(user) {
+  return Boolean(user) && !canManageAccess({ user });
+}
+
+function getEligibleShareUsers(owner) {
+  return loadUsers().filter((user) => user.username !== owner && isShareRecipientEligible(user));
+}
+
+function getShareRecipientError(usernames, users = loadUsers()) {
+  const usersByName = new Map(users.map((user) => [user.username, user]));
+  const invalid = [];
+  let hasManager = false;
+  for (const rawName of usernames) {
+    const username = String(rawName || "").trim();
+    if (!username) continue;
+    const user = usersByName.get(username);
+    if (!user) invalid.push(username);
+    else if (!isShareRecipientEligible(user)) hasManager = true;
+  }
+  if (invalid.length) return `Usuarios invalidos: ${invalid.join(", ")}`;
+  if (hasManager) return "Administradores e gerentes nao podem receber compartilhamentos de outra conta";
+  return null;
 }
 
 function isRestoreProviderOrphanDenied(req, folderId, fileName) {
@@ -8304,7 +8329,7 @@ app.get("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
     users: normalizedEntry.users,
     groupIds: entry?.groupIds || [],
     groups: listShareGroups(),
-    eligibleUsers: loadUsers().map(toPublicUserRecord),
+    eligibleUsers: getEligibleShareUsers().map(toPublicUserRecord),
     allowedUsers: Object.entries(normalizedEntry.users)
       .filter(([, access]) => access.read || access.edit)
       .map(([username]) => username),
@@ -8337,7 +8362,6 @@ app.put("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
     return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
   }
 
-  const validUsernames = new Set(loadUsers().map((user) => user.username));
   const groupIds = normalizeFolderGroupIds(req.body.groupIds);
   if (groupIds === null) return res.status(400).json({ error: "Grupos invalidos" });
   const publicAccess = Boolean(req.body.public);
@@ -8347,29 +8371,19 @@ app.put("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
         username,
         { read: true, edit: false },
       ]));
+  const recipientError = getShareRecipientError(Object.keys(requestedUsers));
+  if (recipientError) return res.status(400).json({ error: recipientError });
   const userAccess = {};
-  const invalidUsers = [];
 
   for (const [username, access] of Object.entries(requestedUsers)) {
     const cleanUsername = String(username || "").trim();
     if (!cleanUsername) continue;
-
-    if (!validUsernames.has(cleanUsername)) {
-      invalidUsers.push(cleanUsername);
-      continue;
-    }
 
     const canEdit = Boolean(access?.edit);
     const canRead = Boolean(access?.read) || canEdit;
     if (canRead || canEdit) {
       userAccess[cleanUsername] = { read: canRead, edit: canEdit };
     }
-  }
-
-  if (invalidUsers.length) {
-    return res.status(400).json({
-      error: `Usuarios sem acesso a pasta ou invalidos: ${invalidUsers.join(", ")}`,
-    });
   }
 
   if (!await getListedFileDetails(currentFolder, name)) {
@@ -8381,11 +8395,8 @@ app.put("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
   if (!finalFolder || !hasFileEditAccess(req, finalFolder, name)) {
     return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
   }
-  const finalUsernames = new Set(loadUsers().map((user) => user.username));
-  const removedUsers = Object.keys(userAccess).filter((username) => !finalUsernames.has(username));
-  if (removedUsers.length) {
-    return res.status(400).json({ error: `Usuarios invalidos: ${removedUsers.join(", ")}` });
-  }
+  const finalRecipientError = getShareRecipientError(Object.keys(userAccess));
+  if (finalRecipientError) return res.status(400).json({ error: finalRecipientError });
   const entries = loadFilePermissions();
   const key = getFilePermissionKey(folder.id, name);
   const sharedGroupIds = groupIds === undefined ? entries[key]?.groupIds || [] : groupIds;
@@ -8438,7 +8449,7 @@ app.put("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
     owner: entries[key]?.owner || "sistema",
     public: publicAccess,
     users: userAccess,
-    eligibleUsers: loadUsers().map(toPublicUserRecord),
+    eligibleUsers: getEligibleShareUsers().map(toPublicUserRecord),
     allowedUsers: Object.keys(userAccess),
     inherited: publicAccess && !hasSpecificUsers,
   });
@@ -8893,7 +8904,7 @@ function getAccountAccessPayload(username) {
     users: share?.users || {},
     groupIds: share?.groupIds || [],
     groups: listShareGroups(),
-    eligibleUsers: loadUsers().map((user) => user.username).filter((name) => name !== username),
+    eligibleUsers: getEligibleShareUsers(username).map((user) => user.username),
   };
 }
 
@@ -8905,11 +8916,11 @@ app.put("/account-access", fileAccessRateLimit, authenticate, (req, res) => {
   const owner = req.user.username;
   const requested = req.body?.users;
   const groupIds = req.body?.groupIds === undefined ? [] : normalizeFolderGroupIds(req.body.groupIds);
-  const validUsernames = new Set(loadUsers().map((user) => user.username));
-  if (!requested || typeof requested !== "object" || Array.isArray(requested)
-    || Object.keys(requested).some((name) => !validUsernames.has(name))) {
+  if (!requested || typeof requested !== "object" || Array.isArray(requested)) {
     return res.status(400).json({ error: "Usuarios invalidos" });
   }
+  const recipientError = getShareRecipientError(Object.keys(requested).filter((name) => name !== owner));
+  if (recipientError) return res.status(400).json({ error: recipientError });
   if (groupIds === null) return res.status(400).json({ error: "Grupos invalidos" });
   // "sistema" marks files without an owner; an account with that name owns none of them.
   if (sameUsername(owner, "sistema")) return res.status(403).json({ error: "Conta sem arquivos proprios" });
@@ -8949,10 +8960,8 @@ app.post("/folders", authenticate, (req, res) => {
         username,
         { read: true, edit: false },
       ]));
-  const validUsernames = new Set(loadUsers().map((user) => user.username));
   const folderUsers = {};
   const groupIds = normalizeFolderGroupIds(req.body.groupIds);
-  const invalidUsers = [];
   const expiresAt = getTemporaryExpirationFromBody(req.body);
 
   if (!name) {
@@ -8967,24 +8976,18 @@ app.post("/folders", authenticate, (req, res) => {
     return res.status(400).json({ error: "Grupos invalidos" });
   }
 
+  const recipientError = getShareRecipientError(Object.keys(requestedUsers));
+  if (recipientError) return res.status(400).json({ error: recipientError });
+
   for (const [username, access] of Object.entries(requestedUsers)) {
     const cleanUsername = String(username || "").trim();
     if (!cleanUsername) continue;
-
-    if (!validUsernames.has(cleanUsername)) {
-      invalidUsers.push(cleanUsername);
-      continue;
-    }
 
     const canEdit = Boolean(access?.edit);
     const canRead = Boolean(access?.read) || canEdit;
     if (canRead || canEdit) {
       folderUsers[cleanUsername] = { read: canRead, edit: canEdit };
     }
-  }
-
-  if (invalidUsers.length) {
-    return res.status(400).json({ error: `Usuarios invalidos: ${invalidUsers.join(", ")}` });
   }
 
   const folders = loadFolders();
@@ -9036,7 +9039,7 @@ app.get("/folders/:id/access", authenticate, (req, res) => {
     users: normalized.users,
     groupIds: folder.groupIds || [],
     groups: listShareGroups(),
-    eligibleUsers: loadUsers().map(toPublicUserRecord),
+    eligibleUsers: getEligibleShareUsers().map(toPublicUserRecord),
   });
 });
 
@@ -9065,28 +9068,19 @@ app.put("/folders/:id/access", authenticate, (req, res) => {
         username,
         { read: true, edit: false },
       ]));
-  const validUsernames = new Set(loadUsers().map((user) => user.username));
   const folderUsers = {};
-  const invalidUsers = [];
+  const recipientError = getShareRecipientError(Object.keys(requestedUsers));
+  if (recipientError) return res.status(400).json({ error: recipientError });
 
   for (const [username, access] of Object.entries(requestedUsers)) {
     const cleanUsername = String(username || "").trim();
     if (!cleanUsername) continue;
-
-    if (!validUsernames.has(cleanUsername)) {
-      invalidUsers.push(cleanUsername);
-      continue;
-    }
 
     const canEdit = Boolean(access?.edit);
     const canRead = Boolean(access?.read) || canEdit;
     if (canRead || canEdit) {
       folderUsers[cleanUsername] = { read: canRead, edit: canEdit };
     }
-  }
-
-  if (invalidUsers.length) {
-    return res.status(400).json({ error: `Usuarios invalidos: ${invalidUsers.join(", ")}` });
   }
 
   folder.users = folderUsers;
