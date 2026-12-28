@@ -204,7 +204,7 @@ test("history hides other users' entries and folders the viewer cannot access", 
   const admin = await login(port, "admin", password);
   const adminView = await request(port, "/history", { headers: { cookie: admin.cookie } });
   assert.equal(adminView.status, 200);
-  assert.deepEqual(JSON.parse(adminView.body).items.map((entry) => entry.id).sort(), ["h1", "h2", "h3"]);
+  assert.deepEqual(JSON.parse(adminView.body).items.map((entry) => entry.id).sort(), ["h1", "h3"], "issue #472: an administrator does not see another account's history");
 });
 
 // ---------- Item 4: client search matches metadata values only ----------

@@ -437,9 +437,11 @@ async function startFixture(t, mode, extraEnv = {}, options = {}) {
   fs.writeFileSync(path.join(dataDir, "folders.json"), JSON.stringify([
     { id: "root", name: "Root", createdBy: "tester", allowedUsers: [], isRoot: true },
   ]));
+  // Issue #472: only the owner acts on a file, so it belongs to the signed-in account.
+  const fileOwner = mode === "sqlite" && !options.caseDistinctAccounts ? "admin" : "tester";
   fs.writeFileSync(path.join(dataDir, "file-permissions.json"), JSON.stringify({
-    [`root/${FILE_NAME}`]: { public: true, owner: "tester", users: {} },
-    [`root/${PNG_NAME}`]: { public: true, owner: "tester", users: {} },
+    [`root/${FILE_NAME}`]: { public: true, owner: fileOwner, users: {} },
+    [`root/${PNG_NAME}`]: { public: true, owner: fileOwner, users: {} },
   }));
 
   // A legacy link created before the permissions capability existed: no permissions field at all.
@@ -894,7 +896,11 @@ test("P2 SQLite: case-distinct ACL reader cannot decrypt owner-only user-key fil
   // remains a SECOND, owner-only authorization boundary.
   const acl = { name, folderId: "root", public: false,
     users: { TESTER: { read: true, edit: false } } };
-  const savedAcl = await authed("/file-access", acl, "PUT");
+  const aclBody = JSON.stringify(acl);
+  const savedAcl = await request(port, "/file-access", { method: "PUT", body: aclBody, headers: {
+    origin, cookie: owner.cookie, "x-csrf-token": owner.csrf,
+    "content-type": "application/json", "content-length": Buffer.byteLength(aclBody),
+  } });
   assert.equal(savedAcl.status, 200, savedAcl.body);
   assert.equal(JSON.parse(savedAcl.body).owner, "tester");
   const Database = require("better-sqlite3");
@@ -994,7 +1000,7 @@ test("P2 SQLite: distinct non-admin tester and TESTER cannot cross-read or edit 
   // Change ACL through the actual authenticated mutation endpoint and verify
   // SQLite persistence: no mocked `public:false` response or synthetic guard.
   const acl = { name: FILE_NAME, folderId: "root", public: false, users: {} };
-  const restrict = await authed("/file-access", acl, "PUT");
+  const restrict = await owner.put("/file-access", acl);
   assert.equal(restrict.status, 200, restrict.body);
   assert.equal(JSON.parse(restrict.body).owner, "tester");
   assert.equal(JSON.parse(restrict.body).public, false);

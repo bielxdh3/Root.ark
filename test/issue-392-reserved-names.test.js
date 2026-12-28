@@ -33,10 +33,10 @@ test("F128 a file named after an Object member has no encryption metadata", () =
 
 test("F128 analytics totals count files and accounts named after Object members", () => {
   const loadAnalytics = () => ({
-    downloads: NAMES.map((filename) => ({ filename })),
+    downloads: NAMES.map((filename) => ({ filename, downloadedBy: "v" })),
     uploads: NAMES.map((uploadedBy) => ({ uploadedBy, filename: "a.txt", size: 2 })),
   });
-  const downloads = load("getMostDownloadedFiles", { loadAnalytics })(50);
+  const downloads = load("getMostDownloadedFiles", { loadAnalytics, PRIVATE_NAME: "private" })(50, "v");
   assert.deepEqual(Array.from(downloads, (row) => `${row.filename}:${row.downloads}`), NAMES.map((name) => `${name}:1`));
   const uploads = load("getUploadsByUser", { loadAnalytics })(50);
   assert.deepEqual(Array.from(uploads, (row) => `${row.username}:${row.count}:${row.totalSize}`), NAMES.map((name) => `${name}:1:2`));
