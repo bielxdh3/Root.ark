@@ -14,7 +14,7 @@ process.env.ROOTARK_ZK10_SYNC_CUTOVER_STRICT = "0";
 
 const trashRepository = require("../repositories/trashRepository");
 const trashService = require("../services/trashService");
-const { isZk10LegacyBackupStrict } = require("../services/zk10LegacyBackupDeny");
+const { isZk10LegacyBackupStrict } = require("../src/services/zk10LegacyBackupDeny");
 assert.equal(isZk10LegacyBackupStrict(), false, "remote deletion state tests run with the strict external authority gate disabled");
 const { isTrashOwner } = require("../services/trashOwnerBinding");
 const registerTrashRoutes = require("../src/routes/trash");

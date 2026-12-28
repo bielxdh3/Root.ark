@@ -317,7 +317,7 @@ test("version and pending mutations serialize with cache hydration", { timeout: 
   const rollbackPolicyUploadName = "rollback-policy-clear.txt";
   const pendingRegistryPath = path.join(dataDir, "pending-uploads.json");
   const orphanReplacementPending = { fileName: orphanReplacementName, folderId: "root", uploadedBy: "limited", uploadedAt: "2026-10-01T00:00:00.000Z" };
-  const priorFailedUploadPending = { fileName: failedUploadName, folderId: "root", uploadedBy: "tester", uploadedAt: "2026-10-01T00:00:00.000Z", versionComment: "preserve pending" };
+  const priorFailedUploadPending = { fileName: failedUploadName, folderId: "root", uploadedBy: "tester", uploadedAt: "2026-10-01T00:00:00.000Z", versionComment: "preserve pending", approvalId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" };
   const priorFailedUploadEncryption = { originalFilename: "prior-encrypted-name.txt", fileName: failedUploadName, folderId: "root", encryptionLevel: "server-key", marker: "preserve encrypted metadata" };
   fs.writeFileSync(versionHistoryPath, JSON.stringify(initialHistory));
   fs.writeFileSync(versionReadMarker, "");
