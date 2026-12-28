@@ -731,9 +731,10 @@ function loadAccountStarts() {
 }
 
 function rememberAccountStart(username) {
-  const starts = loadAccountStarts();
-  starts[username.trim()] = new Date().toISOString();
-  fs.writeFileSync(ACCOUNT_STARTS_FILE, JSON.stringify(starts, null, 2));
+  // A Map, never an object written through a request-controlled key.
+  const starts = new Map(Object.entries(loadAccountStarts()));
+  starts.set(username.trim(), new Date().toISOString());
+  fs.writeFileSync(ACCOUNT_STARTS_FILE, JSON.stringify(Object.fromEntries(starts), null, 2));
 }
 
 function getCreatedUserSessionVersion(username) {
