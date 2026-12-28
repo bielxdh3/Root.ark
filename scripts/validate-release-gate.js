@@ -157,7 +157,9 @@ for (const [name, files] of [
   ["Cloud inventory containment", ["test/cloud-storage.test.js"]],
   ["Phase 14 readiness/attestation", ["test/phase14-deployment-resilience.test.js"]],
   ["Phase 14 backup/restore evidence", ["test/backup-restore-security.test.js"]],
-]) command(name, process.execPath, ["--test", ...files], { blockedOnMissing: true });
+]) command(name, process.execPath, ["--test",
+  ...(process.platform === "win32" && name === "Upload security boundary" ? ["--test-concurrency=2"] : []),
+  ...files], { blockedOnMissing: true });
 
 // npm forwards args after `--` to the unchanged `node --test` script. Match
 // the Windows canonical runner's concurrency and worker-output preload without

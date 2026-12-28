@@ -32,6 +32,32 @@ test("Windows mandatory release gate runs the same full canonical test suite wit
     "the canonical suite ran past the previous 90-minute job limit after mandatory release checks");
 });
 
+test("Windows release gate bounds upload security suite file concurrency", () => {
+  const source = fs.readFileSync(path.join(ROOT, "scripts", "validate-release-gate.js"), "utf8");
+  const invocation = source.match(/for \(const \[name, files\] of \[[\s\S]*?\]\) command\(name, process\.execPath, \[[\s\S]*?\], \{ blockedOnMissing: true \}\);/)?.[0];
+  assert.ok(invocation, "exercise the actual release-gate suite dispatch");
+  const commands = [];
+  vm.runInNewContext(invocation, {
+    process: { platform: "win32", execPath: "node" },
+    command(name, executable, args, options) {
+      commands.push({ name, executable, args: Array.from(args), options });
+    },
+  });
+
+  const upload = commands.find(({ name }) => name === "Upload security boundary");
+  assert.ok(upload, "the mandatory upload security suite remains configured");
+  assert.deepEqual(upload.args, [
+    "--test",
+    "--test-concurrency=2",
+    "test/upload-security.test.js",
+    "test/upload-security-part2.test.js",
+    "test/upload-security-part3.test.js",
+  ], "the Windows release gate must use the same bounded concurrency as canonical validation");
+  const realtime = commands.find(({ name }) => name === "Realtime transport boundary");
+  assert.deepEqual(realtime.args, ["--test", "test/realtime-transport-boundaries.test.js"],
+    "the concurrency limit is scoped to the failing upload suite");
+});
+
 test("Windows release canonical child uses and cleans up the ACL-selected temp root", () => {
   const source = fs.readFileSync(path.join(ROOT, "scripts", "validate-release-gate.js"), "utf8");
   const commandSource = source.match(/function command\(name, executable, args, \{ blockedOnMissing = false, shell = false \} = \{\}\) \{[\s\S]*?\n\}/)?.[0];
