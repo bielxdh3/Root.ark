@@ -652,7 +652,7 @@ test("version and pending mutations serialize with cache hydration", { timeout: 
   const orphanReplacementKey = `rootark/uploads/root/${orphanReplacementName}`;
   const orphanReplacementQueuePath = path.join(cloudUploadQueueDirectory, `${crypto.createHash("sha256").update(`root\0${orphanReplacementName}`).digest("hex")}.json`);
   cloud.failNextUploads(orphanReplacementKey, 1);
-  const orphanReplacementApproval = await mutate(`/approve/${orphanReplacementName}?folderId=root`, "POST");
+  const orphanReplacementApproval = await mutateAsLimited(`/approve/${orphanReplacementName}?folderId=root`, "POST");
   assert.equal(orphanReplacementApproval.status, 202, orphanReplacementApproval.body);
   assert.equal(JSON.parse(orphanReplacementApproval.body).cloudSyncPending, true, "approval reports its durable provider reconciliation");
   assert.equal(fs.existsSync(orphanReplacementQueuePath), true, "provider intent is durable before approval responds");

@@ -14752,7 +14752,12 @@ app.get("/pending", authenticate, async (req, res) => {
     const folder = folderById.get(folderId);
     if (!folder || !name) continue;
     if (!canListAllPending && !canAccessPendingFile(req, folder.id, name)) continue;
-    const restoreOrphan = restoreProviderOrphans.isSuppressed(folder.id, name, "temp");
+    let restoreOrphan;
+    try {
+      restoreOrphan = restoreProviderOrphans.isSuppressed(folder.id, name, "temp");
+    } catch {
+      return res.status(503).set("Retry-After", "5").json({ error: "Pending files temporarily unavailable" });
+    }
     const pendingPath = path.join(folder.tempDir, name);
     let stats = null;
     try { stats = fs.lstatSync(pendingPath); }

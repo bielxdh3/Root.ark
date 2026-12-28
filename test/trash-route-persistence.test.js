@@ -10,10 +10,12 @@ const originalCwd = process.cwd();
 const runtime = createPrivateAuthorityFixture("rootark-trash-route-");
 process.chdir(runtime);
 process.env.DB_ENABLED = "false";
-process.env.ROOTARK_ZK10_SYNC_CUTOVER_STRICT = "off";
+process.env.ROOTARK_ZK10_SYNC_CUTOVER_STRICT = "0";
 
 const trashRepository = require("../repositories/trashRepository");
 const trashService = require("../services/trashService");
+const { isZk10LegacyBackupStrict } = require("../services/zk10LegacyBackupDeny");
+assert.equal(isZk10LegacyBackupStrict(), false, "remote deletion state tests run with the strict external authority gate disabled");
 const { isTrashOwner } = require("../services/trashOwnerBinding");
 const registerTrashRoutes = require("../src/routes/trash");
 
@@ -56,12 +58,8 @@ registerTrashRoutes(app, {
   canRestoreTrashItem(req, trashItem) {
     return Boolean(req.user?.permissions?.manageTrash) || isTrashOwner(req.user, trashItem);
   },
-  deleteCloudTrashItem: async () => true,
+  deleteCloudTrashItem: async (trashItem) => { bulkTrashDeleteCalls.push(trashItem.id); return true; },
   deleteCloudTrashItemLater() {},
-  processCloudTrashDeletion: async (trashItem) => {
-    bulkTrashDeleteCalls.push(trashItem.id);
-    return trashService.processRemoteDeletion({ item: trashItem, provider: deleteCloudTrashItem });
-  },
   ensureFolderDirectories() { return {}; },
   getAuditActor() { return { username: "tester", role: "admin" }; },
   getCloudStorageStatus() { return { provider: "s3" }; },
