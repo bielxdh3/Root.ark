@@ -187,6 +187,7 @@ function registerGroupRoutes({
   requirePermission,
   loadUsers,
   loadFolders,
+  removeGroupFromShares = () => {},
   saveFolders,
   auditLog,
   getAuditActor,
@@ -284,6 +285,7 @@ function registerGroupRoutes({
       changed = true;
     }
     if (changed) saveFolders(folders);
+    removeGroupFromShares(group.id);
     auditLog("group.deleted", getAuditActor(req), { type: "group", id: group.id }, "deleted", "success", { memberCount: group.members.length });
     res.json({ message: "Grupo excluido" });
   });

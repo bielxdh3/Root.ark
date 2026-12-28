@@ -220,7 +220,7 @@
     if (!folders.length) return "";
     return '<section class="panel"><div class="panel-heading"><div><p class="eyebrow">PASTAS</p><h2>Suas pastas</h2></div></div><div class="folder-card-grid">' + folders.map((folder) => {
       const actions = folderActions(folder);
-      return '<article class="folder-card"><button type="button" class="folder-card-main" data-action="select-folder" data-id="' + esc(folder.id) + '"><span class="folder-glyph" aria-hidden="true">▱</span><span><strong>' + esc(folder.name) + '</strong><small>' + (folder.expiresAt ? 'Expira em ' + esc(date(folder.expiresAt)) : 'Pasta compartilhada') + '</small></span></button>' + (actions ? '<div class="folder-card-actions">' + actions + "</div>" : "") + "</article>";
+      return '<article class="folder-card"><button type="button" class="folder-card-main" data-action="select-folder" data-id="' + esc(folder.id) + '"><span class="folder-glyph" aria-hidden="true">▱</span><span><strong>' + esc(folder.name) + '</strong><small>' + (folder.expiresAt ? 'Expira em ' + esc(date(folder.expiresAt)) : folder.shared ? 'Pasta compartilhada' : 'Pasta privada') + '</small></span></button>' + (actions ? '<div class="folder-card-actions">' + actions + "</div>" : "") + "</article>";
     }).join("") + "</div></section>";
   }
 
@@ -749,7 +749,7 @@
   async function editFileAccess(name, folderId) {
     try {
       const data = await api.get(api.query("/file-access", { name, folderId }));
-      const content = '<p class="muted">Responsável: ' + esc(data.owner || "—") + (data.inherited ? ' · Permissões herdadas da pasta' : '') + '</p><label class="access-public"><input type="checkbox" name="public"' + (data.public ? " checked" : "") + '> Acesso para quem pode abrir esta pasta</label><p class="muted">A pasta continua controlando quem pode ver o arquivo. Com esta opção ligada e sem acessos individuais, o arquivo herda as permissões da pasta.</p><div class="access-list">' + userAccessRows(data.eligibleUsers, data.users) + '</div>' + groupAccessRows(data.groups, data.groupIds);
+      const content = '<p class="muted">Responsável: ' + esc(data.owner || "—") + (data.inherited ? ' · Permissões herdadas da pasta' : '') + '</p><label class="access-public"><input type="checkbox" name="public"' + (data.public ? " checked" : "") + '> Usar também o compartilhamento da pasta</label><p class="muted">' + (!folderId || folderId === "root" ? "A raiz não é compartilhada: sem marcar ninguém abaixo, só você vê o arquivo." : "Quem a pasta alcança também vê o arquivo.") + ' Contas e grupos marcados abaixo têm acesso por si.</p><div class="access-list">' + userAccessRows(data.eligibleUsers, data.users) + '</div>' + groupAccessRows(data.groups, data.groupIds);
       const form = await dialogConfirm({ title: "Permissões do arquivo", eyebrow: "ACESSO AO ARQUIVO", confirmLabel: "Salvar permissões", content });
       if (!form) return;
       await api.put("/file-access", { name, folderId, public: form.get("public") === "on", ...chosenAccess(form, data.eligibleUsers) });

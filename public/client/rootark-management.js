@@ -112,7 +112,7 @@
       noAccess(target, "A administração de contas, grupos e quarentena exige a permissão manageUsers."); return;
     }
     target.innerHTML = adminMarkup();
-    let users = [], groups = [], quarantine = [], folders = [], eligibleUsers = [], allowedUsers = [];
+    let users = [], groups = [], quarantine = [], folders = [], eligibleUsers = [], allowedUsers = [], shareGroups = [], allowedGroups = [];
     const groupMemberDrafts = new Map();
     let groupLoadGeneration = 0;
     const usersBody = document.getElementById("users-body");
@@ -178,7 +178,8 @@
         saveAccess.disabled = true;
         return;
       }
-      accessUsers.innerHTML = eligibleUsers.map((username, index) => `<label class="checkbox-row permission-option" for="access-user-${index}"><input id="access-user-${index}" type="checkbox" data-access-username="${esc(username)}" ${allowedUsers.includes(username) ? "checked" : ""} /><span>${esc(username)}</span></label>`).join("");
+      accessUsers.innerHTML = eligibleUsers.map((username, index) => `<label class="checkbox-row permission-option" for="access-user-${index}"><input id="access-user-${index}" type="checkbox" data-access-username="${esc(username)}" ${allowedUsers.includes(username) ? "checked" : ""} /><span>${esc(username)}</span></label>`).join("")
+        + shareGroups.map((group, index) => `<label class="checkbox-row permission-option" for="access-group-${index}"><input id="access-group-${index}" type="checkbox" data-access-group="${esc(group.id)}" ${allowedGroups.includes(group.id) ? "checked" : ""} /><span>Grupo: ${esc(group.name)}</span></label>`).join("");
       saveAccess.disabled = false;
     }
     async function loadUsers() {
@@ -265,6 +266,8 @@
       try {
         const result = await api.get(api.query("/file-access", { folderId, name }));
         allowedUsers = asArray(result.allowedUsers).map(String);
+        shareGroups = asArray(result.groups);
+        allowedGroups = asArray(result.groupIds).map(String);
         eligibleUsers = Array.isArray(result.eligibleUsers)
           ? result.eligibleUsers.map((item) => typeof item === "string" ? item : item && item.username).filter(Boolean).map(String)
           : users.map((account) => String(account.username || "")).filter(Boolean);
@@ -314,12 +317,15 @@
       const folderId = folderSelect.value, name = fileSelect.value;
       if (!folderId || !name) { setFeedback(document.getElementById("file-access-feedback"), "Selecione uma pasta e um arquivo.", "error"); return; }
       const selected = Array.from(accessUsers.querySelectorAll("input[data-access-username]:checked")).map((input) => input.dataset.accessUsername);
+      const groupIds = Array.from(accessUsers.querySelectorAll("input[data-access-group]:checked")).map((input) => input.dataset.accessGroup);
+      const restricted = selected.length + groupIds.length > 0;
       saveAccess.disabled = true;
       const feedback = document.getElementById("file-access-feedback"); setFeedback(feedback, "Salvando acesso…");
       try {
-        await api.put("/file-access", { folderId, name, allowedUsers: selected, public: selected.length === 0 });
+        await api.put("/file-access", { folderId, name, allowedUsers: selected, groupIds, public: !restricted });
         allowedUsers = selected;
-        setFeedback(feedback, selected.length ? "Acesso individual salvo." : "O arquivo herdará o acesso da pasta.", "success");
+        allowedGroups = groupIds;
+        setFeedback(feedback, restricted ? "Acesso individual salvo." : "O arquivo herdará o acesso da pasta.", "success");
         ui.toast("Acesso do arquivo atualizado.", "success");
       } catch (error) { const message = publicError(error, "Não foi possível salvar o acesso do arquivo."); if (message) setFeedback(feedback, message, "error"); }
       finally { saveAccess.disabled = !fileSelect.value || !eligibleUsers.length; }

@@ -8,6 +8,7 @@ function registerAuditRoutes(app, context) {
     getAuditActor,
     getFilteredAuditLogs,
     loadAuditLogs,
+    redactAuditLog,
     requireAuditAccess,
   } = context;
 
@@ -30,7 +31,7 @@ function registerAuditRoutes(app, context) {
   app.get("/audit/logs", authenticate, requireAuditAccess, rejectInvalidDates, (req, res) => {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
-    const logs = getFilteredAuditLogs(req.query);
+    const logs = getFilteredAuditLogs(req.query, req.user.username);
     const start = (page - 1) * limit;
 
     res.json({
@@ -53,7 +54,7 @@ function registerAuditRoutes(app, context) {
       bySeverity: countBy(logs, "severity"),
       byEventType: countBy(logs, "eventType"),
       byResult: countBy(logs, "result"),
-      recentCritical: critical,
+      recentCritical: critical.map((log) => redactAuditLog(log, req.user.username)),
       failedLogins: logs.filter((log) => log.eventType === "auth.login.failed").length,
       suspiciousIPs: findSuspiciousIPs(logs),
     });
@@ -66,7 +67,7 @@ function registerAuditRoutes(app, context) {
 
   app.post("/audit/export", authenticate, requireAuditAccess, rejectInvalidDates, (req, res) => {
     const format = String(req.query.format || "json").toLowerCase();
-    const logs = getFilteredAuditLogs(req.query);
+    const logs = getFilteredAuditLogs(req.query, req.user.username);
 
     auditLog("audit.exported", getAuditActor(req), { type: "audit", id: "export" }, "exported", "success", {
       format,

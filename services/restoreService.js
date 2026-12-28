@@ -36,7 +36,7 @@ const RESTORABLE_JSON_STATE_FILES = new Set([
   "users.json", "users.local.json", "user-generations.local.json", "pending-uploads.json",
   "public-links.json", "actions-history.json", "folders.json", "file-permissions.json",
   "file-expirations.json", "file-versions.json", "encrypted-files.json", "analytics.json",
-  "audit-logs.json", "audit-logs-archive.json", "groups.json", "sync-objects.json",
+  "audit-logs.json", "audit-logs-archive.json", "groups.json", "account-shares.json", "sync-objects.json",
 ]);
 const LEGACY_WHOLE_RESTORE_COORDINATOR_VERSION = 3;
 const WHOLE_RESTORE_COORDINATOR_VERSION = 4;

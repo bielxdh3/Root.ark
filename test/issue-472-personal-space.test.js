@@ -43,7 +43,10 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, typeof value === "string" ? value : JSON.stringify(value));
   };
-  write("data/users.json", [account("alice"), account("bob"), account("root-admin", "admin")]);
+  write("data/users.json", [account("alice"), account("bob"), account("root-admin", "admin"),
+    { ...account("manager"), permissions: { listFiles: true, upload: true, delete: true, approve: false, manageUsers: true, manageTrash: true, viewAnalytics: true, viewAuditLogs: true, manageBackups: true } }]);
+  write("data/quarantine.json", { items: [{ id: "q1", originalFilename: "secret-scan.txt", uploader: "alice", storedQuarantineFilename: "q1.bin", folderId: "root", size: 1, reason: "scan", timestamp: new Date().toISOString() }] });
+  write("data/quarantine/q1.bin", "x");
   write("data/folders.json", [
     { id: "root", name: "root", isRoot: true, users: {}, allowedUsers: [] },
     { id: "fa", name: "alice-folder", createdBy: "alice", users: {}, allowedUsers: [], isRoot: false },
@@ -108,6 +111,7 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
   const alice = await signIn("alice");
   const bob = await signIn("bob");
   const admin = await signIn("root-admin");
+  const manager = await signIn("manager");
 
   const names = async (who, url) => {
     const response = await who("GET", url);
@@ -147,10 +151,66 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     assert.equal(fs.readFileSync(path.join(directory, "uploads", "alice.txt"), "utf8"), "alice root");
   });
 
-  await t.test("the owner and the administrator keep their access", async () => {
+  await t.test("the owner keeps their access", async () => {
     assert.deepEqual(await names(alice, "/list"), ["alice.txt"]);
     assert.deepEqual(await names(alice, "/list?folderId=fa"), ["inside.txt", "other.txt"]);
-    assert.deepEqual(await names(admin, "/list"), ["alice.txt", "orphan.txt"]);
+  });
+
+  await t.test("an administrator or user manager reaches nothing of another account", async () => {
+    for (const who of [admin, manager]) {
+      assert.deepEqual(await names(who, "/list"), ["orphan.txt"]);
+      assert.deepEqual(await names(who, "/list?folderId=fa"), 403);
+      assert.deepEqual(await names(who, "/folders"), ["root"]);
+      assert.deepEqual(await names(who, "/files/search?folderId=all&q=txt"), ["orphan.txt"]);
+      for (const [method, url, body] of [
+        ["GET", "/files/alice.txt"],
+        ["GET", "/preview/text/public/alice.txt"],
+        ["GET", "/versions/alice.txt"],
+        ["GET", "/download/alice.txt/v/1"],
+        ["POST", "/file-open-token", { name: "alice.txt" }],
+        ["GET", "/file-access?name=alice.txt"],
+        ["PUT", "/file-access", { name: "alice.txt", public: false, users: { manager: { read: true } } }],
+        ["PUT", "/rename", { oldName: "alice.txt", newName: "taken.txt" }],
+        ["POST", "/delete/alice.txt"],
+        ["GET", "/folders/fa/access"],
+        ["PUT", "/folders/fa/access", { users: { manager: { read: true } } }],
+      ]) {
+        const response = await who(method, url, body);
+        assert.ok([403, 404].includes(response.status), `${method} ${url} answered ${response.status}`);
+      }
+      assert.doesNotMatch((await who("GET", "/history")).text, /alice\.txt/);
+      assert.equal((await who.dav("GET", "/dav/alice.txt")).status, 404);
+      assert.doesNotMatch((await who.dav("PROPFIND", "/dav/")).text, /alice\.txt|alice-folder/);
+      const quarantine = await who("GET", "/quarantine");
+      assert.equal(quarantine.status, 200);
+      assert.doesNotMatch(quarantine.text, /secret-scan/);
+    }
+  });
+
+  await t.test("the administrator shortcuts carry no other account's names", async () => {
+    assert.equal((await alice("GET", "/files/inside.txt?folderId=fa")).status, 200);
+    assert.equal((await alice("POST", "/delete/other.txt?folderId=fa")).status, 200);
+    const item = JSON.parse((await alice("GET", "/trash")).text).items.find((entry) => entry.originalFileName === "other.txt");
+    for (const who of [admin, manager]) {
+      // alice.txt is left out: an administrator's own refused attempts record the name they typed.
+      for (const url of ["/trash", "/analytics/recent", "/analytics/downloads-by-file", "/audit/logs?limit=200", "/audit/summary"]) {
+        const response = await who("GET", url);
+        assert.equal(response.status, 200, url);
+        assert.doesNotMatch(response.text, /inside\.txt|other\.txt/, url);
+      }
+      assert.doesNotMatch((await who("POST", "/audit/export", {})).text, /inside\.txt|other\.txt/);
+      assert.ok([403, 404].includes((await who("POST", `/trash/${item.id}/restore`)).status));
+      assert.ok([403, 404].includes((await who("DELETE", `/trash/${item.id}`)).status));
+    }
+    const backup = await admin("POST", "/backups", {});
+    assert.ok([200, 201].includes(backup.status), backup.text);
+    const backupId = JSON.parse((await admin("GET", "/backups")).text);
+    const id = (backupId.backups || backupId.items || backupId)[0].id;
+    const manifest = await admin("GET", `/backups/${id}/manifest`);
+    assert.equal(manifest.status, 200, manifest.text);
+    assert.doesNotMatch(manifest.text, /alice\.txt|inside\.txt/);
+    // The owner still restores their own file.
+    assert.equal((await alice("POST", `/trash/${item.id}/restore`)).status, 200);
   });
 
   const shareFile = (name, folderId, users, groupIds = []) =>
@@ -202,6 +262,33 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     assert.equal((await shareFile("alice.txt", "root", {}, [groupId])).status, 200);
     assert.deepEqual((await bobSees()).root, ["alice.txt"]);
     assert.equal((await shareFile("alice.txt", "root", {})).status, 200);
+  });
+
+  await t.test("an editor cannot grant access that outlives the owner's revocation", async () => {
+    assert.equal((await alice("PUT", "/account-access", { users: { bob: { read: true, edit: true } } })).status, 200);
+    assert.equal((await bob("PUT", "/file-access", { name: "alice.txt", public: false, users: { bob: { read: true, edit: true } } })).status, 403);
+    assert.equal((await bob("GET", "/file-access?name=alice.txt")).status, 403);
+    assert.equal((await bob("PUT", "/folders/fa/access", { users: { bob: { read: true, edit: true } } })).status, 403);
+    assert.equal((await alice("PUT", "/account-access", { users: {} })).status, 200);
+    assert.deepEqual(await bobSees(), nothing);
+  });
+
+  await t.test("deleting a group removes its shares from files and accounts", async () => {
+    const created = JSON.parse((await admin("POST", "/groups", { name: "gone", members: ["bob"] })).text);
+    const groupId = created.id || created.group.id;
+    assert.equal((await alice("PUT", "/account-access", { users: {}, groupIds: [groupId] })).status, 200);
+    assert.equal((await shareFile("alice.txt", "root", {}, [groupId])).status, 200);
+    assert.ok([200, 204].includes((await admin("DELETE", `/groups/${groupId}`)).status));
+    for (const file of ["file-permissions.json", "account-shares.json"]) {
+      assert.doesNotMatch(fs.readFileSync(path.join(directory, "data", file), "utf8"), new RegExp(groupId), file);
+    }
+  });
+
+  await t.test("sharing everything is stored apart from the file permissions", async () => {
+    assert.equal((await alice("PUT", "/account-access", { users: read })).status, 200);
+    const permissions = JSON.parse(fs.readFileSync(path.join(directory, "data", "file-permissions.json"), "utf8"));
+    assert.equal(Object.keys(permissions).some((key) => key.includes("\u0000")), false);
+    assert.equal((await alice("PUT", "/account-access", { users: {} })).status, 200);
   });
 
   await t.test("a same-name upload cannot replace another account's file", async () => {

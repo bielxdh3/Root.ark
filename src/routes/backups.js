@@ -143,7 +143,9 @@ function registerBackupRoutes(app, context) {
     try {
       const manifest = await restoreService.getBackupManifest(req.params.id);
       auditLog("backup.manifest.viewed", getAuditActor(req), { type: "backup", id: req.params.id }, "viewed", "success");
-      res.json(manifest);
+      // The manifest lists every account's files: send how many, never which.
+      const { included_files: files, ...summary } = manifest;
+      res.json({ ...summary, included_file_count: files?.length || 0 });
     } catch (error) {
       respondBackupFailure(res, error, "manifest", "Nao foi possivel carregar o manifesto do backup.", {
         BACKUP_ID_INVALID: 400,

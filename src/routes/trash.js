@@ -1,5 +1,4 @@
 const { isZk10LegacyBackupStrict } = require("../services/zk10LegacyBackupDeny");
-const { isTrashOwner } = require("../../services/trashOwnerBinding");
 
 function registerTrashRoutes(app, context) {
   const {
@@ -9,6 +8,7 @@ function registerTrashRoutes(app, context) {
     broadcastDataChanged,
     canManageTrash,
     canRestoreTrashItem,
+    canSeeTrashItem,
     deleteCloudTrashItem,
     deleteCloudTrashItemLater,
     processCloudTrashDeletion,
@@ -37,7 +37,7 @@ function registerTrashRoutes(app, context) {
 
   const listVisibleItems = () => trashRepository.listTrashItems({ status: "*" })
     .filter((item) => ["trashed", "remote_delete_pending"].includes(item.status));
-  const canSeeItem = (req, item) => canManageTrash(req) || isTrashOwner(req.user, item);
+  const canSeeItem = canSeeTrashItem;
   const remoteStatus = (item) => item.metadata?.remoteDeletion?.state || "pending";
   const loadPersistedItem = (id) => {
     const persisted = trashRepository.getTrashItem(id);
@@ -180,7 +180,7 @@ function registerTrashRoutes(app, context) {
     const id = String(req.params.id || "");
     if (!/^[a-f0-9-]{36}$/i.test(id)) return res.status(400).json({ error: "Item de lixeira invalido" });
     const item = trashRepository.getTrashItem(id);
-    if (!item || item.status !== "trashed") return res.status(404).json({ error: "Item nao encontrado na lixeira" });
+    if (!item || item.status !== "trashed" || !canSeeItem(req, item)) return res.status(404).json({ error: "Item nao encontrado na lixeira" });
 
     const permanentlyDeleteItem = async () => {
     if (!revalidateTrashManageAccess(req, res)) return;
