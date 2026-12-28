@@ -20,3 +20,16 @@ test("issue #472: the sharing dialog and folder cards describe the private defau
   assert.match(source, /A raiz não é compartilhada/);
   assert.match(source, /folder\.shared \? 'Pasta compartilhada' : 'Pasta privada'/);
 });
+
+test("issue #472: approver UI renders opaque pending items without filenames or previews", () => {
+  const source = read("rootark-workspace.js");
+  assert.match(source, /const label = canSeeName \? file\.name : "Envio privado"/);
+  assert.match(source, /canSeeName && !recoveryRequired && !isEncrypted\(file\)/);
+  assert.match(source, /\/pending\/" \+ encodeURIComponent\(approvalId\)/);
+});
+
+test("issue #472: bulk trash copy states that only accessible items are deleted", () => {
+  const source = read("rootark-workspace.js");
+  assert.match(source, /Todos os itens da lixeira que voc\\u00ea pode acessar ser\\u00e3o exclu\\u00eddos permanentemente/);
+  assert.match(source, /Itens acess\\u00edveis exclu\\u00eddos permanentemente/);
+});

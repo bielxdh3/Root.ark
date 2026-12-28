@@ -187,6 +187,7 @@ function registerGroupRoutes({
   requirePermission,
   loadUsers,
   loadFolders,
+  isGroupUsedForSharing = () => false,
   removeGroupFromShares = () => {},
   saveFolders,
   auditLog,
@@ -197,6 +198,12 @@ function registerGroupRoutes({
   const authorize = [authenticate, requirePermission("manageUsers")];
   const validUsers = () => new Set(loadUsers().map((user) => user.username));
   const respondInvalid = (res, message = "Dados de grupo invalidos") => res.status(400).json({ error: message });
+  const denySharedMembershipExpansion = (res, groupId, currentMembers, nextMembers) => {
+    const addsMembers = nextMembers.some((username) => !currentMembers.includes(username));
+    if (!addsMembers || !isGroupUsedForSharing(groupId)) return false;
+    res.status(403).json({ error: "Permissao negada para alterar membros deste grupo" });
+    return true;
+  };
   const cleanGroup = (req, res, existing = null) => {
     const name = req.body?.name === undefined && existing ? existing.name : normalizeName(req.body?.name);
     const members = req.body?.members === undefined && existing ? existing.members : normalizeMembers(req.body?.members, validUsers());
@@ -237,6 +244,7 @@ function registerGroupRoutes({
     if (!current) return res.status(404).json({ error: "Grupo nao encontrado" });
     const input = cleanGroup(req, res, current);
     if (!input) return;
+    if (denySharedMembershipExpansion(res, current.id, current.members, input.members)) return;
     const group = store.update(current.id, input);
     auditLog("group.updated", getAuditActor(req), { type: "group", id: group.id }, "modified", "success", { memberCount: group.members.length });
     res.json({ message: "Grupo atualizado", group: publicGroup(group) });
@@ -247,6 +255,7 @@ function registerGroupRoutes({
     if (!current) return res.status(404).json({ error: "Grupo nao encontrado" });
     const members = normalizeMembers(req.body?.members, validUsers());
     if (!members) return respondInvalid(res, "Membros invalidos");
+    if (denySharedMembershipExpansion(res, current.id, current.members, members)) return;
     const group = store.update(current.id, { members });
     auditLog("group.members.changed", getAuditActor(req), { type: "group", id: group.id }, "modified", "success", { memberCount: members.length });
     res.json({ message: "Membros atualizados", group: publicGroup(group) });
@@ -259,6 +268,7 @@ function registerGroupRoutes({
     if (!validUsers().has(username)) return res.status(400).json({ error: "Usuario invalido" });
     if (current.members.length >= MAX_MEMBERS && !current.members.includes(username)) return respondInvalid(res, "Limite de membros excedido");
     const members = [...new Set([...current.members, username])].sort((left, right) => left.localeCompare(right));
+    if (denySharedMembershipExpansion(res, current.id, current.members, members)) return;
     const group = store.update(current.id, { members });
     auditLog("group.member.added", getAuditActor(req), { type: "group", id: group.id }, "modified", "success", { memberCount: members.length });
     res.status(201).json({ message: "Membro adicionado", group: publicGroup(group) });

@@ -3878,6 +3878,9 @@ function getFolderGrant(req, folder, entries) {
   const username = req.user?.username;
   if (!username || folder.isRoot || folder.id === ROOT_FOLDER_ID) return { read: false, edit: false };
   if (folder.createdBy === username) return { read: true, edit: true };
+  // Account managers never receive another account's content, even when a
+  // file or folder share names them or one of their groups.
+  if (canManageAccess(req)) return { read: false, edit: false };
   entries = entries || loadFilePermissions();
   return mergeGrants(
     getGrant({ users: normalizeFolderAccessEntry(folder).users, groupIds: folder.groupIds }, username),
@@ -3892,6 +3895,7 @@ function getFileGrant(req, folder, fileName, entries) {
   // Account principals are case-sensitive in login and SQLite.
   if (!username) return { read: false, edit: false };
   if (permissions.owner === username) return { read: true, edit: true };
+  if (canManageAccess(req)) return { read: false, edit: false };
   return mergeGrants(
     getGrant({ users: permissions.users, groupIds: entry?.groupIds }, username),
     getGrant(getAccountShare(permissions.owner, entries), username),
@@ -3917,19 +3921,12 @@ function holdsSharedFile(req, folder, entries) {
   return folderIds.has(folder.id);
 }
 
-// Approvers must reach a folder to decide on what is waiting in it.
-function holdsPendingForApprover(req, folder) {
-  return Boolean(req.user?.permissions?.approve) && Object.entries(loadPendingUploads())
-    .some(([key, entry]) => (entry?.folderId || (key.includes("/") ? key.split("/")[0] : ROOT_FOLDER_ID)) === folder.id);
-}
-
 function hasFolderAccess(req, folder, entries) {
   if (!folder || !isFolderAvailable(folder.id)) return false;
   if (folder.isRoot || folder.id === ROOT_FOLDER_ID) return true;
   if (managesUnowned(req, folder.createdBy)) return true;
   const permissions = entries || loadFilePermissions();
-  return getFolderGrant(req, folder, permissions).read || holdsSharedFile(req, folder, permissions)
-    || holdsPendingForApprover(req, folder);
+  return getFolderGrant(req, folder, permissions).read || holdsSharedFile(req, folder, permissions);
 }
 
 function canManageAccess(req) {
@@ -5407,16 +5404,23 @@ function renameFilePermission(folderId, oldName, newName) {
   saveFilePermissions(entries);
 }
 
-function moveFilePermission(oldFolderId, oldName, newFolderId, newName) {
+function moveFilePermission(oldFolderId, oldName, newFolderId, newName, inheritDestinationSharing = true) {
   const entries = loadFilePermissions();
   const oldKey = getFilePermissionKey(oldFolderId, oldName);
   const newKey = getFilePermissionKey(newFolderId, newName);
-  if (!entries[oldKey]) return;
+  const current = entries[oldKey] || {
+    folderId: oldFolderId,
+    fileName: oldName,
+    public: true,
+    users: {},
+    groupIds: [],
+  };
 
   entries[newKey] = {
-    ...entries[oldKey],
+    ...current,
     folderId: newFolderId,
     fileName: newName,
+    public: inheritDestinationSharing ? current.public : false,
     updatedAt: new Date().toISOString(),
   };
   delete entries[oldKey];
@@ -6001,6 +6005,32 @@ function getPendingKey(folderId, fileName) {
   return `${folderId || ROOT_FOLDER_ID}/${path.basename(fileName || "")}`;
 }
 
+function pendingUploadIdentity(key, entry) {
+  const rawKey = String(key || "");
+  const slash = rawKey.lastIndexOf("/");
+  const name = path.basename(entry?.fileName || (slash >= 0 ? rawKey.slice(slash + 1) : rawKey));
+  return {
+    name,
+    folderId: entry?.folderId || (slash >= 0 ? rawKey.slice(0, slash) : ROOT_FOLDER_ID),
+  };
+}
+
+function isPendingApprovalId(value) {
+  return typeof value === "string"
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+function ensurePendingApprovalIds(entries) {
+  let changed = false;
+  for (const entry of Object.values(entries)) {
+    if (!entry || typeof entry !== "object" || isPendingApprovalId(entry.approvalId)) continue;
+    entry.approvalId = crypto.randomUUID();
+    changed = true;
+  }
+  if (changed) savePendingUploads(entries);
+  return entries;
+}
+
 function isValidFileNameLength(fileName) {
   return fileName.length <= MAX_FILE_NAME_LENGTH;
 }
@@ -6254,6 +6284,25 @@ function getPendingUploadOwner(folderId, fileName) {
   return getPendingUploadEntry(folderId, fileName)?.uploadedBy || null;
 }
 
+function findPendingApprovalById(req, approvalId) {
+  if (!req.user?.permissions?.approve || !isPendingApprovalId(approvalId)) return null;
+  const entries = ensurePendingApprovalIds(loadPendingUploads());
+  for (const [key, entry] of Object.entries(entries)) {
+    if (entry?.approvalId !== approvalId) continue;
+    const { folderId, name } = pendingUploadIdentity(key, entry);
+    const folder = getApprovalFolderById(folderId);
+    if (!folder || !name) return null;
+    return {
+      folder,
+      name,
+      approvalId,
+      pendingPath: path.join(folder.tempDir, name),
+      restoreOrphan: restoreProviderOrphans.isSuppressed(folder.id, name, "temp"),
+    };
+  }
+  return null;
+}
+
 function getApprovalFolderById(folderId) {
   const folder = getFolderById(folderId || ROOT_FOLDER_ID);
   if (!folder) return null;
@@ -6268,10 +6317,11 @@ async function findPendingApprovalTarget(req, requestedFolder, fileName, { allow
   const pushCandidate = (folderId) => {
     const folder = getApprovalFolderById(folderId);
     if (!folder) return;
-    if (!canManageAccess(req) && !hasFolderAccess(req, folder)) return;
+    if (!hasFolderAccess(req, folder)) return;
     if (candidates.some((candidate) => candidate.folder.id === folder.id)) return;
     candidates.push({
       folder,
+      name,
       pendingPath: path.join(folder.tempDir, name),
     });
   };
@@ -6305,11 +6355,15 @@ async function findPendingApprovalTarget(req, requestedFolder, fileName, { allow
 }
 
 function canAccessPendingFile(req, folderId, fileName) {
-  if (req.user?.permissions?.listPending) return true;
   const owner = getPendingUploadOwner(folderId, fileName);
+  if (owner && owner === req.user?.username) return true;
+  if (!owner && managesUnowned(req, owner)) return true;
+  const folder = getFolderById(folderId);
   // Account principals are case-sensitive in login and SQLite. A user with
-  // upload permission must not preview a case-colliding owner's pending bytes.
-  return Boolean(owner && owner === req.user?.username);
+  // upload permission must not preview another account's pending bytes. A
+  // folder share applies only to non-manager accounts and never to the root.
+  return Boolean(!canManageAccess(req) && folder && !folder.isRoot && folder.id !== ROOT_FOLDER_ID
+    && hasFolderAccess(req, folder));
 }
 
 function resolveScopedFile(scope, rawName, rawFolderId = ROOT_FOLDER_ID) {
@@ -7885,6 +7939,13 @@ function removeGroupFromShares(groupId) {
   }
 }
 
+function isGroupUsedForSharing(groupId) {
+  const referencesGroup = (entry) => Array.isArray(entry?.groupIds) && entry.groupIds.includes(groupId);
+  return loadFolders().some(referencesGroup)
+    || Object.values(loadFilePermissions()).some(referencesGroup)
+    || Object.values(loadAccountShares()).some(referencesGroup);
+}
+
 groupsStore = registerGroupRoutes({
   app,
   removeGroupFromShares,
@@ -7892,6 +7953,7 @@ groupsStore = registerGroupRoutes({
   requirePermission,
   loadUsers,
   loadFolders,
+  isGroupUsedForSharing,
   saveFolders,
   auditLog,
   getAuditActor,
@@ -8108,6 +8170,12 @@ app.put("/users/:username", userChangeRateLimit, authenticate, requirePermission
   }
 
   const { password, role, permissions } = req.body;
+  if (password && req.params.username !== req.user.username) {
+    auditLog("user.password.changed", getAuditActor(req), { type: "user", id: req.params.username }, "modified", "failure", {
+      reason: "cross_account_password_reset_forbidden",
+    });
+    return res.status(403).json({ error: "Nao e permitido redefinir a senha de outra conta pelo aplicativo" });
+  }
   if (!isValidPermissionsInput(permissions)) {
     return res.status(400).json({ error: "Permissoes invalidas" });
   }
@@ -9665,6 +9733,7 @@ async function registerPendingUpload(req, options) {
     pendingUploads[pendingKey] = {
       uploadedBy: req.user.username,
       uploadedAt,
+      approvalId: crypto.randomUUID(),
       originalName: originalName !== fileName ? originalName : undefined,
       versionComment,
       compressedUpload,
@@ -14648,37 +14717,69 @@ app.get("/pending", authenticate, async (req, res) => {
     return res.status(403).json({ error: "Permissao negada: listPending" });
   }
 
-  const folder = getAccessibleFolderOrRespond(req, res, req.query.folderId);
-  if (!folder) return;
+  const canListAllPending = req.user.permissions.listPending === true;
+  const requestedFolder = canListAllPending ? null : getAccessibleFolderOrRespond(req, res, req.query.folderId);
+  if (!canListAllPending && !requestedFolder) return;
 
-  listFilesWithDetails(folder.tempDir, (err, files) => {
-    if (err) return res.status(500).json({ error: "Erro ao listar" });
-    const encryptedFiles = loadEncryptedFiles();
+  let pendingUploads;
+  let encryptedFiles;
+  try {
+    pendingUploads = ensurePendingApprovalIds(loadPendingUploads());
+    encryptedFiles = loadEncryptedFiles();
+  } catch {
+    return res.status(503).set("Retry-After", "5").json({ error: "Pending files temporarily unavailable" });
+  }
 
-    const byName = new Map(files.map((file) => [file.name, file]));
-    try {
-      for (const [key, entry] of Object.entries(loadPendingUploads())) {
-        const name = path.basename(entry?.fileName || key);
-        const entryFolderId = entry?.folderId || (String(key).includes("/") ? String(key).split("/")[0] : ROOT_FOLDER_ID);
-        if (entryFolderId !== folder.id || !name || !restoreProviderOrphans.isSuppressed(folder.id, name, "temp")) continue;
-        const existing = byName.get(name);
-        byName.set(name, { ...(existing || { name, size: 0, modified: null }), restoreOrphan: true, availability: "recovery_required" });
-      }
-    } catch {
-      return res.status(503).set("Retry-After", "5").json({ error: "Pending files temporarily unavailable" });
+  const folders = (canListAllPending ? loadFolders() : [requestedFolder]).map((folder) => ({
+    ...folder,
+    tempDir: folder.tempDir || getFolderStoragePath("./temp", folder.id),
+  }));
+  if (canListAllPending && !folders.some((folder) => folder.id === ROOT_FOLDER_ID)) {
+    const rootRecord = getFolderById(ROOT_FOLDER_ID);
+    const root = rootRecord && {
+      ...rootRecord,
+      tempDir: rootRecord.tempDir || getFolderStoragePath("./temp", ROOT_FOLDER_ID),
+    };
+    if (root) folders.push(root);
+  }
+  const folderById = new Map(folders.map((folder) => [folder.id, folder]));
+  const visibleFiles = [];
+  for (const [key, entry] of Object.entries(pendingUploads)) {
+    const { folderId, name } = pendingUploadIdentity(key, entry);
+    const folder = folderById.get(folderId);
+    if (!folder || !name) continue;
+    if (!canListAllPending && !canAccessPendingFile(req, folder.id, name)) continue;
+    const restoreOrphan = restoreProviderOrphans.isSuppressed(folder.id, name, "temp");
+    const pendingPath = path.join(folder.tempDir, name);
+    let stats = null;
+    try { stats = fs.lstatSync(pendingPath); }
+    catch (error) { if (error.code !== "ENOENT") continue; }
+    if ((!stats || stats.isSymbolicLink() || !stats.isFile()) && !restoreOrphan) continue;
+
+    const owner = entry?.uploadedBy || null;
+    const canSeeName = owner === req.user.username || managesUnowned(req, owner)
+      || (!canManageAccess(req) && !folder.isRoot && folder.id !== ROOT_FOLDER_ID && hasFolderAccess(req, folder));
+    if (!canSeeName) {
+      if (canListAllPending) visibleFiles.push({
+        approvalId: entry.approvalId,
+        ...(restoreOrphan ? { restoreOrphan: true, availability: "recovery_required" } : {}),
+      });
+      continue;
     }
 
-    const visibleFiles = [...byName.values()]
-      .map((file) => ({
-        ...file,
-        folderId: folder.id,
-        uploadedBy: getPendingUploadOwner(folder.id, file.name),
-        encryption: getPublicEncryptionMetadata(getEncryptedFileMetadata(folder.id, file.name, encryptedFiles)),
-      }))
-      .filter((file) => req.user.permissions.listPending || canAccessPendingFile(req, folder.id, file.name));
-
-    res.json(visibleFiles);
-  });
+    visibleFiles.push({
+      name,
+      folderId: folder.id,
+      uploadedBy: owner,
+      size: stats?.size || 0,
+      modified: stats ? stats.mtime.toISOString() : null,
+      approvalId: entry.approvalId,
+      restoreOrphan,
+      ...(restoreOrphan ? { availability: "recovery_required" } : {}),
+      encryption: getPublicEncryptionMetadata(getEncryptedFileMetadata(folder.id, name, encryptedFiles)),
+    });
+  }
+  return res.json(visibleFiles);
 });
 
 app.get("/preview/file/:scope/:name", authenticate, async (req, res) => {
@@ -14719,15 +14820,18 @@ function denyStrictLegacyApproval(res) {
   });
   return true;
 }
-app.post("/approve/:name", approveRateLimit, authenticate, requirePermission("approve"), async (req, res) => {
+async function handleApprovePending(req, res, targetById = null) {
   if (denyStrictLegacyApproval(res)) return;
-  const name = path.basename(req.params.name);
-  const requestedFolder = getAccessibleFolderOrRespond(req, res, req.query.folderId);
+  const name = targetById?.name || path.basename(req.params.name || "");
+  const requestedFolder = targetById?.folder || getAccessibleFolderOrRespond(req, res, req.query.folderId);
   if (!requestedFolder) return;
   if (!refreshAuthenticatedUser(req, res)) return;
   if (!req.user.permissions?.approve) return res.status(403).json({ error: "Permissao negada: approve" });
-  const target = await findPendingApprovalTarget(req, requestedFolder, name, { allowRestoreOrphan: true });
+  const target = targetById || await findPendingApprovalTarget(req, requestedFolder, name, { allowRestoreOrphan: true });
   if (!target) return res.status(404).json({ error: "Arquivo pendente nao encontrado" });
+  if (!targetById && !canAccessPendingFile(req, target.folder.id, name)) {
+    return res.status(404).json({ error: "Arquivo pendente nao encontrado" });
+  }
   if (target.restoreOrphan) return res.status(409).json({ error: "Payload pendente nao consta no backup restaurado; rejeite ou envie novamente" });
 
   try {
@@ -14735,14 +14839,16 @@ app.post("/approve/:name", approveRateLimit, authenticate, requirePermission("ap
       if (!refreshAuthenticatedUser(req, res)) return;
       if (!req.user.permissions?.approve) return res.status(403).json({ error: "Permissao negada: approve" });
       let folder = getApprovalFolderById(target.folder.id);
-      if (!folder || !isFolderAvailable(folder.id) || (!canManageAccess(req) && !hasFolderAccess(req, folder))) {
+      if (!folder || !isFolderAvailable(folder.id) || (!targetById && !canManageAccess(req) && !hasFolderAccess(req, folder))) {
         return res.status(403).json({ error: "Permissao negada para aprovar nesta pasta" });
       }
 
-      const pendingUploads = loadPendingUploads();
+      const pendingUploads = ensurePendingApprovalIds(loadPendingUploads());
       const key = getPendingKey(folder.id, name);
       const pendingEntry = getPendingUploadEntry(folder.id, name, pendingUploads);
-      if (!pendingEntry) return res.status(404).json({ error: "Arquivo pendente nao encontrado" });
+      if (!pendingEntry || targetById && pendingEntry.approvalId !== targetById.approvalId) {
+        return res.status(404).json({ error: "Arquivo pendente nao encontrado" });
+      }
       if (restoreProviderOrphans.isSuppressed(folder.id, name, "temp")) {
         return res.status(409).json({ error: "Payload pendente nao consta no backup restaurado; rejeite ou envie novamente" });
       }
@@ -14751,10 +14857,13 @@ app.post("/approve/:name", approveRateLimit, authenticate, requirePermission("ap
       if (!refreshAuthenticatedUser(req, res)) return;
       if (!req.user.permissions?.approve) return res.status(403).json({ error: "Permissao negada: approve" });
       folder = getApprovalFolderById(target.folder.id);
-      if (!folder || !isFolderAvailable(folder.id) || (!canManageAccess(req) && !hasFolderAccess(req, folder))) {
+      if (!folder || !isFolderAvailable(folder.id) || (!targetById && !canManageAccess(req) && !hasFolderAccess(req, folder))) {
         return res.status(403).json({ error: "Permissao negada para aprovar nesta pasta" });
       }
       const refreshedPendingEntry = getPendingUploadEntry(folder.id, name);
+      if (targetById && refreshedPendingEntry?.approvalId !== targetById.approvalId) {
+        return res.status(404).json({ error: "Arquivo pendente nao encontrado" });
+      }
       if (restoreProviderOrphans.isSuppressed(folder.id, name, "temp")) {
         return res.status(409).json({ error: "Payload pendente nao consta no backup restaurado; rejeite ou envie novamente" });
       }
@@ -14820,30 +14929,18 @@ app.post("/approve/:name", approveRateLimit, authenticate, requirePermission("ap
       savePendingUploads(pendingUploads);
       setFileOwner(folder.id, name, uploadedBy);
       logAnalyticsEvent("approval", {
-        filename: name,
+        approvalId: refreshedPendingEntry.approvalId,
         approvedBy: req.user.username,
-        folderId: folder.id,
-        folderName: folder.name,
       });
-      auditLog("file.approve", getAuditActor(req), { type: "file", id: name }, "approved", "success", {
-        from: "temp",
-        to: "uploads",
-        folderId: folder.id,
+      auditLog("file.approve", getAuditActor(req), { type: "pending_upload", id: refreshedPendingEntry.approvalId }, "approved", "success", {
         version: versionInfo.currentVersion,
       });
-      addActionHistory("approved", name, req.user.username, {
-        uploadedBy,
-        folderId: folder.id,
-        folderName: folder.name,
+      addActionHistory("approved", "Envio pendente", req.user.username, {
         version: versionInfo.currentVersion,
-        replaced: versionInfo.replaced,
       });
       return res.status(cloudCleanupPending || cloudSyncPending || trashCancellationPending ? 202 : 200).json({
         message: "Aprovado",
-        fileName: name,
-        folderId: folder.id,
         version: versionInfo.currentVersion,
-        replaced: versionInfo.replaced,
         cloudCleanupPending,
         cloudSyncPending,
         trashCancellationPending,
@@ -14853,44 +14950,58 @@ app.post("/approve/:name", approveRateLimit, authenticate, requirePermission("ap
     console.error("Erro ao aprovar arquivo:", sanitizeLogValue(error.message));
     res.status(500).json({ error: "Erro ao aprovar" });
   }
+}
+
+app.post("/approve/:name", approveRateLimit, authenticate, requirePermission("approve"), (req, res) =>
+  handleApprovePending(req, res));
+app.post("/pending/:id/approve", approveRateLimit, authenticate, requirePermission("approve"), (req, res) => {
+  const target = findPendingApprovalById(req, req.params.id);
+  if (!target) return res.status(404).json({ error: "Arquivo pendente nao encontrado" });
+  return handleApprovePending(req, res, target);
 });
 
 app.get("/reject/:name", rejectRateLimit, (_req, res) => res.setHeader("Allow", "POST").status(405).json({ error: "Metodo nao permitido" }));
-app.post("/reject/:name", rejectRateLimit, authenticate, requirePermission("approve"), async (req, res) => {
-  const name = path.basename(req.params.name);
-  const requestedFolder = getAccessibleFolderOrRespond(req, res, req.query.folderId);
+async function handleRejectPending(req, res, targetById = null) {
+  const name = targetById?.name || path.basename(req.params.name || "");
+  const requestedFolder = targetById?.folder || getAccessibleFolderOrRespond(req, res, req.query.folderId);
   if (!requestedFolder) return;
   if (!refreshAuthenticatedUser(req, res)) return;
   if (!req.user.permissions?.approve) return res.status(403).json({ error: "Permissao negada: approve" });
-  const target = await findPendingApprovalTarget(req, requestedFolder, name, { allowRestoreOrphan: true });
+  const target = targetById || await findPendingApprovalTarget(req, requestedFolder, name, { allowRestoreOrphan: true });
   if (!target) return res.status(404).json({ error: "Arquivo pendente nao encontrado" });
+  if (!targetById && !canAccessPendingFile(req, target.folder.id, name)) {
+    return res.status(404).json({ error: "Arquivo pendente nao encontrado" });
+  }
 
   return runCloudFileLifecycleMutation(target.folder.id, name, async () => {
     if (!refreshAuthenticatedUser(req, res)) return;
     if (!req.user.permissions?.approve) return res.status(403).json({ error: "Permissao negada: approve" });
     let folder = getApprovalFolderById(target.folder.id);
-    if (!folder || !isFolderAvailable(folder.id) || (!canManageAccess(req) && !hasFolderAccess(req, folder))) {
+    if (!folder || !isFolderAvailable(folder.id) || (!targetById && !canManageAccess(req) && !hasFolderAccess(req, folder))) {
       return res.status(403).json({ error: "Permissao negada para rejeitar nesta pasta" });
     }
 
-    let pendingUploads = loadPendingUploads();
+    let pendingUploads = ensurePendingApprovalIds(loadPendingUploads());
     const key = getPendingKey(folder.id, name);
     let pendingEntry = getPendingUploadEntry(folder.id, name, pendingUploads);
-    if (!pendingEntry) return res.status(404).json({ error: "Arquivo pendente nao encontrado" });
+    if (!pendingEntry || targetById && pendingEntry.approvalId !== targetById.approvalId) {
+      return res.status(404).json({ error: "Arquivo pendente nao encontrado" });
+    }
     let pendingPath = path.join(folder.tempDir, name);
     let restoreOrphan = restoreProviderOrphans.isSuppressed(folder.id, name, "temp");
     if (!restoreOrphan && !isExistingFile(pendingPath)) await ensureCloudFileCached(folder.id, name, pendingPath, "temp");
     if (!refreshAuthenticatedUser(req, res)) return;
     if (!req.user.permissions?.approve) return res.status(403).json({ error: "Permissao negada: approve" });
     folder = getApprovalFolderById(target.folder.id);
-    if (!folder || !isFolderAvailable(folder.id) || (!canManageAccess(req) && !hasFolderAccess(req, folder))) {
+    if (!folder || !isFolderAvailable(folder.id) || (!targetById && !canManageAccess(req) && !hasFolderAccess(req, folder))) {
       return res.status(403).json({ error: "Permissao negada para rejeitar nesta pasta" });
     }
     pendingPath = path.join(folder.tempDir, name);
     restoreOrphan = restoreProviderOrphans.isSuppressed(folder.id, name, "temp");
-    pendingUploads = loadPendingUploads();
+    pendingUploads = ensurePendingApprovalIds(loadPendingUploads());
     pendingEntry = getPendingUploadEntry(folder.id, name, pendingUploads);
-    if ((!restoreOrphan && !isExistingFile(pendingPath)) || !pendingEntry) {
+    if ((!restoreOrphan && !isExistingFile(pendingPath)) || !pendingEntry
+      || targetById && pendingEntry.approvalId !== targetById.approvalId) {
       return res.status(404).json({ error: "Arquivo pendente nao encontrado" });
     }
 
@@ -14902,7 +15013,6 @@ app.post("/reject/:name", rejectRateLimit, authenticate, requirePermission("appr
       }
     }
 
-    const uploadedBy = pendingEntry.uploadedBy || null;
     delete pendingUploads[key];
     if (folder.id === ROOT_FOLDER_ID && Object.hasOwn(pendingUploads, name)) delete pendingUploads[name];
     savePendingUploads(pendingUploads);
@@ -14915,18 +15025,21 @@ app.post("/reject/:name", rejectRateLimit, authenticate, requirePermission("appr
       console.error("[cloud-temp] rejection cleanup pending:", sanitizeLogValue(error.message));
     }
     logAnalyticsEvent("rejection", {
-      filename: name,
+      approvalId: pendingEntry.approvalId,
       rejectedBy: req.user.username,
-      folderId: folder.id,
-      folderName: folder.name,
     });
-    auditLog("file.reject", getAuditActor(req), { type: "file", id: name }, "rejected", "success", {
-      folderId: folder.id,
-      uploadedBy,
-    });
-    addActionHistory("rejected", name, req.user.username, { uploadedBy, folderId: folder.id, folderName: folder.name });
+    auditLog("file.reject", getAuditActor(req), { type: "pending_upload", id: pendingEntry.approvalId }, "rejected", "success");
+    addActionHistory("rejected", "Envio pendente", req.user.username, {});
     return res.status(cloudCleanupPending ? 202 : 200).json({ message: "Rejeitado", cloudCleanupPending });
   });
+}
+
+app.post("/reject/:name", rejectRateLimit, authenticate, requirePermission("approve"), (req, res) =>
+  handleRejectPending(req, res));
+app.post("/pending/:id/reject", rejectRateLimit, authenticate, requirePermission("approve"), (req, res) => {
+  const target = findPendingApprovalById(req, req.params.id);
+  if (!target) return res.status(404).json({ error: "Arquivo pendente nao encontrado" });
+  return handleRejectPending(req, res, target);
 });
 
 app.get("/delete/:name", deleteRateLimit, (_req, res) => res.setHeader("Allow", "POST").status(405).json({ error: "Metodo nao permitido" }));
@@ -15216,7 +15329,9 @@ app.put("/move", moveRateLimit, authenticate, async (req, res) => {
     }
 
     movePublicLinksForFile(name, finalName, sourceFolder.id, destinationFolder.id);
-    moveFilePermission(sourceFolder.id, name, destinationFolder.id, finalName);
+    const fileOwner = getRecordedOwner(sourceFolder.id, name);
+    const inheritsDestinationSharing = Boolean(fileOwner && fileOwner === destinationFolder.createdBy);
+    moveFilePermission(sourceFolder.id, name, destinationFolder.id, finalName, inheritsDestinationSharing);
     moveFileExpiration(sourceFolder.id, name, destinationFolder.id, finalName);
     moveFileVersions(sourceFolder.id, name, destinationFolder.id, finalName);
     moveEncryptedMetadata(sourceFolder.id, name, destinationFolder.id, finalName);

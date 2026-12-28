@@ -5,6 +5,16 @@ Latest application-code snapshot for this closure: 2026-10-16 after PR #201 merg
 
 Repository: bielxdh3/root.ark
 
+## 2026-12-28 Issue #472 account-private file and folder candidate
+
+- **[IMPLEMENTATION CANDIDATE]** PR #473 adds cross-account privacy gates for admins and `manageUsers`, opaque pending-approval identifiers, denial of cross-account password/2FA resets, a retained-owner guard for deleted-name recreation, a whole-instance backup-download denial, and sharing-safe file moves. Shared-group membership can no longer expand after an owner references the group in a file, folder, or account-wide share. Empty-trash management now processes only items visible to the caller and rechecks visibility before mutation. Ownerless records retain the current account-manager policy.
+- **[ROUTE INVENTORY]** [`issue-472-personal-space-privacy-inventory.md`](validation/issue-472-personal-space-privacy-inventory.md) maps file, folder, pending, trash, WebDAV, share, group, audit, analytics, quarantine, backup, and account-administration surfaces to their current service and route gates.
+- **[FOCUSED LOCAL VALIDATION]** The isolated group-membership route regression passed 1/1; the issue #472 UI regressions passed 4/4; JavaScript syntax checks and `git diff --check` passed. The issue integration test and focused trash-route test both hit the Windows chunk-staging ACL preflight before their assertions; no local server assertions are claimed and no broad local suite was run.
+- **[HOSTED VALIDATION PENDING]** Verify CI and the independent OrcAuditor review against the exact published PR head. Do not treat a pending check as a passing product gate or merge evidence.
+- **[LIMITATIONS]** Approvers can still see the number of opaque pending entries; administrative quarantine metadata still includes uploader, folder ID, size, reason, scan result, and timestamp; manager operations on ownerless records and instance backup restore remain. File and group sharing persistence in database mode and duplicate-name existence behavior require separate exact-head validation.
+
+**NEXT:** verify exact-head hosted CI and OrcAuditor review for PR #473, then record their outcomes and decide whether the remaining operational limitations need a separate scope before merge.
+
 ## 2026-12-23 Android CodeQL alerts #627–#630 (related to Issue #400)
 
 - **[IMPLEMENTATION CANDIDATE]** The Android owner-package import now rejects non-content, app-owned, private-path, and traversal URIs before `ContentResolver` access. Picker results produce one login transition regardless of the returned status; the document result does not authenticate the account. The owner-floor process guard uses an explicitly closable single permit and its close is idempotent.

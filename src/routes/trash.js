@@ -261,7 +261,7 @@ function registerTrashRoutes(app, context) {
     if (req.body?.confirmation !== "DELETE") {
       return res.status(400).json({ error: "Confirmacao invalida. Digite DELETE." });
     }
-    const items = listVisibleItems();
+    const items = listVisibleItems().filter((item) => canSeeItem(req, item));
     let deletedCount = 0;
     let pendingCount = 0;
     let terminalCount = 0;
@@ -279,6 +279,7 @@ function registerTrashRoutes(app, context) {
       }
       if (!currentItem || !["trashed", "remote_delete_pending"].includes(currentItem.status)) return;
       if (currentItem.itemType !== item.itemType || currentItem.originalFolderId !== item.originalFolderId || currentItem.originalFileName !== item.originalFileName || currentItem.trashPath !== item.trashPath) return;
+      if (!canSeeItem(req, currentItem)) return;
       try {
         let operationError = null;
         if (!isCloudStorageEnabled()) {

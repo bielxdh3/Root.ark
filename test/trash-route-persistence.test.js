@@ -24,6 +24,8 @@ let restoreSession = { username: "tester", role: "admin", permissions: { manageT
 let nextLifecycleGate = null;
 let onCloudList = () => {};
 let missingFolders = new Set();
+let canSeeTrashItemForTest = () => true;
+let bulkTrashDeleteCalls = [];
 const app = {
   get(route, ...handlers) { routes[`GET ${route}`] = handlers.at(-1); },
   post(route, ...handlers) { routes[`POST ${route}`] = handlers.at(-1); },
@@ -36,7 +38,7 @@ registerTrashRoutes(app, {
   authenticate() {},
   broadcastDataChanged(...event) { broadcasts.push(event); },
   canManageTrash() { return true; },
-  canSeeTrashItem() { return true; },
+  canSeeTrashItem(req, trashItem) { return canSeeTrashItemForTest(req, trashItem); },
   revalidateTrashManageAccess(_req, res) {
     if (trashManagerStillAuthorized) return true;
     res.status(403).json({ error: "Permissao negada: manageTrash" });
@@ -55,6 +57,7 @@ registerTrashRoutes(app, {
   },
   deleteCloudTrashItem: async () => true,
   deleteCloudTrashItemLater() {},
+  processCloudTrashDeletion: async (trashItem) => { bulkTrashDeleteCalls.push(trashItem.id); return trashItem; },
   ensureFolderDirectories() { return {}; },
   getAuditActor() { return { username: "tester", role: "admin" }; },
   getCloudStorageStatus() { return { provider: "s3" }; },
@@ -222,6 +225,24 @@ test("DELETE /trash stops its batch when manager authorization is revoked while 
   assert.equal(res.result.status, 403);
   assert.equal(trashRepository.getTrashItem(firstId).status, "trashed");
   assert.equal(trashRepository.getTrashItem(secondId).status, "trashed");
+});
+
+test("DELETE /trash processes only items the manager can see", async () => {
+  const privateId = require("node:crypto").randomUUID();
+  const visibleId = require("node:crypto").randomUUID();
+  item(privateId, { deletedBy: "alice" });
+  item(visibleId);
+  canSeeTrashItemForTest = (_req, trashItem) => trashItem.id === visibleId;
+  bulkTrashDeleteCalls = [];
+  const res = response();
+  try {
+    await routes["DELETE /trash"]({ ...request("unused"), body: { confirmation: "DELETE" } }, res);
+  } finally {
+    canSeeTrashItemForTest = () => true;
+  }
+  assert.deepEqual(bulkTrashDeleteCalls, [visibleId]);
+  assert.ok(trashRepository.getTrashItem(privateId), "the caller cannot purge an item outside its visible trash");
+  assert.equal(res.result.status, undefined);
 });
 
 test("POST /trash/:id/restore uses current permissions after waiting for the lifecycle lock", async () => {

@@ -122,21 +122,15 @@ function registerBackupRoutes(app, context) {
   });
 
   app.get("/backups/:id/download", ...access, (req, res) => {
-    try {
-      const { backup, archivePath } = backupService.getBackupOrThrow(req.params.id);
-      if (req.method !== "HEAD") {
-        auditLog("backup.downloaded", getAuditActor(req), { type: "backup", id: backup.id }, "downloaded", "success", {
-          filename: backup.filename,
-        });
-      }
-      res.download(archivePath, backup.filename);
-    } catch (error) {
-      respondBackupFailure(res, error, "download", "Nao foi possivel baixar o backup.", {
-        BACKUP_ID_INVALID: 404,
-        BACKUP_NOT_FOUND: 404,
-        BACKUP_ARCHIVE_NOT_FOUND: 404,
-      });
-    }
+    // Whole-instance archives contain every account's file bytes. Keep the
+    // server-side backup and restore paths, but never export the archive via
+    // an application session that can administer accounts.
+    auditLog("backup.download.blocked", getAuditActor(req), { type: "backup", id: req.params.id }, "download", "failure", {
+      reason: "whole_instance_archive_contains_other_accounts",
+    });
+    return res.status(403).set("Cache-Control", "no-store").json({
+      error: "Download de backup integral indisponivel pelo aplicativo.",
+    });
   });
 
   app.get("/backups/:id/manifest", ...access, async (req, res) => {

@@ -255,13 +255,17 @@
     if (!hasPermission("listPending") && !hasPermission("upload")) return "";
     const cards = state.pending.map((file) => {
       const recoveryRequired = file.restoreOrphan === true && file.availability === "recovery_required";
-      return '<article class="pending-row"><div class="file-cell"><span class="file-type-mark" aria-hidden="true">↑</span><span><strong>' + esc(file.name) + '</strong>' +
+      const canSeeName = typeof file.name === "string" && file.name.length > 0;
+      const label = canSeeName ? file.name : "Envio privado";
+      const approval = typeof file.approvalId === "string" ? file.approvalId : "";
+      const detail = canSeeName ? esc(ownerOf(file)) + " · " + esc(ui.formatBytes(file.size)) : "Aguardando revisão";
+      return '<article class="pending-row"><div class="file-cell"><span class="file-type-mark" aria-hidden="true">↑</span><span><strong>' + esc(label) + '</strong>' +
         (recoveryRequired ? '<span class="badge badge-warning">Recuperação necessária</span>' : "") +
-        '<small>' + esc(ownerOf(file)) + ' · ' + esc(ui.formatBytes(file.size)) + '</small>' +
+        '<small>' + detail + '</small>' +
         (recoveryRequired ? '<small class="pending-recovery-note">Arquivo original indisponível. Solicite um novo envio.</small>' : "") +
         '</span></div><div class="row-actions">' +
-        (!recoveryRequired && !isEncrypted(file) ? actionButton("preview-pending", "Pré-visualizar", { name: file.name, folder: fileFolderId(file) }, "button-quiet") : "") +
-        (hasPermission("approve") ? (recoveryRequired ? '<button type="button" class="button button-primary button-small" disabled>Aprovação indisponível</button>' : actionButton("approve-file", "Aprovar", { name: file.name, folder: fileFolderId(file) }, "button-primary")) + actionButton("reject-file", "Rejeitar", { name: file.name, folder: fileFolderId(file) }, "button-quiet") : "") +
+        (canSeeName && !recoveryRequired && !isEncrypted(file) ? actionButton("preview-pending", "Pré-visualizar", { name: file.name, folder: fileFolderId(file) }, "button-quiet") : "") +
+        (hasPermission("approve") ? (recoveryRequired ? '<button type="button" class="button button-primary button-small" disabled>Aprovação indisponível</button>' : actionButton("approve-file", canSeeName ? "Aprovar" : "Aprovar envio", { name: canSeeName ? file.name : "", folder: canSeeName ? fileFolderId(file) : "", approval }, "button-primary")) + actionButton("reject-file", canSeeName ? "Rejeitar" : "Rejeitar envio", { name: canSeeName ? file.name : "", folder: canSeeName ? fileFolderId(file) : "", approval }, "button-quiet") : "") +
         "</div></article>";
     }).join("");
     return '<section class="panel" id="pending-section"><div class="panel-heading"><div><p class="eyebrow">REVISÃO</p><h2 tabindex="-1">Aguardando aprovação</h2></div><span class="count-pill">' + state.pending.length + '</span></div>' + (cards || '<p class="empty-inline">Nenhum envio aguardando aprovação.</p>') + '</section>';
@@ -1302,11 +1306,14 @@
     }, true);
   }
 
-  async function approve(name, yes, folderId) {
+  async function approve(name, yes, folderId, approvalId = "") {
     const verb = yes ? "Aprovar" : "Rejeitar";
-    await confirmThen(verb + " envio?", '<p>Confirma ' + verb.toLowerCase() + ' o arquivo <strong>' + esc(name) + '</strong>?</p>', async () => {
+    const label = name || "envio privado";
+    await confirmThen(verb + " envio?", '<p>Confirma ' + verb.toLowerCase() + ' o <strong>' + esc(label) + '</strong>?</p>', async () => {
       try {
-        const path = api.query("/" + (yes ? "approve" : "reject") + "/" + encodeURIComponent(name), { folderId });
+        const path = approvalId
+          ? "/pending/" + encodeURIComponent(approvalId) + (yes ? "/approve" : "/reject")
+          : api.query("/" + (yes ? "approve" : "reject") + "/" + encodeURIComponent(name), { folderId });
         const result = await api.post(path, {});
         let message;
         let tone = "success";
@@ -1355,12 +1362,12 @@
   }
 
   async function emptyTrash() {
-    const form = await dialogConfirm({ title: "Esvaziar toda a lixeira?", eyebrow: "AÇÃO IRREVERSÍVEL", confirmLabel: "Excluir itens", danger: true, content: '<p>Todos os itens visíveis serão excluídos permanentemente.</p><label class="field-row"><span>Digite DELETE para confirmar</span><input class="field" name="confirmation" autocomplete="off" required></label>' });
+    const form = await dialogConfirm({ title: "Esvaziar itens acess\u00edveis da lixeira?", eyebrow: "AÇÃO IRREVERSÍVEL", confirmLabel: "Excluir itens", danger: true, content: '<p>Todos os itens da lixeira que voc\u00ea pode acessar ser\u00e3o exclu\u00eddos permanentemente.</p><label class="field-row"><span>Digite DELETE para confirmar</span><input class="field" name="confirmation" autocomplete="off" required></label>' });
     if (!form || form.get("confirmation") !== "DELETE") {
       if (form) ui.toast("A confirmação não corresponde.", "error");
       return;
     }
-    try { await api.delete("/trash", { json: { confirmation: "DELETE" } }); ui.toast("Lixeira esvaziada.", "success"); await loadRoute(); }
+    try { await api.delete("/trash", { json: { confirmation: "DELETE" } }); ui.toast("Itens acess\u00edveis exclu\u00eddos permanentemente.", "success"); await loadRoute(); }
     catch (error) { reportError(error); }
   }
 
@@ -1370,6 +1377,7 @@
     const action = button.dataset.action;
     const name = button.dataset.name || "";
     const id = button.dataset.id || "";
+    const approvalId = button.dataset.approval || "";
     const folderId = button.dataset.folder || state.folderId;
     if (uploadInProgress && ["create-folder", "select-folder", "rename-folder", "folder-access", "folder-expiration", "delete-folder"].includes(action)) {
       return ui.toast("Aguarde o envio terminar antes de alterar ou trocar de pasta.", "error");
@@ -1410,8 +1418,8 @@
       return;
     }
     if (action === "delete-file") return moveFileToTrash(name, folderId);
-    if (action === "approve-file") return approve(name, true, folderId);
-    if (action === "reject-file") return approve(name, false, folderId);
+    if (action === "approve-file") return approve(name, true, folderId, approvalId);
+    if (action === "reject-file") return approve(name, false, folderId, approvalId);
     if (action === "copy-share-link") {
       const input = document.getElementById("share-link-value");
       try {
