@@ -325,7 +325,12 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
 
   await t.test("encrypted-file grants reject administrator and user-manager recipients", async () => {
     const encryptedPath = path.join(directory, "data", "encrypted-files.json");
-    const encryptedBefore = fs.existsSync(encryptedPath) ? fs.readFileSync(encryptedPath) : null;
+    let encryptedBefore = null;
+    try {
+      encryptedBefore = fs.readFileSync(encryptedPath);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
     write("data/encrypted-files.json", {
       "root/alice.txt": {
         encryptionLevel: "client-key",
@@ -344,7 +349,7 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
         assert.deepEqual(metadata["root/alice.txt"].accessControl.authorizedUsers, ["alice"]);
       }
     } finally {
-      if (encryptedBefore) fs.writeFileSync(encryptedPath, encryptedBefore);
+      if (encryptedBefore !== null) fs.writeFileSync(encryptedPath, encryptedBefore);
       else fs.rmSync(encryptedPath, { force: true });
     }
   });
