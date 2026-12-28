@@ -433,6 +433,11 @@ test("version and pending mutations serialize with cache hydration", { timeout: 
     headers: { cookie, origin: `http://127.0.0.1:${port}`, "x-csrf-token": csrf, "content-type": "application/json", "content-length": 2 },
     body: "{}",
   });
+  const approvePendingById = (name) => {
+    const entry = JSON.parse(fs.readFileSync(pendingRegistryPath, "utf8"))[`root/${name}`];
+    assert.match(entry?.approvalId || "", /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    return mutate(`/pending/${entry.approvalId}/approve`, "POST");
+  };
   const limitedLoginBody = JSON.stringify({ username: "limited", password });
   const limitedLogin = await request(port, "/auth/login", { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(limitedLoginBody) }, body: limitedLoginBody });
   assert.equal(limitedLogin.status, 200, limitedLogin.body);
@@ -531,7 +536,7 @@ test("version and pending mutations serialize with cache hydration", { timeout: 
   assert.equal(cloud.deleteAttemptCount(approvalProviderKey), approvalDeleteAttempts, "restart cancellation detects the local replacement before provider deletion");
 
   fs.writeFileSync(failApprovalHistorySave, "fail once");
-  const failedReplacementApproval = await mutate(`/approve/${approveSaveFailureName}?folderId=root`, "POST");
+  const failedReplacementApproval = await approvePendingById(approveSaveFailureName);
   const replacementPending = JSON.parse(fs.readFileSync(pendingRegistryPath, "utf8"))[`root/${approveSaveFailureName}`];
   const replacementHistory = JSON.parse(fs.readFileSync(versionHistoryPath, "utf8"))[`root/${approveSaveFailureName}`];
   assert.equal(failedReplacementApproval.status, 500);
@@ -542,7 +547,7 @@ test("version and pending mutations serialize with cache hydration", { timeout: 
   assert.deepEqual(replacementHistory, initialHistory[`root/${approveSaveFailureName}`]);
 
   fs.writeFileSync(failApprovalHistorySave, "fail once");
-  const failedInitialApproval = await mutate(`/approve/${approveInitialSaveFailureName}?folderId=root`, "POST");
+  const failedInitialApproval = await approvePendingById(approveInitialSaveFailureName);
   const initialPending = JSON.parse(fs.readFileSync(pendingRegistryPath, "utf8"))[`root/${approveInitialSaveFailureName}`];
   const historyAfterInitialApproval = JSON.parse(fs.readFileSync(versionHistoryPath, "utf8"));
   assert.equal(failedInitialApproval.status, 500);
@@ -633,7 +638,7 @@ test("version and pending mutations serialize with cache hydration", { timeout: 
 
   const failedReplacementQueuePath = path.join(cloudUploadQueueDirectory, `${crypto.createHash("sha256").update(`root\0${approveSaveFailureName}`).digest("hex")}.json`);
   assert.equal(fs.existsSync(failedReplacementQueuePath), false, "a failed local version transaction removes the staged provider intent");
-  const successfulReplacementApproval = await mutate(`/approve/${approveSaveFailureName}?folderId=root`, "POST");
+  const successfulReplacementApproval = await approvePendingById(approveSaveFailureName);
   assert.equal(successfulReplacementApproval.status, 202, successfulReplacementApproval.body);
   assert.equal(JSON.parse(successfulReplacementApproval.body).cloudSyncPending, true);
   const replacementCurrentKey = `rootark/uploads/root/${approveSaveFailureName}`;

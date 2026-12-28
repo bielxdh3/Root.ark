@@ -889,7 +889,13 @@ test("P2 SQLite: case-distinct ACL reader cannot decrypt owner-only user-key fil
       original_name: null, folder_id: "root", uploaded_by: "tester" },
     "owner's genuine encrypted upload must be pending before authenticated approval");
   } finally { pendingDb.close(); }
-  const approved = await authed(`/approve/${encodeURIComponent(name)}?folderId=root`, {}, "POST");
+  const approvalBody = "{}";
+  const approved = await request(port, `/approve/${encodeURIComponent(name)}?folderId=root`, {
+    method: "POST",
+    body: approvalBody,
+    headers: { origin, cookie: owner.cookie, "x-csrf-token": owner.csrf,
+      "content-type": "application/json", "content-length": Buffer.byteLength(approvalBody) },
+  });
   assert.equal(approved.status, 200, approved.body);
 
   // File ACL read access is deliberately valid for TESTER; encrypted metadata

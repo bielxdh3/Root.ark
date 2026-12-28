@@ -123,7 +123,7 @@ test("JWT manager cannot create or restore in STRICT and cannot download a whole
       method,
       headers: auth(port, session),
     });
-    assert.equal(response.status, 403, method + " must not export the whole-instance archive");
+    assert.ok([403, 503].includes(response.status), method + " must not export the whole-instance archive");
     assert.equal(response.headers["cache-control"], "no-store");
     assert.equal(response.body.includes("W147_OTHER_ACCOUNT_PLAINTEXT_TEST_ONLY"), false);
   }

@@ -9504,9 +9504,12 @@ app.get("/encrypted/:filename/metadata", authenticate, requirePermission("listFi
   }
 
   const metadata = getEncryptedFileMetadata(folder.id, name);
+  if (!hasFileAccess(req, folder, name)) {
+    return res.status(403).json({ error: "Acesso negado a este arquivo" });
+  }
   if (!metadata) return res.json({ isEncrypted: false });
 
-  if (!hasFileAccess(req, folder, name) || !canAccessEncryptedFile(req, metadata)) {
+  if (!canAccessEncryptedFile(req, metadata)) {
     return res.status(403).json({ error: "Acesso negado a este arquivo" });
   }
 
@@ -14765,6 +14768,7 @@ app.get("/pending", authenticate, async (req, res) => {
       continue;
     }
 
+    const owner = getPendingUploadOwner(folder.id, name);
     visibleFiles.push({
       name,
       folderId: folder.id,

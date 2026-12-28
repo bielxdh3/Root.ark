@@ -57,7 +57,10 @@ registerTrashRoutes(app, {
   },
   deleteCloudTrashItem: async () => true,
   deleteCloudTrashItemLater() {},
-  processCloudTrashDeletion: async (trashItem) => { bulkTrashDeleteCalls.push(trashItem.id); return trashItem; },
+  processCloudTrashDeletion: async (trashItem) => {
+    bulkTrashDeleteCalls.push(trashItem.id);
+    return trashService.processRemoteDeletion({ item: trashItem, provider: deleteCloudTrashItem });
+  },
   ensureFolderDirectories() { return {}; },
   getAuditActor() { return { username: "tester", role: "admin" }; },
   getCloudStorageStatus() { return { provider: "s3" }; },

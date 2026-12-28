@@ -100,10 +100,12 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     const csrf = cookies.find((cookie) => cookie.startsWith("rootark_csrf=")).split("=", 2)[1];
     const basic = `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
     const call = async (method, url, body) => {
+      const encodedBody = body ? JSON.stringify(body) : undefined;
       const response = await request(port, url, {
         method,
-        headers: { cookie: cookies.join("; "), origin: `http://127.0.0.1:${port}`, "x-csrf-token": csrf, ...(body ? { "content-type": "application/json" } : {}) },
-        body: body ? JSON.stringify(body) : undefined,
+        headers: { cookie: cookies.join("; "), origin: `http://127.0.0.1:${port}`, "x-csrf-token": csrf,
+          ...(encodedBody ? { "content-type": "application/json", "content-length": Buffer.byteLength(encodedBody) } : {}) },
+        body: encodedBody,
         signal: t.signal,
       });
       return { status: response.status, text: String(response.body) };
