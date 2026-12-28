@@ -293,7 +293,10 @@ function createTapProgressRecorder(write) {
     if (nestedDetailed < 8) {
       const location = nestedPending.locationLine === null ? "" : ` locationLine=${nestedPending.locationLine}`;
       const assertion = nestedPending.assertionLine === null ? "" : ` assertionLine=${nestedPending.assertionLine}`;
-      write(`FAIL nested detail depth=${nestedPending.depth} index=${nestedPending.index} nameSha256=${nestedPending.nameHash} testPathSha256=${nestedPending.pathHash} failureType=${nestedPending.failureType} code=${nestedPending.code}${location}${assertion}`);
+      const statusComparison = nestedPending.operator === "strictEqual"
+        && nestedPending.expectedStatus !== null && nestedPending.actualStatus !== null
+        ? ` expectedStatus=${nestedPending.expectedStatus} actualStatus=${nestedPending.actualStatus}` : "";
+      write(`FAIL nested detail depth=${nestedPending.depth} index=${nestedPending.index} nameSha256=${nestedPending.nameHash} testPathSha256=${nestedPending.pathHash} failureType=${nestedPending.failureType} code=${nestedPending.code}${location}${assertion}${statusComparison}`);
       nestedDetailed++;
     }
     nestedPending = null;
@@ -479,7 +482,8 @@ function createTapProgressRecorder(write) {
             state.lastNestedFailureHash = hash(nestedResult[4]);
             nestedPending = { depth, index: nestedResult[3], nameHash: state.lastNestedFailureHash,
               pathHash: "none", locationLine: null, assertionLine: null, stackOpen: false,
-              failureType: "unknown", code: "unknown" };
+              failureType: "unknown", code: "unknown", operator: null,
+              expectedStatus: null, actualStatus: null };
           }
         }
       }
@@ -532,6 +536,12 @@ function createTapProgressRecorder(write) {
           if (kind && SAFE_FAILURE_TYPES.has(kind[1])) nestedPending.failureType = kind[1];
           const code = /^code: '([A-Z0-9_]{1,40})'$/.exec(detail);
           if (code && SAFE_CODES.has(code[1])) nestedPending.code = code[1];
+          const operator = /^operator: '([A-Za-z]{1,40})'$/.exec(detail);
+          if (operator && operator[1] === "strictEqual") nestedPending.operator = operator[1];
+          const expectedStatus = /^expected: ([1-5]\d{2})$/.exec(detail);
+          if (expectedStatus) nestedPending.expectedStatus = Number(expectedStatus[1]);
+          const actualStatus = /^actual: ([1-5]\d{2})$/.exec(detail);
+          if (actualStatus) nestedPending.actualStatus = Number(actualStatus[1]);
         }
       }
       if (pending) {
