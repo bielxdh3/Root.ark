@@ -234,6 +234,7 @@ test("DELETE /trash processes only items the manager can see", async () => {
   const visibleId = require("node:crypto").randomUUID();
   item(privateId, { deletedBy: "alice" });
   item(visibleId);
+  trashManagerStillAuthorized = true;
   canSeeTrashItemForTest = (_req, trashItem) => trashItem.id === visibleId;
   bulkTrashDeleteCalls = [];
   const res = response();
@@ -241,6 +242,7 @@ test("DELETE /trash processes only items the manager can see", async () => {
     await routes["DELETE /trash"]({ ...request("unused"), body: { confirmation: "DELETE" } }, res);
   } finally {
     canSeeTrashItemForTest = () => true;
+    trashManagerStillAuthorized = true;
   }
   assert.deepEqual(bulkTrashDeleteCalls, [visibleId]);
   assert.ok(trashRepository.getTrashItem(privateId), "the caller cannot purge an item outside its visible trash");
