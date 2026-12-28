@@ -307,6 +307,36 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     assert.equal((await alice("PUT", "/account-access", { users: {} })).status, 200);
   });
 
+  await t.test("an administrator can create a folder when the dialog lists the owner as a recipient", async () => {
+    const response = await admin("POST", "/folders", {
+      name: "admin-default-folder",
+      allowedUsers: ["root-admin"],
+    });
+    assert.equal(response.status, 201, response.text);
+    const folder = JSON.parse(response.text);
+    assert.equal(folder.createdBy, "root-admin");
+    assert.deepEqual(folder.allowedUsers, []);
+  });
+
+  await t.test("encrypted-file grants reject administrator and user-manager recipients", async () => {
+    write("data/encrypted-files.json", {
+      "root/alice.txt": {
+        encryptionLevel: "client-key",
+        originalFilename: "alice.txt",
+        accessControl: { owner: "alice", authorizedUsers: ["alice"] },
+      },
+    });
+    for (const username of ["root-admin", "manager"]) {
+      const response = await alice("POST", "/encrypted/alice.txt/grant-access", {
+        folderId: "root",
+        username,
+      });
+      assert.equal(response.status, 400, response.text);
+      const metadata = JSON.parse(fs.readFileSync(path.join(directory, "data", "encrypted-files.json"), "utf8"));
+      assert.deepEqual(metadata["root/alice.txt"].accessControl.authorizedUsers, ["alice"]);
+    }
+  });
+
   await t.test("administrators and user managers are not offered or accepted as share recipients", async () => {
     const fileAccess = JSON.parse((await alice("GET", "/file-access?name=alice.txt")).text);
     const folderAccess = JSON.parse((await alice("GET", "/folders/fa/access")).text);

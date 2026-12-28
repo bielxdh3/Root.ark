@@ -3942,13 +3942,13 @@ function getEligibleShareUsers(owner) {
   return loadUsers().filter((user) => user.username !== owner && isShareRecipientEligible(user));
 }
 
-function getShareRecipientError(usernames, users = loadUsers()) {
+function getShareRecipientError(usernames, users = loadUsers(), actorUsername = null) {
   const usersByName = new Map(users.map((user) => [user.username, user]));
   const invalid = [];
   let hasManager = false;
   for (const rawName of usernames) {
     const username = String(rawName || "").trim();
-    if (!username) continue;
+    if (!username || username === actorUsername) continue;
     const user = usersByName.get(username);
     if (!user) invalid.push(username);
     else if (!isShareRecipientEligible(user)) hasManager = true;
@@ -8371,13 +8371,13 @@ app.put("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
         username,
         { read: true, edit: false },
       ]));
-  const recipientError = getShareRecipientError(Object.keys(requestedUsers));
+  const recipientError = getShareRecipientError(Object.keys(requestedUsers), loadUsers(), req.user.username);
   if (recipientError) return res.status(400).json({ error: recipientError });
   const userAccess = {};
 
   for (const [username, access] of Object.entries(requestedUsers)) {
     const cleanUsername = String(username || "").trim();
-    if (!cleanUsername) continue;
+    if (!cleanUsername || cleanUsername === req.user.username) continue;
 
     const canEdit = Boolean(access?.edit);
     const canRead = Boolean(access?.read) || canEdit;
@@ -8395,7 +8395,7 @@ app.put("/file-access", fileAccessRateLimit, authenticate, async (req, res) => {
   if (!finalFolder || !hasFileEditAccess(req, finalFolder, name)) {
     return res.status(403).json({ error: "Permissao negada para editar este arquivo" });
   }
-  const finalRecipientError = getShareRecipientError(Object.keys(userAccess));
+  const finalRecipientError = getShareRecipientError(Object.keys(userAccess), loadUsers(), req.user.username);
   if (finalRecipientError) return res.status(400).json({ error: finalRecipientError });
   const entries = loadFilePermissions();
   const key = getFilePermissionKey(folder.id, name);
@@ -8919,7 +8919,7 @@ app.put("/account-access", fileAccessRateLimit, authenticate, (req, res) => {
   if (!requested || typeof requested !== "object" || Array.isArray(requested)) {
     return res.status(400).json({ error: "Usuarios invalidos" });
   }
-  const recipientError = getShareRecipientError(Object.keys(requested).filter((name) => name !== owner));
+  const recipientError = getShareRecipientError(Object.keys(requested), loadUsers(), owner);
   if (recipientError) return res.status(400).json({ error: recipientError });
   if (groupIds === null) return res.status(400).json({ error: "Grupos invalidos" });
   // "sistema" marks files without an owner; an account with that name owns none of them.
@@ -8976,12 +8976,12 @@ app.post("/folders", authenticate, (req, res) => {
     return res.status(400).json({ error: "Grupos invalidos" });
   }
 
-  const recipientError = getShareRecipientError(Object.keys(requestedUsers));
+  const recipientError = getShareRecipientError(Object.keys(requestedUsers), loadUsers(), req.user.username);
   if (recipientError) return res.status(400).json({ error: recipientError });
 
   for (const [username, access] of Object.entries(requestedUsers)) {
     const cleanUsername = String(username || "").trim();
-    if (!cleanUsername) continue;
+    if (!cleanUsername || cleanUsername === req.user.username) continue;
 
     const canEdit = Boolean(access?.edit);
     const canRead = Boolean(access?.read) || canEdit;
@@ -9069,12 +9069,12 @@ app.put("/folders/:id/access", authenticate, (req, res) => {
         { read: true, edit: false },
       ]));
   const folderUsers = {};
-  const recipientError = getShareRecipientError(Object.keys(requestedUsers));
+  const recipientError = getShareRecipientError(Object.keys(requestedUsers), loadUsers(), req.user.username);
   if (recipientError) return res.status(400).json({ error: recipientError });
 
   for (const [username, access] of Object.entries(requestedUsers)) {
     const cleanUsername = String(username || "").trim();
-    if (!cleanUsername) continue;
+    if (!cleanUsername || cleanUsername === req.user.username) continue;
 
     const canEdit = Boolean(access?.edit);
     const canRead = Boolean(access?.read) || canEdit;
@@ -9667,6 +9667,12 @@ app.post("/encrypted/:filename/grant-access", authenticate, (req, res) => {
   if (!administersAccess(req, finalMetadata.accessControl?.owner)) {
     return res.status(403).json({ error: "Apenas o dono ou admin pode conceder acesso" });
   }
+  const users = loadUsers();
+  if (!users.some((user) => user.username === username)) {
+    return res.status(404).json({ error: "Usuario nao encontrado" });
+  }
+  const recipientError = getShareRecipientError([username], users, req.user.username);
+  if (recipientError) return res.status(400).json({ error: recipientError });
   const entries = loadEncryptedFiles();
   const key = getEncryptedFileKey(finalFolder.id, name);
   if (!entries[key]?.accessControl) return res.status(404).json({ error: "Arquivo criptografado nao encontrado" });

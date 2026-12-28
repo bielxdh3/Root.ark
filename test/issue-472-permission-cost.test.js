@@ -56,3 +56,16 @@ test("one shared file does not grant access to pending uploads from its private 
   assert.equal(context.canAccessPendingFile({ user: { username: "bob" } }, folder.id, "private-pending.txt"), false);
   assert.equal(folderGrantChecks, 1, "pending access is decided by an explicit folder grant");
 });
+
+test("an account may list itself as folder owner without receiving a self-share", () => {
+  const context = vm.createContext({});
+  vm.runInContext(["canManageAccess", "isShareRecipientEligible", "getShareRecipientError"].map(extract).join("\n"), context);
+  const users = [
+    { username: "root-admin", role: "admin", permissions: {} },
+    { username: "manager", role: "user", permissions: { manageUsers: true } },
+    { username: "alice", role: "user", permissions: {} },
+  ];
+
+  assert.equal(context.getShareRecipientError(["root-admin"], users, "root-admin"), null);
+  assert.match(context.getShareRecipientError(["manager"], users, "alice"), /nao podem receber compartilhamentos/);
+});
