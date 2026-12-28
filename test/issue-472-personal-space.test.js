@@ -422,6 +422,11 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
   await t.test("a single file shared from a private folder exposes only that file", async () => {
     assert.equal((await shareFile("inside.txt", "fa", read)).status, 200);
     assert.deepEqual(await bobSees(), { root: [], folder: ["inside.txt"], search: ["inside.txt"] });
+    const pending = await bob("GET", "/pending?folderId=fa");
+    assert.equal(pending.status, 200, pending.text);
+    assert.doesNotMatch(pending.text, /alice-pending\.txt/);
+    assert.ok([403, 404].includes((await bob("GET", "/preview/text/pending/alice-pending.txt?folderId=fa")).status));
+    assert.ok([403, 404].includes((await bob("GET", "/preview/file/pending/alice-pending.txt?folderId=fa")).status));
     assert.equal((await shareFile("inside.txt", "fa", {})).status, 200);
     assert.deepEqual(await bobSees(), nothing);
   });

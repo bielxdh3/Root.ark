@@ -6385,10 +6385,10 @@ function canAccessPendingFile(req, folderId, fileName) {
   if (!owner && managesUnowned(req, owner)) return true;
   const folder = getFolderById(folderId);
   // Account principals are case-sensitive in login and SQLite. A user with
-  // upload permission must not preview another account's pending bytes. A
-  // folder share applies only to non-manager accounts and never to the root.
+  // upload permission must not preview another account's pending bytes. A file
+  // share opens folder navigation, not access to other pending uploads.
   return Boolean(!canManageAccess(req) && folder && !folder.isRoot && folder.id !== ROOT_FOLDER_ID
-    && hasFolderAccess(req, folder));
+    && getFolderGrant(req, folder, loadFilePermissions()).read);
 }
 
 function resolveScopedFile(scope, rawName, rawFolderId = ROOT_FOLDER_ID) {
@@ -14750,9 +14750,7 @@ app.get("/pending", authenticate, async (req, res) => {
     catch (error) { if (error.code !== "ENOENT") continue; }
     if ((!stats || stats.isSymbolicLink() || !stats.isFile()) && !restoreOrphan) continue;
 
-    const owner = entry?.uploadedBy || null;
-    const canSeeName = owner === req.user.username || managesUnowned(req, owner)
-      || (!canManageAccess(req) && !folder.isRoot && folder.id !== ROOT_FOLDER_ID && hasFolderAccess(req, folder));
+    const canSeeName = canAccessPendingFile(req, folder.id, name);
     if (!canSeeName) {
       if (canListAllPending) visibleFiles.push({
         approvalId: entry.approvalId,
