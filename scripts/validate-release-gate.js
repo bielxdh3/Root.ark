@@ -161,9 +161,9 @@ for (const [name, files] of [
   ...(process.platform === "win32" && name === "Upload security boundary" ? ["--test-concurrency=2"] : []),
   ...files], { blockedOnMissing: true });
 
-// npm forwards args after `--` to the unchanged `node --test` script. Match
-// the Windows canonical runner's concurrency and worker-output preload without
-// filtering, skipping or weakening any mandatory test cases.
+// npm forwards args after `--` to the canonical test wrapper, which passes them
+// to `node --test`. Match the Windows canonical runner's concurrency and
+// worker-output preload without filtering, skipping or weakening mandatory tests.
 const npmTest = getNpmInvocation(["test", "--", "--test-reporter=tap", "--test-concurrency=2"]);
 if (results.some((result) => result.status === "FAIL")) {
   record("final-head canonical npm test", "SKIPPED", "earlier mandatory gate failed; run after correction");

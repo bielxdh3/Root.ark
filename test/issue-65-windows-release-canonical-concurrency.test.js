@@ -22,7 +22,7 @@ test("Windows mandatory release gate runs the same full canonical test suite wit
   assert.deepEqual(npmTestArgs("validate-release-gate.js", "npmTest"), expected,
     "release gate must not use unbounded parallel files and destabilize restore fixtures");
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-  assert.equal(manifest.scripts.test, "node --test",
+  assert.equal(manifest.scripts.test, "node scripts/run-tests-with-temp.js",
     "both invocations must retain the unfiltered, mandatory full test suite");
   const workflow = fs.readFileSync(path.join(ROOT, ".github", "workflows",
     "security-regression.yml"), "utf8");

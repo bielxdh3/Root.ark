@@ -15,8 +15,6 @@ const environment = {
   ROOTARK_TEST_TMP: testRoot,
   ROOTARK_TEST_TMP_DIR: testRoot,
   ROOTARK_TEST_TMP_ACTIVE: "1",
-  TEMP: testRoot,
-  TMP: testRoot,
 };
 
 if (process.platform === "win32") {
@@ -31,8 +29,6 @@ if (process.platform === "win32") {
   environment.HOME = testRoot;
   environment.TEMP = tempDirectory;
   environment.TMP = tempDirectory;
-} else {
-  environment.TMPDIR = testRoot;
 }
 
 let exitCode = 1;
