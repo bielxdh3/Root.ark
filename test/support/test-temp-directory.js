@@ -10,6 +10,9 @@ const { ensureWindowsChunkUploadRoot } =
 let activeRoot = null;
 let activeRootIdentity = null;
 let exitCleanupRegistered = false;
+const inheritedManagedRoot = process.env.ROOTARK_TEST_TMP_ACTIVE === "1"
+  ? canonicalDirectory(process.env.ROOTARK_TEST_TMP)
+  : "";
 
 function canonicalDirectory(directory) {
   if (typeof directory !== "string" || !path.isAbsolute(directory)) {
@@ -71,6 +74,7 @@ function registerExitCleanup() {
 }
 
 function testTempRoot() {
+  if (inheritedManagedRoot) return inheritedManagedRoot;
   if (activeRoot) return activeRoot;
 
   const configured = configuredBase();

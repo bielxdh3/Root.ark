@@ -14,6 +14,7 @@ const environment = {
   ...process.env,
   ROOTARK_TEST_TMP: testRoot,
   ROOTARK_TEST_TMP_DIR: testRoot,
+  ROOTARK_TEST_TMP_ACTIVE: "1",
   TEMP: testRoot,
   TMP: testRoot,
 };

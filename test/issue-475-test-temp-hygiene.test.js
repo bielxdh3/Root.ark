@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
-const { createTestTempRoot } = require("./support/test-temp-directory");
+const { createTestTempDirectory } = require("./support/test-temp-directory");
 
 function sameDirectory(left, right) {
   if (typeof left !== "string" || typeof right !== "string") return false;
@@ -35,7 +35,7 @@ test("test fixtures use the managed temp root and are removed after failure", { 
       "TMP must stay inside the managed test root");
   }
 
-  const base = createTestTempRoot();
+  const base = createTestTempDirectory("issue-475-cleanup-base-");
   const helperPath = path.resolve(__dirname, "support/test-temp-directory.js");
   const childSource = [
     "const { createTestTempRoot, createTestTempDirectory } = require("
@@ -55,6 +55,7 @@ test("test fixtures use the managed temp root and are removed after failure", { 
       ...process.env,
       ROOTARK_TEST_TMP: base,
       ROOTARK_TEST_TMP_DIR: base,
+      ROOTARK_TEST_TMP_ACTIVE: "",
       TEMP: base,
       TMP: base,
       TMPDIR: base,
