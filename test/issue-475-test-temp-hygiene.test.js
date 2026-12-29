@@ -38,7 +38,7 @@ test("test fixtures use the managed temp root and are removed after failure", { 
   const base = createTestTempDirectory("p".repeat(65));
   if (process.platform === "win32") {
     assert.match(path.basename(base), /^t-[a-f0-9]{20}$/,
-      "long fixture labels must not lengthen Windows ACL command paths");
+      "descriptive fixture labels must not lengthen Windows ACL command paths");
   }
   const helperPath = path.resolve(__dirname, "support/test-temp-directory.js");
   const childSource = [

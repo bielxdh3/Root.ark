@@ -33,7 +33,9 @@ function createPrivateDirectory(parent, prefix) {
   if (typeof prefix !== "string" || !/^[a-zA-Z0-9-]{1,65}$/.test(prefix)) {
     throw Error("INVALID_TEST_TEMP_PREFIX");
   }
-  const directory = path.join(parent, prefix + crypto.randomBytes(10).toString("hex"));
+  // Keep Windows ACL command lines bounded; callers may supply descriptive labels.
+  const directoryPrefix = process.platform === "win32" && prefix.length > 2 ? "t-" : prefix;
+  const directory = path.join(parent, directoryPrefix + crypto.randomBytes(10).toString("hex"));
   if (fs.existsSync(directory)) throw Error("TEST_TEMP_DIRECTORY_EXISTS");
   if (process.platform === "win32") {
     ensureWindowsChunkUploadRoot(directory);

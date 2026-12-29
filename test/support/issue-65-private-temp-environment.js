@@ -33,7 +33,7 @@ async function withPrivateWindowsTestTemp(run) {
       if (root) {
         if (typeof parent !== "string" ||
             path.resolve(path.dirname(root)).toLowerCase() !== path.resolve(parent).toLowerCase() ||
-            !/^rootark-zk65-positive-temp-[a-f0-9]{20}$/.test(path.basename(root))) {
+            !/^t-[a-f0-9]{20}$/.test(path.basename(root))) {
           throw Error("UNEXPECTED_PRIVATE_TEST_TEMP");
         }
         fs.rmSync(root, { recursive: true, force: true });
