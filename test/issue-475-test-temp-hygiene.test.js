@@ -42,16 +42,19 @@ test("test fixtures use the managed temp root and are removed after failure", { 
   }
   const helperPath = path.resolve(__dirname, "support/test-temp-directory.js");
   const childSource = [
-    "const { createTestTempRoot, createTestTempDirectory } = require("
+    "const { createTestTempRoot, createTestTempDirectory, cleanupTestTempRoot } = require("
       + JSON.stringify(helperPath) + ");",
-    "const root = createTestTempRoot();",
-    "createTestTempDirectory('f-');",
-    "const path = require('node:path');",
-    "const same = process.platform === 'win32'",
-    "  ? path.dirname(root).toLowerCase() === process.env.ROOTARK_TEST_TMP.toLowerCase()",
-    "  : path.dirname(root) === process.env.ROOTARK_TEST_TMP;",
-    "if (!same) process.exitCode = 2;",
-    "else { process.stdout.write('ROOTARK_TEST_TEMP_CREATED\\n'); process.exitCode = 1; }",
+    "let root;",
+    "try {",
+    "  root = createTestTempRoot();",
+    "  createTestTempDirectory('f-');",
+    "  const path = require('node:path');",
+    "  const same = process.platform === 'win32'",
+    "    ? path.dirname(root).toLowerCase() === process.env.ROOTARK_TEST_TMP.toLowerCase()",
+    "    : path.dirname(root) === process.env.ROOTARK_TEST_TMP;",
+    "  if (!same) process.exitCode = 2;",
+    "  else { process.stdout.write('ROOTARK_TEST_TEMP_CREATED\\n'); process.exitCode = 1; }",
+    "} finally { if (root) cleanupTestTempRoot(); }",
   ].join("\n");
   const child = spawnSync(process.execPath, ["-e", childSource], {
     cwd: path.resolve(__dirname, ".."),
