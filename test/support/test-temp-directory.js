@@ -84,7 +84,9 @@ function testTempRoot() {
   for (const candidate of candidates) {
     if (typeof candidate !== "string" || !candidate) continue;
     try {
-      const root = createPrivateDirectory(canonicalDirectory(candidate), "rootark-test-run-");
+      // Keep nested Windows fixture paths short: ACL verification embeds the
+      // full path in a bounded PowerShell command line.
+      const root = createPrivateDirectory(canonicalDirectory(candidate), "r-");
       const identity = directoryIdentity(root);
       activeRoot = root;
       activeRootIdentity = identity;

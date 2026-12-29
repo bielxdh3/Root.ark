@@ -35,13 +35,14 @@ test("test fixtures use the managed temp root and are removed after failure", { 
       "TMP must stay inside the managed test root");
   }
 
-  const base = createTestTempDirectory("issue-475-cleanup-base-");
+  // Keep nested Windows ACL paths below the PowerShell command-line limit.
+  const base = createTestTempDirectory("b-");
   const helperPath = path.resolve(__dirname, "support/test-temp-directory.js");
   const childSource = [
     "const { createTestTempRoot, createTestTempDirectory } = require("
       + JSON.stringify(helperPath) + ");",
     "const root = createTestTempRoot();",
-    "createTestTempDirectory('issue-475-failing-child-');",
+    "createTestTempDirectory('f-');",
     "const path = require('node:path');",
     "const same = process.platform === 'win32'",
     "  ? path.dirname(root).toLowerCase() === process.env.ROOTARK_TEST_TMP.toLowerCase()",
