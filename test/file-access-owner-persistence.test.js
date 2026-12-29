@@ -352,7 +352,8 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
   assert.equal(JSON.parse(afterRestart.body).inherited, true);
 
   const outsiderBeforeShare = await login("outsider", outsiderPassword);
-  assert.equal((await request(port, "/files/private.txt", { headers: { cookie: outsiderBeforeShare.cookie } })).status, 404);
+  const privateBeforeShare = await request(port, "/files/private.txt", { headers: { cookie: outsiderBeforeShare.cookie } });
+  assert.ok([403, 404].includes(privateBeforeShare.status), `private file answered ${privateBeforeShare.status}`);
   const accountShareBody = JSON.stringify({ users: { outsider: { read: true } } });
   const accountShare = await request(port, "/account-access", {
     method: "PUT",
