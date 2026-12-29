@@ -103,6 +103,66 @@ test("JSON migration rerun preserves later action history and folder changes", {
   });
 });
 
+test("issue #472 migration backfills account shares without rewriting existing file ownership", { timeout: 30_000 }, () => {
+  withMigrationFixture(({ fixture, execute }) => {
+    fs.writeFileSync(path.join(fixture, "data", "users.json"), JSON.stringify([
+      { username: "alice", password: "legacy-hash", role: "user", permissions: { listFiles: true } },
+      { username: "bob", password: "legacy-hash", role: "user", permissions: { listFiles: true } },
+    ]));
+    fs.writeFileSync(path.join(fixture, "data", "folders.json"), JSON.stringify([
+      { id: "root", name: "Personal files", isRoot: true, createdBy: "sistema" },
+    ]));
+    fs.writeFileSync(path.join(fixture, "data", "file-permissions.json"), JSON.stringify({
+      "root/legacy.txt": { folderId: "root", fileName: "legacy.txt", owner: "alice", public: true, users: {} },
+      "root/orphan.txt": { folderId: "root", fileName: "orphan.txt", public: true, users: {} },
+    }));
+    fs.mkdirSync(path.join(fixture, "uploads"), { recursive: true });
+    fs.writeFileSync(path.join(fixture, "uploads", "legacy.txt"), "existing owner bytes\n");
+    fs.writeFileSync(path.join(fixture, "uploads", "orphan.txt"), "existing ownerless bytes\n");
+
+    const result = execute(`
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const { getDb } = require('./db');
+      const { migrate } = require('./db/migrate-json-to-sqlite');
+      const permissions = require('./repositories/filePermissionsRepository');
+      migrate();
+      const db = getDb();
+      assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='account_shares'").get(),
+        'SQLite migration must create account-share storage');
+      assert.equal(permissions.loadFilePermissions()['root/legacy.txt'].owner, 'alice');
+      assert.equal(Object.hasOwn(permissions.loadFilePermissions()['root/orphan.txt'], 'owner'), false);
+
+      // Simulate a database imported by the previous release, before account-wide
+      // shares had their own SQLite table and import marker.
+      db.exec('DELETE FROM account_shares');
+      db.exec('DROP TABLE legacy_json_sqlite_account_shares_import');
+      permissions.saveFilePermissions({
+        'root/legacy.txt': { folderId: 'root', fileName: 'legacy.txt', owner: 'sqlite-current', public: false, users: {} },
+        'root/orphan.txt': { folderId: 'root', fileName: 'orphan.txt', public: true, users: {} },
+      });
+      fs.writeFileSync('./data/account-shares.json', JSON.stringify({
+        alice: { users: { bob: { read: true } }, groupIds: [], updatedAt: '2026-12-29T12:00:00.000Z' },
+      }));
+      migrate();
+
+      const imported = db.prepare('SELECT share_json FROM account_shares WHERE owner_username=?').get('alice');
+      assert.deepEqual(JSON.parse(imported.share_json), {
+        users: { bob: { read: true } }, groupIds: [], updatedAt: '2026-12-29T12:00:00.000Z',
+      });
+      assert.equal(permissions.loadFilePermissions()['root/legacy.txt'].owner, 'sqlite-current',
+        'the one-time account-share backfill must not replay or reassign existing files');
+      assert.equal(Object.hasOwn(permissions.loadFilePermissions()['root/orphan.txt'], 'owner'), false,
+        'ownerless records must remain ownerless for the existing administrator policy');
+      assert.equal(fs.readFileSync('./uploads/legacy.txt', 'utf8'), 'existing owner bytes\\n');
+      assert.equal(fs.readFileSync('./uploads/orphan.txt', 'utf8'), 'existing ownerless bytes\\n');
+      assert.equal(fs.existsSync('./data/account-shares.json'), true, 'the migration must preserve its JSON source');
+      require('./db').closeDb();
+    `);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+  });
+});
+
 test("JSON migration refuses changed source without modifying imported SQLite data", { timeout: 30_000 }, () => {
   withMigrationFixture(({ fixture, execute }) => {
     const source = path.join(fixture, "data", "users.json");

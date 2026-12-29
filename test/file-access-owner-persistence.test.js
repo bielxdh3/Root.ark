@@ -219,9 +219,11 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
 
   const password = crypto.randomBytes(24).toString("base64url");
   const outsiderPassword = crypto.randomBytes(24).toString("base64url");
+  const adminPassword = crypto.randomBytes(24).toString("base64url");
   const users = [
     { username: "owner", password: bcrypt.hashSync(password, 10), role: "user", permissions: { listFiles: true }, sessionVersion: 0 },
     { username: "outsider", password: bcrypt.hashSync(outsiderPassword, 10), role: "user", permissions: { listFiles: true }, sessionVersion: 0 },
+    { username: "administrator", password: bcrypt.hashSync(adminPassword, 10), role: "admin", permissions: { listFiles: true }, sessionVersion: 0 },
   ];
   const folders = [
     { id: "root", name: "Arquivos atuais", createdBy: "sistema", allowedUsers: [], isRoot: true },
@@ -229,8 +231,10 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
   ];
   fs.writeFileSync(path.join(dataDir, "file-permissions.json"), JSON.stringify({
     "root/owned.txt": { folderId: "root", fileName: "owned.txt", owner: "owner", public: false, users: {} },
+    "root/private.txt": { folderId: "root", fileName: "private.txt", owner: "owner", public: false, users: {} },
   }));
   fs.writeFileSync(path.join(uploadsDir, "owned.txt"), "disposable SQLite owner fixture\n");
+  fs.writeFileSync(path.join(uploadsDir, "private.txt"), "disposable account-share fixture\n");
 
   const migrationsPath = path.join(ROOT, "db", "migrations");
   const usersRepositoryPath = path.join(ROOT, "repositories", "usersRepository");
@@ -346,4 +350,49 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
   assert.equal(afterRestart.status, 200, afterRestart.body);
   assert.equal(JSON.parse(afterRestart.body).owner, "owner");
   assert.equal(JSON.parse(afterRestart.body).inherited, true);
+
+  const outsiderBeforeShare = await login("outsider", outsiderPassword);
+  assert.equal((await request(port, "/files/private.txt", { headers: { cookie: outsiderBeforeShare.cookie } })).status, 404);
+  const accountShareBody = JSON.stringify({ users: { outsider: { read: true } } });
+  const accountShare = await request(port, "/account-access", {
+    method: "PUT",
+    headers: {
+      cookie: restartedOwner.cookie,
+      origin: `http://127.0.0.1:${port}`,
+      "x-csrf-token": restartedOwner.csrf,
+      "content-type": "application/json",
+      "content-length": Buffer.byteLength(accountShareBody),
+    },
+    body: accountShareBody,
+  });
+  assert.equal(accountShare.status, 200, accountShare.body);
+  assert.equal((await request(port, "/files/private.txt", { headers: { cookie: outsiderBeforeShare.cookie } })).status, 200);
+  fs.rmSync(path.join(dataDir, "account-shares.json"), { force: true });
+
+  await stop(child);
+  child = startChild();
+  assert.equal((await waitForServer(port, child)).status, 200);
+  const persistedOwner = await login("owner", password);
+  const persistedOutsider = await login("outsider", outsiderPassword);
+  const administrator = await login("administrator", adminPassword);
+  const persistedAccess = await request(port, "/account-access", { headers: { cookie: persistedOwner.cookie } });
+  assert.equal(persistedAccess.status, 200, persistedAccess.body);
+  assert.equal(JSON.parse(persistedAccess.body).users.outsider.read, true);
+  assert.equal((await request(port, "/files/private.txt", { headers: { cookie: persistedOutsider.cookie } })).status, 200);
+  assert.equal((await request(port, "/files/private.txt", { headers: { cookie: administrator.cookie } })).status, 404);
+
+  const revokeBody = JSON.stringify({ users: {} });
+  const revoke = await request(port, "/account-access", {
+    method: "PUT",
+    headers: {
+      cookie: persistedOwner.cookie,
+      origin: `http://127.0.0.1:${port}`,
+      "x-csrf-token": persistedOwner.csrf,
+      "content-type": "application/json",
+      "content-length": Buffer.byteLength(revokeBody),
+    },
+    body: revokeBody,
+  });
+  assert.equal(revoke.status, 200, revoke.body);
+  assert.equal((await request(port, "/files/private.txt", { headers: { cookie: persistedOutsider.cookie } })).status, 404);
 });
