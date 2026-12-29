@@ -37,16 +37,20 @@ const EXTRA_SOURCES = Object.freeze([
   // Authentication replay grants are observed as bounded opaque metadata,
   // never treated as proof of file provenance or legacy cutover readiness.
   { kind: "sync-resume-grants", table: "sync_resume_factor_spend_grant", columns: ["username", "replay_digest", "code_mac", "device_id", "pause_fence", "committed_at"], order: "username, replay_digest", json: [] },
+  // Account-wide ACLs are inspected as opaque metadata, never treated as file references.
+  { kind: "account-shares", table: "account_shares", columns: ["owner_username", "share_json", "updated_at"], order: "owner_username", json: ["share_json"] },
 ]);
 const AUDIT_CHAIN_MIGRATION_VERSION = 12;
+const ACCOUNT_SHARES_MIGRATION_VERSION = 13;
 const AUDIT_CHAIN_TABLES = new Set(["audit_chain_state", "audit_chain_enrollment"]);
 const AUDIT_CHAIN_COLUMNS = new Set(["seq", "prev_hash", "hmac"]);
+const ACCOUNT_SHARES_TABLES = new Set(["account_shares"]);
 const FTS_SHADOW = Object.freeze(["data", "idx", "content", "docsize", "config"]
   .map((suffix) => `file_search_index_${suffix}`));
 const KNOWN_TABLES = new Set([...SOURCES, ...EXTRA_SOURCES].map((entry) => entry.table)
   .concat(FTS_SHADOW, ["sqlite_sequence", "sqlite_stat1", "sqlite_stat4"]));
 // Column drift can hide a NEW plaintext/reference field inside a previously
-// recognized table. Allow only fields registered through migration 12, even if not all are
+// recognized table. Allow only fields registered through migration 13, even if not all are
 // selected into the opaque observation. Missing selected fields fail below.
 const KNOWN_COLUMNS = Object.freeze({
   users: "id username password_hash role permissions_json created_at updated_at deleted_at session_version disabled totp_enabled totp_secret_json totp_pending_secret_json totp_recovery_hashes_json totp_last_used_step totp_enrolled_at storage_revision",
@@ -67,6 +71,7 @@ const KNOWN_COLUMNS = Object.freeze({
   file_search_index: "folder_id file_name",
   schema_migrations: "version name applied_at",
   sync_resume_factor_spend_grant: "username replay_digest code_mac device_id pause_fence committed_at",
+  account_shares: "owner_username share_json updated_at",
 });
 const LIMITATIONS = Object.freeze([
   "live-legacy-sqlite-metadata-only",
@@ -146,13 +151,14 @@ function inspectTable(db, source, secret, extra = false) {
 function inspectRegisteredSqlCoverage(db, secret, originalObservations) {
   const schemaVersion = db.prepare("SELECT MAX(version) AS version FROM schema_migrations").get()?.version;
   if (!Number.isSafeInteger(schemaVersion) || schemaVersion < 1
-    || schemaVersion > AUDIT_CHAIN_MIGRATION_VERSION) refuse();
+    || schemaVersion > ACCOUNT_SHARES_MIGRATION_VERSION) refuse();
   const auditChainInstalled = schemaVersion >= AUDIT_CHAIN_MIGRATION_VERSION;
-  const extraSources = auditChainInstalled ? EXTRA_SOURCES : EXTRA_SOURCES
+  const accountSharesInstalled = schemaVersion >= ACCOUNT_SHARES_MIGRATION_VERSION;
+  const extraSources = (auditChainInstalled ? EXTRA_SOURCES : EXTRA_SOURCES
     .filter((source) => !AUDIT_CHAIN_TABLES.has(source.table))
     .map((source) => source.table === "audit_logs"
       ? { ...source, columns: source.columns.filter((column) => !AUDIT_CHAIN_COLUMNS.has(column)) }
-      : source);
+      : source)).filter((source) => accountSharesInstalled || !ACCOUNT_SHARES_TABLES.has(source.table));
   const registeredSources = [...SOURCES, ...extraSources];
   const schema = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','view','trigger') ORDER BY name")
     .all();
@@ -160,11 +166,13 @@ function inspectRegisteredSqlCoverage(db, secret, originalObservations) {
     entry.type !== "table" || !KNOWN_TABLES.has(entry.name)
       || (typeof entry.sql !== "string" && !entry.name.startsWith("sqlite_")))) refuse();
   if (!auditChainInstalled && schema.some((entry) => AUDIT_CHAIN_TABLES.has(entry.name))) refuse();
+  if (!accountSharesInstalled && schema.some((entry) => ACCOUNT_SHARES_TABLES.has(entry.name))) refuse();
   const found = new Set(schema.map((entry) => entry.name));
   if (registeredSources.some((source) => !found.has(source.table))
     || FTS_SHADOW.some((name) => !found.has(name))) refuse();
   for (const [table, spec] of Object.entries(KNOWN_COLUMNS)) {
     if (!auditChainInstalled && AUDIT_CHAIN_TABLES.has(table)) continue;
+    if (!accountSharesInstalled && ACCOUNT_SHARES_TABLES.has(table)) continue;
     const known = new Set(spec.split(" ").filter((column) =>
       auditChainInstalled || table !== "audit_logs" || !AUDIT_CHAIN_COLUMNS.has(column)));
     const actual = db.prepare(`PRAGMA table_info("${table}")`).all();

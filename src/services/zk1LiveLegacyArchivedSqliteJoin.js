@@ -18,6 +18,7 @@ const KNOWN_TABLES = new Set([
   "file_permissions", "file_expirations", "file_versions", "encrypted_files",
   "analytics_events", "audit_logs", "backup_history", "trash_items",
   "file_search_index", "schema_migrations", "sync_resume_factor_spend_grant",
+  "account_shares",
   "audit_chain_state", "audit_chain_enrollment", "sqlite_sequence",
   "sqlite_stat1", "sqlite_stat4", ...["data", "idx", "content", "docsize", "config"]
     .map((name) => "file_search_index_" + name),

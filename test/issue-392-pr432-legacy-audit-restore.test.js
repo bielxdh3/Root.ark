@@ -193,6 +193,8 @@ test("restore accepts a valid SQLite backup whose audit schema predates migratio
         legacy.exec("ALTER TABLE audit_logs DROP COLUMN seq");
         legacy.exec("DROP TABLE audit_chain_state");
         legacy.exec("DROP TABLE audit_chain_enrollment");
+        legacy.exec("DROP TABLE account_shares");
+        legacy.prepare("DELETE FROM schema_migrations WHERE version = 13").run();
         legacy.prepare("DELETE FROM schema_migrations WHERE version = 12").run();
         legacy.prepare("INSERT INTO audit_logs "
           + "(id,event_type,severity,actor_username,actor_ip,target_type,target_id,action,result,timestamp,details_json) "
