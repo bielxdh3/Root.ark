@@ -584,15 +584,19 @@ test("failed startup history rehydration keeps restore blocked and a later resta
     const fs = require("node:fs");
     const coordinatorPath = ${JSON.stringify(coordinatorPath)};
     require(${JSON.stringify(path.join(ROOT, "server.js"))});
-    setTimeout(() => {
+    void (async () => {
+      const deadline = Date.now() + 10_000;
       try {
+        while (fs.existsSync(coordinatorPath) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
         assert.equal(fs.existsSync(coordinatorPath), false, "successful listener acknowledgement clears the barrier only after both records are rehydrated");
         const entries = JSON.parse(fs.readFileSync(${JSON.stringify(history)}, "utf8"));
         const selected = entries.find((entry) => entry.id === ${JSON.stringify(backupId)});
         assert.equal(selected.metadata.restoreSync.entries[0].entryId, "provider-fixture", "provider reconciliation remains durable across retry");
         process.exit(0);
       } catch (error) { console.error(error); process.exit(1); }
-    }, 300);
+    })();
   `;
   const recovered = spawnSync(process.execPath, ["-e", recoveryScript], { cwd: runtime, env, encoding: "utf8", timeout: 30_000 });
   assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout);
