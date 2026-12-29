@@ -287,6 +287,9 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
       csrf: cookies.find((value) => value.startsWith("rootark_csrf=")).split("=", 2)[1],
     };
   }
+  const readPrivateFile = (auth) => request(port, "/files/private.txt", {
+    headers: { cookie: auth.cookie, origin: `http://127.0.0.1:${port}` },
+  });
 
   const owner = await login("owner", password);
   const initial = await request(port, "/file-access?name=owned.txt&folderId=root", { headers: { cookie: owner.cookie } });
@@ -352,8 +355,7 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
   assert.equal(JSON.parse(afterRestart.body).inherited, true);
 
   const outsiderBeforeShare = await login("outsider", outsiderPassword);
-  const privateBeforeShare = await request(port, "/files/private.txt", { headers: { cookie: outsiderBeforeShare.cookie } });
-  assert.ok([403, 404].includes(privateBeforeShare.status), `private file answered ${privateBeforeShare.status}`);
+  assert.equal((await readPrivateFile(outsiderBeforeShare)).status, 404);
   const accountShareBody = JSON.stringify({ users: { outsider: { read: true } } });
   const accountShare = await request(port, "/account-access", {
     method: "PUT",
@@ -367,7 +369,8 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
     body: accountShareBody,
   });
   assert.equal(accountShare.status, 200, accountShare.body);
-  assert.equal((await request(port, "/files/private.txt", { headers: { cookie: outsiderBeforeShare.cookie } })).status, 200);
+  assert.equal(JSON.parse(accountShare.body).users.outsider.read, true);
+  assert.equal((await readPrivateFile(outsiderBeforeShare)).status, 200);
   fs.rmSync(path.join(dataDir, "account-shares.json"), { force: true });
 
   await stop(child);
@@ -379,8 +382,8 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
   const persistedAccess = await request(port, "/account-access", { headers: { cookie: persistedOwner.cookie } });
   assert.equal(persistedAccess.status, 200, persistedAccess.body);
   assert.equal(JSON.parse(persistedAccess.body).users.outsider.read, true);
-  assert.equal((await request(port, "/files/private.txt", { headers: { cookie: persistedOutsider.cookie } })).status, 200);
-  assert.equal((await request(port, "/files/private.txt", { headers: { cookie: administrator.cookie } })).status, 404);
+  assert.equal((await readPrivateFile(persistedOutsider)).status, 200);
+  assert.equal((await readPrivateFile(administrator)).status, 404);
 
   const revokeBody = JSON.stringify({ users: {} });
   const revoke = await request(port, "/account-access", {
@@ -395,5 +398,5 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
     body: revokeBody,
   });
   assert.equal(revoke.status, 200, revoke.body);
-  assert.equal((await request(port, "/files/private.txt", { headers: { cookie: persistedOutsider.cookie } })).status, 404);
+  assert.equal((await readPrivateFile(persistedOutsider)).status, 404);
 });
