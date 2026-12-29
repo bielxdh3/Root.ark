@@ -19,7 +19,7 @@ test("positive Windows fixture uses its own disposable TEMP, inherited by a chil
       assert.equal(process.env.TEMP, root);
       assert.equal(process.env.TMP, root);
       assert.notEqual(root, before.TEMP);
-      assert.match(path.basename(root), /^rootark-zk65-positive-temp-/);
+      assert.match(path.basename(root), /^t-[a-f0-9]{20}$/);
       assert.ok(fs.statSync(root).isDirectory());
       const child = spawnSync(process.execPath, ["-e",
         "process.exit(require('node:os').tmpdir()===process.env.TEMP && process.env.TEMP===process.env.TMP?0:1)"],

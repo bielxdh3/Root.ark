@@ -35,8 +35,11 @@ test("test fixtures use the managed temp root and are removed after failure", { 
       "TMP must stay inside the managed test root");
   }
 
-  // Keep nested Windows ACL paths below the PowerShell command-line limit.
-  const base = createTestTempDirectory("b-");
+  const base = createTestTempDirectory("p".repeat(65));
+  if (process.platform === "win32") {
+    assert.match(path.basename(base), /^t-[a-f0-9]{20}$/,
+      "long fixture labels must not lengthen Windows ACL command paths");
+  }
   const helperPath = path.resolve(__dirname, "support/test-temp-directory.js");
   const childSource = [
     "const { createTestTempRoot, createTestTempDirectory } = require("
@@ -56,10 +59,10 @@ test("test fixtures use the managed temp root and are removed after failure", { 
       ...process.env,
       ROOTARK_TEST_TMP: base,
       ROOTARK_TEST_TMP_DIR: base,
-      ROOTARK_TEST_TMP_ACTIVE: "",
-      TEMP: base,
-      TMP: base,
-      TMPDIR: base,
+      ROOTARK_TEST_TMP_ACTIVE: "0",
+      TEMP: path.dirname(base),
+      TMP: path.dirname(base),
+      TMPDIR: path.dirname(base),
       USERPROFILE: base,
       LOCALAPPDATA: base,
       APPDATA: base,
