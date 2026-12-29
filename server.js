@@ -73,6 +73,7 @@ const {
   publicLinkStorageKey,
 } = require("./db/capabilityTokenStorage");
 const filePermissionsRepository = require("./repositories/filePermissionsRepository");
+const accountSharesRepository = require("./repositories/accountSharesRepository");
 const fileExpirationsRepository = require("./repositories/fileExpirationsRepository");
 const fileVersionsRepository = require("./repositories/fileVersionsRepository");
 const encryptedFilesRepository = require("./repositories/encryptedFilesRepository");
@@ -3837,7 +3838,17 @@ function isAliasName(folderId, fileName, entries) {
 
 // "Share everything I own" lives in its own file: a row in the file permissions
 // would look like a file to the database, trash and evidence readers.
-function loadAccountShares() {
+function loadAccountShares({ strict = false } = {}) {
+  if (shouldUseDatabase()) {
+    try {
+      // SQLite is authoritative after migration; stale JSON grants must not reappear after revocation.
+      return accountSharesRepository.loadAccountShares({ strict });
+    } catch (error) {
+      console.error("Falha ao ler compartilhamentos de conta do SQLite:", sanitizeLogValue(error.message));
+      if (strict) throw error;
+      return {};
+    }
+  }
   if (!fs.existsSync(ACCOUNT_SHARES_FILE)) return {};
   try {
     const shares = JSON.parse(fs.readFileSync(ACCOUNT_SHARES_FILE, "utf-8"));
@@ -3848,7 +3859,8 @@ function loadAccountShares() {
 }
 
 function saveAccountShares(shares) {
-  fs.writeFileSync(ACCOUNT_SHARES_FILE, JSON.stringify(shares, null, 2));
+  if (shouldUseDatabase()) accountSharesRepository.saveAccountShares(shares);
+  if (shouldWriteLegacyJson()) fs.writeFileSync(ACCOUNT_SHARES_FILE, JSON.stringify(shares, null, 2));
   broadcastDataChanged("permissions");
 }
 

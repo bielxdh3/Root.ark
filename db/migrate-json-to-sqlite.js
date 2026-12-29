@@ -9,6 +9,7 @@ const foldersRepository = require("../repositories/foldersRepository");
 const pendingUploadsRepository = require("../repositories/pendingUploadsRepository");
 const publicLinksRepository = require("../repositories/publicLinksRepository");
 const filePermissionsRepository = require("../repositories/filePermissionsRepository");
+const accountSharesRepository = require("../repositories/accountSharesRepository");
 const fileExpirationsRepository = require("../repositories/fileExpirationsRepository");
 const fileVersionsRepository = require("../repositories/fileVersionsRepository");
 const encryptedFilesRepository = require("../repositories/encryptedFilesRepository");
@@ -24,6 +25,7 @@ const { selectUsersForMigration } = require("./jsonMigrationUsers");
 const DATA_DIR = path.join(ROOT_DIR, "data");
 const IMPORT_MARKER = "legacy_json_sqlite_import";
 const AUDIT_IMPORT_MARKER = "legacy_json_sqlite_audit_import";
+const ACCOUNT_SHARES_IMPORT_MARKER = "legacy_json_sqlite_account_shares_import";
 const AUDIT_ARCHIVE_TABLE = "legacy_json_audit_archive";
 const JSON_SOURCES = [
   "users.local.json", "users.json", "folders.json", "pending-uploads.json",
@@ -32,7 +34,7 @@ const JSON_SOURCES = [
   "audit-logs.json", "actions-history.json", "trash-items.json", "backup-history.json",
 ];
 const IMPORT_TABLES = [
-  "users", "folders", "pending_uploads", "public_links", "file_permissions",
+  "users", "folders", "pending_uploads", "public_links", "file_permissions", "account_shares",
   "file_expirations", "file_versions", "encrypted_files", "analytics_events",
   "audit_logs", "actions_history", "trash_items", "backup_history",
   AUDIT_ARCHIVE_TABLE,
@@ -73,6 +75,20 @@ function sourceFingerprint() {
     hash.update(`present:${bytes.length}\0`);
     hash.update(bytes);
   }
+  return hash.digest("hex");
+}
+
+function accountSharesFingerprint() {
+  const hash = crypto.createHash("sha256");
+  hash.update("legacy-json-account-shares-v1\0");
+  const source = path.join(DATA_DIR, "account-shares.json");
+  if (!fs.existsSync(source)) {
+    hash.update("missing\0");
+    return hash.digest("hex");
+  }
+  const bytes = fs.readFileSync(source);
+  hash.update(`present:${bytes.length}\0`);
+  hash.update(bytes);
   return hash.digest("hex");
 }
 
@@ -179,6 +195,33 @@ function assertEmptyImportTables(db) {
   }
 }
 
+function importAccountSharesIfNeeded(db, shares, sourceHash) {
+  const previousImport = readImportMarker(db, ACCOUNT_SHARES_IMPORT_MARKER);
+  if (previousImport !== null) {
+    assertMatchingImport(previousImport, sourceHash);
+    return false;
+  }
+
+  const write = db.transaction(() => {
+    const concurrentImport = readImportMarker(db, ACCOUNT_SHARES_IMPORT_MARKER);
+    if (concurrentImport !== null) {
+      assertMatchingImport(concurrentImport, sourceHash);
+      return false;
+    }
+    if (db.prepare("SELECT 1 FROM account_shares LIMIT 1").get()) {
+      throw new Error("Pre-existing SQLite account-share data without an import marker; refusing to overwrite");
+    }
+    if (accountSharesFingerprint() !== sourceHash) {
+      throw new Error("account-shares.json changed during import; refusing to overwrite SQLite data");
+    }
+    accountSharesRepository.saveAccountShares(shares);
+    storeImportMarker(db, ACCOUNT_SHARES_IMPORT_MARKER, sourceHash);
+    return true;
+  });
+
+  return withDatabaseMigrationAccess(db, () => write.immediate());
+}
+
 function timestamp() {
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
@@ -238,11 +281,19 @@ function getUsersJson() {
 function migrateLocked() {
   const sourceHash = sourceFingerprint();
   const archiveHash = archivedAuditFingerprint();
+  const accountSharesHash = accountSharesFingerprint();
+  const accountShares = ensureObject(readJson("account-shares.json", {}), "account-shares.json");
   const db = getDb({ allowWhenDisabled: true });
   const previousImport = readImportMarker(db);
   const previousArchive = readImportMarker(db, AUDIT_IMPORT_MARKER);
   if (previousImport !== null) {
     assertMatchingImport(previousImport, sourceHash);
+    if (readImportMarker(db, ACCOUNT_SHARES_IMPORT_MARKER) === null) {
+      // Older deployments have the original import receipt but no account-share
+      // table. Back up and apply the schema before importing this one JSON store.
+      runMigrations({ allowWhenDisabled: true });
+    }
+    importAccountSharesIfNeeded(db, accountShares, accountSharesHash);
     if (previousArchive !== null) {
       assertMatchingImport(previousArchive, archiveHash);
       if (!auditRepository.hasMigratedJsonArchive(db)) {
@@ -285,6 +336,7 @@ function migrateLocked() {
     pendingUploads: ensureObject(readJson("pending-uploads.json", {}), "pending-uploads.json"),
     publicLinks: ensureObject(readJson("public-links.json", {}), "public-links.json"),
     filePermissions: ensureObject(readJson("file-permissions.json", {}), "file-permissions.json"),
+    accountShares,
     fileExpirations: ensureObject(readJson("file-expirations.json", {}), "file-expirations.json"),
     fileVersions: ensureObject(readJson("file-versions.json", {}), "file-versions.json"),
     encryptedFiles: ensureObject(readJson("encrypted-files.json", {}), "encrypted-files.json"),
@@ -316,6 +368,9 @@ function migrateLocked() {
     if (sourceFingerprint() !== sourceHash) {
       throw new Error("JSON source changed during import; refusing to overwrite SQLite data");
     }
+    if (accountSharesFingerprint() !== accountSharesHash) {
+      throw new Error("account-shares.json changed during import; refusing to overwrite SQLite data");
+    }
     if (archivedAuditFingerprint() !== archiveHash) {
       throw new Error("JSON archive source changed during import; refusing to overwrite SQLite data");
     }
@@ -324,6 +379,7 @@ function migrateLocked() {
     pendingUploadsRepository.savePendingUploads(payload.pendingUploads);
     publicLinksRepository.savePublicLinks(payload.publicLinks);
     filePermissionsRepository.saveFilePermissions(payload.filePermissions);
+    accountSharesRepository.saveAccountShares(payload.accountShares);
     fileExpirationsRepository.saveFileExpirations(payload.fileExpirations);
     fileVersionsRepository.saveFileVersions(payload.fileVersions);
     encryptedFilesRepository.saveEncryptedFiles(payload.encryptedFiles);
@@ -344,6 +400,7 @@ function migrateLocked() {
     }
     storeImportMarker(db, IMPORT_MARKER, sourceHash);
     storeImportMarker(db, AUDIT_IMPORT_MARKER, archiveHash);
+    storeImportMarker(db, ACCOUNT_SHARES_IMPORT_MARKER, accountSharesHash);
     return true;
   });
 
@@ -358,6 +415,7 @@ function migrateLocked() {
     pendingUploads: Object.keys(payload.pendingUploads).length,
     publicLinks: Object.keys(payload.publicLinks).length,
     filePermissions: Object.keys(payload.filePermissions).length,
+    accountShares: Object.keys(payload.accountShares).length,
     fileExpirations: Object.keys(payload.fileExpirations).length,
     fileVersions: Object.keys(payload.fileVersions).length,
     encryptedFiles: Object.keys(payload.encryptedFiles).length,

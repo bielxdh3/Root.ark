@@ -154,6 +154,16 @@ test("issue #472 migration backfills account shares without rewriting existing f
         'the one-time account-share backfill must not replay or reassign existing files');
       assert.equal(Object.hasOwn(permissions.loadFilePermissions()['root/orphan.txt'], 'owner'), false,
         'ownerless records must remain ownerless for the existing administrator policy');
+
+      const shares = require('./repositories/accountSharesRepository');
+      shares.saveAccountShares({
+        alice: { users: { bob: { read: true, edit: true } }, groupIds: [], updatedAt: 'sqlite-current' },
+      });
+      migrate();
+      const afterRerun = db.prepare('SELECT share_json FROM account_shares WHERE owner_username=?').get('alice');
+      assert.deepEqual(JSON.parse(afterRerun.share_json), {
+        users: { bob: { read: true, edit: true } }, groupIds: [], updatedAt: 'sqlite-current',
+      }, 'a repeated import must not replace current SQLite shares with their older JSON source');
       assert.equal(fs.readFileSync('./uploads/legacy.txt', 'utf8'), 'existing owner bytes\\n');
       assert.equal(fs.readFileSync('./uploads/orphan.txt', 'utf8'), 'existing ownerless bytes\\n');
       assert.equal(fs.existsSync('./data/account-shares.json'), true, 'the migration must preserve its JSON source');

@@ -399,4 +399,14 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
   });
   assert.equal(revoke.status, 200, revoke.body);
   assert.equal((await readPrivateFile(persistedOutsider)).status, 404);
+
+  await stop(child);
+  child = startChild();
+  assert.equal((await waitForServer(port, child)).status, 200);
+  const revokedOwner = await login("owner", password);
+  const revokedOutsider = await login("outsider", outsiderPassword);
+  const revokedAccess = await request(port, "/account-access", { headers: { cookie: revokedOwner.cookie } });
+  assert.equal(revokedAccess.status, 200, revokedAccess.body);
+  assert.deepEqual(JSON.parse(revokedAccess.body).users, {});
+  assert.equal((await readPrivateFile(revokedOutsider)).status, 404);
 });
