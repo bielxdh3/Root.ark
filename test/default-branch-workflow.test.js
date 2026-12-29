@@ -29,7 +29,7 @@ test("issue 66 CFAPI head pushes trigger the real Windows canonical suite", () =
     /windows-canonical-shards:[\s\S]*?runs-on: windows-2022[\s\S]*?run: node scripts\/run-windows-canonical-tests\.js --shard=\$\{\{ matrix\.shard \}\}/,
     "the covered branch must execute both Windows canonical test shards");
   const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-  assert.equal(packageJson.scripts.test, "node --test",
+  assert.equal(packageJson.scripts.test, "node scripts/run-tests-with-temp.js",
     "canonical npm test must discover the CFAPI native test");
   assert.ok(fs.existsSync(path.join(root, "test/issue-66-windows-cfapi-native.test.js")));
 });

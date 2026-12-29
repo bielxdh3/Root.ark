@@ -82,12 +82,12 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
       - name: Real signed remote-provider TLS, Android routes and atomic CAS floor negatives
-        run: node --test --test-reporter=tap test/issue-65-full-multiprovider-http-restore.test.js test/issue-64-android-contract.test.js test/issue-64-android-entry.test.js test/issue-65-cos-pr235-engine-atomic-batch-queue.test.js test/issue-65-cos-pr235-sync-v2-atomic-witness-options.test.js test/issue-65-sync-atomic-cas-floor-ledger-dev-off.test.js test/issue-65-sync-atomic-retained-anchor-dev-off.test.js test/issue-65-sync-atomic-retained-anchor-mtls-dev-off.test.js test/issue-65-sync-atomic-retained-anchor-operator-dev-off.test.js test/issue-65-sync-atomic-pg-physical-fence-dev-off.test.js test/issue-65-sync-atomic-signed-owner-bindings-dev-off.test.js test/issue-65-private-fifo-open-nonblock.test.js
+        run: node scripts/run-tests-with-temp.js --test-reporter=tap test/issue-65-full-multiprovider-http-restore.test.js test/issue-64-android-contract.test.js test/issue-64-android-entry.test.js test/issue-65-cos-pr235-engine-atomic-batch-queue.test.js test/issue-65-cos-pr235-sync-v2-atomic-witness-options.test.js test/issue-65-sync-atomic-cas-floor-ledger-dev-off.test.js test/issue-65-sync-atomic-retained-anchor-dev-off.test.js test/issue-65-sync-atomic-retained-anchor-mtls-dev-off.test.js test/issue-65-sync-atomic-retained-anchor-operator-dev-off.test.js test/issue-65-sync-atomic-pg-physical-fence-dev-off.test.js test/issue-65-sync-atomic-signed-owner-bindings-dev-off.test.js test/issue-65-private-fifo-open-nonblock.test.js
       - name: Reject pre-verification inventory TLS input hooks (Ubuntu)
         if: matrix.os == 'ubuntu-latest'
-        run: node --test --test-reporter=tap test/issue-65-content-inventory-mtls.test.js
+        run: node scripts/run-tests-with-temp.js --test-reporter=tap test/issue-65-content-inventory-mtls.test.js
       - name: Verify native read-only file-list authorization, protected viewer and paginated metadata
-        run: node --test --test-reporter=tap test/issue-64-android-filelist.test.js test/issue-64-android-verified-viewer.test.js test/issue-64-android-pagination.test.js test/issue-64-android-paged-protected-integration.test.js
+        run: node scripts/run-tests-with-temp.js --test-reporter=tap test/issue-64-android-filelist.test.js test/issue-64-android-verified-viewer.test.js test/issue-64-android-pagination.test.js test/issue-64-android-paged-protected-integration.test.js
       - name: Checkout exact pinned paginated metadata server outside the working tree
         shell: bash
         run: |
@@ -97,7 +97,7 @@ jobs:
         env:
           ROOTARK_PAGED_SERVER_ROOT: ${{ runner.temp }}/rootark-issue66-paged-server
           NODE_PATH: ${{ github.workspace }}/node_modules
-        run: node --test --test-reporter=tap test/issue-64-android-pagination-real-http.test.js
+        run: node scripts/run-tests-with-temp.js --test-reporter=tap test/issue-64-android-pagination-real-http.test.js
       - name: Verify tests did not change repository files
         run: git diff --exit-code
       - name: Verify tests did not create untracked files

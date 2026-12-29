@@ -271,7 +271,7 @@ test("backup and restore reject quarantine directories that equal or contain upl
 
 test("quarantine backup and restore preserve external payloads and reject incomplete archives", { timeout: 30_000 }, () => {
   const runtime = createPrivateAuthorityFixture("rootark-quarantine-restore-runtime-");
-  const quarantineDir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-quarantine-payloads-"));
+  const quarantineDir = createPrivateAuthorityFixture("rootark-quarantine-payloads-");
   try {
     const script = `
       const assert = require("node:assert/strict");

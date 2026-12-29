@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createPrivateAuthorityFixture } = require("./issue-65-private-authority-fixture");
+const { testTempRoot } = require("./test-temp-directory");
 
 let active = false;
 
@@ -11,9 +12,10 @@ async function withPrivateWindowsTestTemp(run) {
   if (active) throw Error("CONCURRENT_PRIVATE_TEST_TEMP");
   active = true;
   const original = { TEMP: process.env.TEMP, TMP: process.env.TMP };
-  const parent = process.env.LOCALAPPDATA;
+  let parent;
   let root;
   try {
+    parent = testTempRoot();
     root = createPrivateAuthorityFixture("rootark-zk65-positive-temp-");
     const canonical = fs.realpathSync.native(root);
     if (path.resolve(root).toLowerCase() !== canonical.toLowerCase()) {
@@ -31,7 +33,7 @@ async function withPrivateWindowsTestTemp(run) {
       if (root) {
         if (typeof parent !== "string" ||
             path.resolve(path.dirname(root)).toLowerCase() !== path.resolve(parent).toLowerCase() ||
-            !/^rootark-zk65-positive-temp-[a-f0-9]{20}$/.test(path.basename(root))) {
+            !/^t-[a-f0-9]{20}$/.test(path.basename(root))) {
           throw Error("UNEXPECTED_PRIVATE_TEST_TEMP");
         }
         fs.rmSync(root, { recursive: true, force: true });

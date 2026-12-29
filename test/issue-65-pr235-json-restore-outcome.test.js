@@ -3,11 +3,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
-const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
-const { ensureWindowsChunkUploadRoot } = require("../services/chunkUploadWindowsAcl");
+const { createTestTempDirectory } = require("./support/test-temp-directory");
 
 const project = path.resolve(__dirname, "..");
 
@@ -18,10 +16,7 @@ for (const { interruptCleanup, failureAt } of [
 ]) test(
   `HTTP JSON ${failureAt === "restore.preimage.completed" ? "cancellation" : "rollback"} keeps exactly one durable failure across restart${interruptCleanup ? " and interrupted coordinator cleanup" : ""}`,
   { timeout: 90_000 }, (t) => {
-    const root = process.platform === "win32"
-      ? path.join(process.env.LOCALAPPDATA || os.homedir(), `rootark-json-restore-outcome-${crypto.randomBytes(10).toString("hex")}`)
-      : fs.mkdtempSync(path.join(os.tmpdir(), "rootark-json-restore-outcome-"));
-    if (process.platform === "win32") ensureWindowsChunkUploadRoot(root);
+    const root = createTestTempDirectory("rootark-json-restore-outcome-");
     t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
     const environment = {
       ...process.env, DB_ENABLED: "false", BACKUP_ENABLED: "true",

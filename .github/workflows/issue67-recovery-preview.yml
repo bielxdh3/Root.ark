@@ -43,7 +43,7 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
       - name: Verify signed historical restore, preview and controlled execution
-        run: node --test --test-reporter=tap test/issue-67-historical-restore.test.js test/issue-67-recovery-preview.test.js test/issue-67-controlled-restore.test.js
+        run: node scripts/run-tests-with-temp.js --test-reporter=tap test/issue-67-historical-restore.test.js test/issue-67-recovery-preview.test.js test/issue-67-controlled-restore.test.js
       - name: Verify tests did not modify the checkout
         shell: bash
         run: git diff --exit-code && test -z "$(git status --porcelain)"

@@ -1,10 +1,10 @@
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const unzipper = require("unzipper");
+const { createTestTempDirectory } = require("./support/test-temp-directory");
 const { preflightDocx, previewText, parseDocumentInChildProcess, MAX_CONCURRENT_PARSERS, MAX_PARSER_QUEUE } = require("../services/documentPreviewService");
 
 function fakeSpawn({ output = JSON.stringify({ ok: true, content: "ok" }), stderr = [], delay = 0, never = false, closeOnKill = 0 } = {}) {
@@ -75,7 +75,7 @@ function makeZip(filePath, entries) {
 }
 
 test("parser child receives an allowlisted environment and globally caps stderr", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-preview-exec-"));
+  const dir = createTestTempDirectory("rootark-preview-exec-");
   const filePath = path.join(dir, "fixture.doc");
   fs.writeFileSync(filePath, "fixture");
   process.env.PREVIEW_SECRET_SENTINEL = "must-not-cross-boundary";
@@ -88,7 +88,7 @@ test("parser child receives an allowlisted environment and globally caps stderr"
 });
 
 test("parser concurrency has a bounded queue and releases timed-out work", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-preview-queue-"));
+  const dir = createTestTempDirectory("rootark-preview-queue-");
   const filePath = path.join(dir, "fixture.doc");
   fs.writeFileSync(filePath, "fixture");
   const promises = Array.from({ length: MAX_CONCURRENT_PARSERS + 17 }, () => parseDocumentInChildProcess(filePath, ".doc", { timeoutMs: 10, spawnImpl: () => fakeSpawn({ never: true }) }));
@@ -99,7 +99,7 @@ test("parser concurrency has a bounded queue and releases timed-out work", async
 });
 
 test("DOCX preview rejects overflow before taking file snapshots or preflighting ZIP", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-preview-docx-queue-"));
+  const dir = createTestTempDirectory("rootark-preview-docx-queue-");
   const count = MAX_CONCURRENT_PARSERS + MAX_PARSER_QUEUE + 1;
   const document = path.join(dir, "valid.docx");
   makeZip(document, [{ name: "word/document.xml", data: "<w:document/>" }]);
@@ -159,7 +159,7 @@ test("DOCX preview rejects overflow before taking file snapshots or preflighting
 });
 
 test("parser termination waits for confirmed close and keeps the slot occupied", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-preview-lifecycle-"));
+  const dir = createTestTempDirectory("rootark-preview-lifecycle-");
   const filePath = path.join(dir, "fixture.doc");
   fs.writeFileSync(filePath, "fixture");
   let spawned = 0;
@@ -176,7 +176,7 @@ test("parser termination waits for confirmed close and keeps the slot occupied",
 });
 
 test("DOCX preflight rejects hostile ZIP structures without extraction", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-docx-preflight-"));
+  const dir = createTestTempDirectory("rootark-docx-preflight-");
   const cases = [
     ["traversal", [{ name: "../escape.txt" }], "PREVIEW_DOCX_UNSAFE_PATH"],
     ["absolute", [{ name: "/escape.txt" }], "PREVIEW_DOCX_UNSAFE_PATH"],

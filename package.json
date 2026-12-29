@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node --watch server.js",
-    "test": "node --test",
+    "test": "node scripts/run-tests-with-temp.js",
     "validate:syntax": "node scripts/validate-syntax.js",
     "validate:dependencies": "npm audit --package-lock-only --audit-level=high",
     "validate:artifacts": "node scripts/validate-runtime-artifacts.js",
