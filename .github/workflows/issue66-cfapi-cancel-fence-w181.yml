@@ -76,4 +76,4 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          node --test test/issue-66-cfapi-live-fetch-native.test.js test/issue-66-cfapi-build-receipt.test.js test/issue-66-cfapi-fixture-argv-scope.test.js
+          node scripts/run-tests-with-temp.js test/issue-66-cfapi-live-fetch-native.test.js test/issue-66-cfapi-build-receipt.test.js test/issue-66-cfapi-fixture-argv-scope.test.js

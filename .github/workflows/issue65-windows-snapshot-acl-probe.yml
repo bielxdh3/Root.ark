@@ -22,6 +22,6 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Verify sanitized diagnostic behavior before accessing native ACLs
-        run: node --test test/issue-65-windows-snapshot-acl-probe.test.js
+        run: node scripts/run-tests-with-temp.js test/issue-65-windows-snapshot-acl-probe.test.js
       - name: Isolate protected authority fixture vs snapshot ACL vs copy
         run: node scripts/issue65-windows-snapshot-acl-probe.js
