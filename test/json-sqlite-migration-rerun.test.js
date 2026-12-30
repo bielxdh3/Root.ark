@@ -209,22 +209,49 @@ test("issue #472 SQLite startup imports account shares once and ignores stale JS
       process.env.JWT_SECRET = crypto.randomBytes(48).toString('base64url');
       process.env.AUDIT_HMAC_KEY = ${JSON.stringify(auditHmacKey)};
       delete process.env.ROOTARK_BOOTSTRAP_USERS_FROM_SEED;
+      const serverReady = new Promise((resolve, reject) => {
+        const originalLog = console.log;
+        const timeout = setTimeout(() => {
+          console.log = originalLog;
+          const error = new Error('Issue #472 server listen timed out');
+          error.code = 'ISSUE472_SERVER_LISTEN_TIMEOUT';
+          reject(error);
+        }, 15_000);
+        console.log = (...args) => {
+          originalLog(...args);
+          if (typeof args[0] === 'string' && args[0].startsWith('Servidor rodando em http://')) {
+            console.log = originalLog;
+            clearTimeout(timeout);
+            resolve();
+          }
+        };
+      });
       require(${JSON.stringify(path.join(ROOT, "server.js"))});
-      const dbModule = require(${JSON.stringify(path.join(ROOT, "db"))});
-      const db = dbModule.getDb();
-      try {
-        const rows = db.prepare('SELECT owner_username, share_json FROM account_shares ORDER BY owner_username')
-          .all().map((row) => ({ owner: row.owner_username, share: JSON.parse(row.share_json) }));
-        assert.deepEqual(rows, ${JSON.stringify(expectedRows)});
-        assert.equal(db.prepare('SELECT version FROM legacy_json_sqlite_account_shares_import WHERE id=1').get()?.version, 1);
-      } finally { dbModule.closeDb(); }
-      process.exit(0);
+      serverReady.then(() => {
+        const dbModule = require(${JSON.stringify(path.join(ROOT, "db"))});
+        const db = dbModule.getDb();
+        let verified = false;
+        try {
+          const rows = db.prepare('SELECT owner_username, share_json FROM account_shares ORDER BY owner_username')
+            .all().map((row) => ({ owner: row.owner_username, share: JSON.parse(row.share_json) }));
+          assert.deepEqual(rows, ${JSON.stringify(expectedRows)});
+          assert.equal(db.prepare('SELECT version FROM legacy_json_sqlite_account_shares_import WHERE id=1').get()?.version, 1);
+          verified = true;
+        } catch (_) {
+          console.error('ISSUE472_STARTUP_SHARE_STATE_ASSERTION_FAILED');
+        } finally { dbModule.closeDb(); }
+        process.exit(verified ? 0 : 1);
+      }, (error) => {
+        console.error(error.code === 'ISSUE472_SERVER_LISTEN_TIMEOUT'
+          ? error.code : 'ISSUE472_SERVER_START_FAILED');
+        process.exit(1);
+      });
     `);
 
     const imported = startServerAndAssertShares([
       { owner: "owner-a", share: legacyShares["owner-a"] },
     ]);
-    assert.equal(imported.status, 0, imported.stderr || imported.stdout);
+    assert.equal(imported.status, 0, "initial startup import child did not exit successfully");
 
     const revoke = execute(`
       const { getDb } = require('./db');
@@ -234,7 +261,7 @@ test("issue #472 SQLite startup imports account shares once and ignores stale JS
     assert.equal(revoke.status, 0, revoke.stderr || revoke.stdout);
 
     const restarted = startServerAndAssertShares([]);
-    assert.equal(restarted.status, 0, restarted.stderr || restarted.stdout);
+    assert.equal(restarted.status, 0, "restart with stale account-share JSON did not exit successfully");
   });
 });
 
