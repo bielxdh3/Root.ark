@@ -4889,7 +4889,18 @@ test("successful migrations before listener acknowledgement preserve the restore
     const originalListen = net.Server.prototype.listen;
     net.Server.prototype.listen = function () { throw new Error("injected listener bind interruption"); };
     require(${JSON.stringify(path.join(ROOT, "server.js"))});
-    setTimeout(() => {
+    const startupExitDeadline = Date.now() + 20_000;
+    function waitForStartupExit() {
+      if (startupExitCode === null) {
+        if (Date.now() >= startupExitDeadline) {
+          console.error("listener failure did not reach startup exit within 20 seconds");
+          net.Server.prototype.listen = originalListen;
+          process.exit = originalExit;
+          originalExit(1);
+          return;
+        }
+        return setTimeout(waitForStartupExit, 25);
+      }
       try {
         assert.equal(startupExitCode, 1, "an asynchronous listener failure exits startup without acknowledging the restore");
         assert.equal(JSON.parse(fs.readFileSync(${JSON.stringify(coordinatorPath)}, "utf8")).phase, "restart_required");
@@ -4906,7 +4917,8 @@ test("successful migrations before listener acknowledgement preserve the restore
         process.exit = originalExit;
         originalExit(0);
       } catch (error) { console.error(error); originalExit(1); }
-    }, 150);
+    }
+    waitForStartupExit();
   `;
   const recoveredStartup = `
     const assert = require("node:assert/strict");
