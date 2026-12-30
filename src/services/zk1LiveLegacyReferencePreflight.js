@@ -23,7 +23,7 @@ const SOURCES = Object.freeze([
 // these registered SQL tables does not enumerate local files, cloud custody,
 // external backups, derived previews, provider aliases or protected copies.
 const EXTRA_SOURCES = Object.freeze([
-  { kind: "folders", table: "folders", columns: ["id", "name", "allowed_users_json", "deleted_at", "expires_at"], order: "id", json: ["allowed_users_json"] },
+  { kind: "folders", table: "folders", columns: ["id", "name", "allowed_users_json", "group_ids_json", "deleted_at", "expires_at"], order: "id", json: ["allowed_users_json", "group_ids_json"] },
   { kind: "pending-uploads", table: "pending_uploads", columns: ["id", "folder_id", "file_name", "metadata_json"], order: "id", json: ["metadata_json"] },
   { kind: "file-permissions", table: "file_permissions", columns: ["id", "folder_id", "file_name", "allowed_users_json"], order: "id", json: ["allowed_users_json"] },
   { kind: "encrypted-files", table: "encrypted_files", columns: ["id", "folder_id", "file_name", "encryption_level", "metadata_json"], order: "id", json: ["metadata_json"] },
@@ -42,6 +42,7 @@ const EXTRA_SOURCES = Object.freeze([
 ]);
 const AUDIT_CHAIN_MIGRATION_VERSION = 12;
 const ACCOUNT_SHARES_MIGRATION_VERSION = 13;
+const FOLDER_GROUP_SHARES_MIGRATION_VERSION = 14;
 const AUDIT_CHAIN_TABLES = new Set(["audit_chain_state", "audit_chain_enrollment"]);
 const AUDIT_CHAIN_COLUMNS = new Set(["seq", "prev_hash", "hmac"]);
 const ACCOUNT_SHARES_TABLES = new Set(["account_shares"]);
@@ -54,7 +55,7 @@ const KNOWN_TABLES = new Set([...SOURCES, ...EXTRA_SOURCES].map((entry) => entry
 // selected into the opaque observation. Missing selected fields fail below.
 const KNOWN_COLUMNS = Object.freeze({
   users: "id username password_hash role permissions_json created_at updated_at deleted_at session_version disabled totp_enabled totp_secret_json totp_pending_secret_json totp_recovery_hashes_json totp_last_used_step totp_enrolled_at storage_revision",
-  folders: "id name created_by created_at updated_at allowed_users_json is_root expires_at deleted_at",
+  folders: "id name created_by created_at updated_at allowed_users_json group_ids_json is_root expires_at deleted_at",
   pending_uploads: "id file_name original_name folder_id uploaded_by uploaded_at size metadata_json",
   public_links: "token folder_id file_name created_by created_at expires_at max_views views password_hash metadata_json revoked_at permissions_json",
   actions_history: "id action_type username folder_id file_name timestamp details_json",
@@ -151,14 +152,23 @@ function inspectTable(db, source, secret, extra = false) {
 function inspectRegisteredSqlCoverage(db, secret, originalObservations) {
   const schemaVersion = db.prepare("SELECT MAX(version) AS version FROM schema_migrations").get()?.version;
   if (!Number.isSafeInteger(schemaVersion) || schemaVersion < 1
-    || schemaVersion > ACCOUNT_SHARES_MIGRATION_VERSION) refuse();
+    || schemaVersion > FOLDER_GROUP_SHARES_MIGRATION_VERSION) refuse();
   const auditChainInstalled = schemaVersion >= AUDIT_CHAIN_MIGRATION_VERSION;
   const accountSharesInstalled = schemaVersion >= ACCOUNT_SHARES_MIGRATION_VERSION;
+  const folderGroupSharesInstalled = schemaVersion >= FOLDER_GROUP_SHARES_MIGRATION_VERSION;
   const extraSources = (auditChainInstalled ? EXTRA_SOURCES : EXTRA_SOURCES
     .filter((source) => !AUDIT_CHAIN_TABLES.has(source.table))
     .map((source) => source.table === "audit_logs"
       ? { ...source, columns: source.columns.filter((column) => !AUDIT_CHAIN_COLUMNS.has(column)) }
-      : source)).filter((source) => accountSharesInstalled || !ACCOUNT_SHARES_TABLES.has(source.table));
+      : source))
+    .filter((source) => accountSharesInstalled || !ACCOUNT_SHARES_TABLES.has(source.table))
+    .map((source) => !folderGroupSharesInstalled && source.table === "folders"
+      ? {
+        ...source,
+        columns: source.columns.filter((column) => column !== "group_ids_json"),
+        json: source.json.filter((column) => column !== "group_ids_json"),
+      }
+      : source);
   const registeredSources = [...SOURCES, ...extraSources];
   const schema = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','view','trigger') ORDER BY name")
     .all();
@@ -175,6 +185,7 @@ function inspectRegisteredSqlCoverage(db, secret, originalObservations) {
     if (!accountSharesInstalled && ACCOUNT_SHARES_TABLES.has(table)) continue;
     const known = new Set(spec.split(" ").filter((column) =>
       auditChainInstalled || table !== "audit_logs" || !AUDIT_CHAIN_COLUMNS.has(column)));
+    if (!folderGroupSharesInstalled && table === "folders") known.delete("group_ids_json");
     const actual = db.prepare(`PRAGMA table_info("${table}")`).all();
     if (!actual.length || actual.some((column) => !known.has(column.name))) refuse();
   }

@@ -390,6 +390,13 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 14,
+    name: "folder_group_shares",
+    up(db) {
+      db.exec("ALTER TABLE folders ADD COLUMN group_ids_json TEXT NOT NULL DEFAULT '[]'");
+    },
+  },
 ];
 
 function ensureMigrationTable(db) {
