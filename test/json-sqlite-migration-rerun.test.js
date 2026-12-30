@@ -173,6 +173,50 @@ test("issue #472 migration backfills account shares without rewriting existing f
   });
 });
 
+test("issue #472 SQLite upgrade does not backfill legacy folder group grants", { timeout: 30_000 }, () => {
+  withMigrationFixture(({ fixture, execute }) => {
+    fs.writeFileSync(path.join(fixture, "data", "folders.json"), JSON.stringify([
+      { id: "root", name: "Arquivos atuais", isRoot: true, createdBy: "sistema" },
+      {
+        id: "team-space",
+        name: "Pastas antigas",
+        createdBy: "alice",
+        allowedUsers: [],
+        groupIds: ["stale-revoked-group"],
+      },
+    ]));
+    const result = execute(`
+      const assert = require('node:assert/strict');
+      const { getDb } = require('./db');
+      const { MIGRATIONS, runMigrations } = require('./db/migrations');
+      const db = getDb();
+      for (const migration of MIGRATIONS.filter((entry) => entry.version <= 13)) {
+        db.transaction(() => {
+          migration.up(db);
+          db.prepare('INSERT INTO schema_migrations (version,name,applied_at) VALUES (?,?,?)')
+            .run(migration.version, migration.name, new Date().toISOString());
+        }).immediate();
+      }
+      db.prepare('INSERT INTO folders '
+        + '(id, name, created_by, created_at, updated_at, allowed_users_json, is_root, expires_at, deleted_at) '
+        + 'VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)')
+        .run('team-space', 'Pastas antigas', 'alice', '2026-12-01T00:00:00.000Z',
+          '2026-12-01T00:00:00.000Z', '[]', 0);
+
+      const legacy = JSON.parse(require('node:fs').readFileSync('./data/folders.json', 'utf8'));
+      assert.deepEqual(legacy.find((folder) => folder.id === 'team-space').groupIds, ['stale-revoked-group']);
+      runMigrations({ backup: false });
+      assert.equal(db.prepare('SELECT version FROM schema_migrations WHERE version=14').get()?.version, 14);
+      const current = require('./repositories/foldersRepository').loadFolders()
+        .find((folder) => folder.id === 'team-space');
+      assert.deepEqual(current.groupIds, [], 'schema upgrade must deny when SQLite has no current grant');
+      assert.equal(current.name, 'Pastas antigas', 'the upgrade preserves current folder data');
+      require('./db').closeDb();
+    `);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+  });
+});
+
 test("JSON migration refuses changed source without modifying imported SQLite data", { timeout: 30_000 }, () => {
   withMigrationFixture(({ fixture, execute }) => {
     const source = path.join(fixture, "data", "users.json");

@@ -208,7 +208,7 @@ test("resetting a file ACL preserves its owner and owner-based edit access", { t
   assert.equal(JSON.parse(afterRestart.body).inherited, true);
 });
 
-test("reset file ACL owner survives SQLite route persistence and a cross-folder move", { timeout: 30_000 }, async (t) => {
+test("SQLite file, account, and folder-group access persists across restarts", { timeout: 30_000 }, async (t) => {
   const directory = fs.mkdtempSync(path.join(FIXTURE_BASE, "rootark-file-owner-sqlite-"));
   const dataDir = path.join(directory, "data");
   const uploadsDir = path.join(directory, "uploads");
@@ -220,14 +220,17 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
   const password = crypto.randomBytes(24).toString("base64url");
   const outsiderPassword = crypto.randomBytes(24).toString("base64url");
   const adminPassword = crypto.randomBytes(24).toString("base64url");
+  const observerPassword = crypto.randomBytes(24).toString("base64url");
   const users = [
     { username: "owner", password: bcrypt.hashSync(password, 10), role: "user", permissions: { listFiles: true }, sessionVersion: 0 },
     { username: "outsider", password: bcrypt.hashSync(outsiderPassword, 10), role: "user", permissions: { listFiles: true }, sessionVersion: 0 },
     { username: "administrator", password: bcrypt.hashSync(adminPassword, 10), role: "admin", permissions: { listFiles: true }, sessionVersion: 0 },
+    { username: "observer", password: bcrypt.hashSync(observerPassword, 10), role: "user", permissions: { listFiles: true }, sessionVersion: 0 },
   ];
   const folders = [
     { id: "root", name: "Arquivos atuais", createdBy: "sistema", allowedUsers: [], isRoot: true },
     { id: "owner-space", name: "Pasta do proprietario", createdBy: "owner", allowedUsers: ["outsider"], isRoot: false },
+    { id: "group-space", name: "Pasta compartilhada por grupo", createdBy: "owner", allowedUsers: [], isRoot: false },
   ];
   fs.writeFileSync(path.join(dataDir, "file-permissions.json"), JSON.stringify({
     "root/owned.txt": { folderId: "root", fileName: "owned.txt", owner: "owner", public: false, users: {} },
@@ -287,6 +290,20 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
       csrf: cookies.find((value) => value.startsWith("rootark_csrf=")).split("=", 2)[1],
     };
   }
+  const mutate = (auth, requestPath, method, payload) => {
+    const body = JSON.stringify(payload);
+    return request(port, requestPath, {
+      method,
+      headers: {
+        cookie: auth.cookie,
+        origin: `http://127.0.0.1:${port}`,
+        "x-csrf-token": auth.csrf,
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(body),
+      },
+      body,
+    });
+  };
   const readPrivateFile = (auth) => request(port, "/files/private.txt", {
     headers: { cookie: auth.cookie, origin: `http://127.0.0.1:${port}` },
   });
@@ -409,4 +426,56 @@ test("reset file ACL owner survives SQLite route persistence and a cross-folder 
   assert.equal(revokedAccess.status, 200, revokedAccess.body);
   assert.deepEqual(JSON.parse(revokedAccess.body).users, {});
   assert.equal((await readPrivateFile(revokedOutsider)).status, 404);
+
+  const administrator = await login("administrator", adminPassword);
+  const observer = await login("observer", observerPassword);
+  const createGroup = await mutate(administrator, "/groups", "POST", {
+    name: "private-folder-readers",
+    members: ["outsider"],
+  });
+  assert.equal(createGroup.status, 201, createGroup.body);
+  const groupPayload = JSON.parse(createGroup.body);
+  const groupId = groupPayload.id || groupPayload.group.id;
+  const shareFolder = await mutate(revokedOwner, "/folders/group-space/access", "PUT", {
+    users: {},
+    groupIds: [groupId],
+  });
+  assert.equal(shareFolder.status, 200, shareFolder.body);
+  assert.deepEqual(JSON.parse(shareFolder.body).groupIds, [groupId]);
+  const memberFolders = async (auth) => JSON.parse((await request(port, "/folders", {
+    headers: { cookie: auth.cookie },
+  })).body).map((folder) => folder.id);
+  assert.ok((await memberFolders(revokedOutsider)).includes("group-space"));
+  assert.equal((await memberFolders(observer)).includes("group-space"), false);
+
+  await stop(child);
+  child = startChild();
+  assert.equal((await waitForServer(port, child)).status, 200);
+  const persistedGroupOwner = await login("owner", password);
+  const persistedGroupMember = await login("outsider", outsiderPassword);
+  const persistedAdministrator = await login("administrator", adminPassword);
+  const persistedObserver = await login("observer", observerPassword);
+  const persistedFolderShare = await request(port, "/folders/group-space/access", {
+    headers: { cookie: persistedGroupOwner.cookie },
+  });
+  assert.equal(persistedFolderShare.status, 200, persistedFolderShare.body);
+  assert.deepEqual(JSON.parse(persistedFolderShare.body).groupIds, [groupId]);
+  assert.ok((await memberFolders(persistedGroupMember)).includes("group-space"));
+  assert.equal((await memberFolders(persistedObserver)).includes("group-space"), false);
+  const expandedGroup = await mutate(persistedAdministrator, `/groups/${encodeURIComponent(groupId)}/members`, "PUT", {
+    members: ["outsider", "observer"],
+  });
+  assert.equal(expandedGroup.status, 403, expandedGroup.body);
+
+  const revokeFolder = await mutate(persistedGroupOwner, "/folders/group-space/access", "PUT", {
+    users: {},
+    groupIds: [],
+  });
+  assert.equal(revokeFolder.status, 200, revokeFolder.body);
+  assert.equal((await memberFolders(persistedGroupMember)).includes("group-space"), false);
+  await stop(child);
+  child = startChild();
+  assert.equal((await waitForServer(port, child)).status, 200);
+  const revokedGroupMember = await login("outsider", outsiderPassword);
+  assert.equal((await memberFolders(revokedGroupMember)).includes("group-space"), false);
 });
