@@ -229,8 +229,22 @@ function importAccountSharesIfNeeded(db, shares, sourceHash, dataDir = DATA_DIR)
 }
 
 function importAccountSharesOnStartup(dataDir = DATA_DIR, { allowCoordinator = false } = {}) {
+  const db = getDb({ allowWhenDisabled: true });
+  // Once a marker exists, SQLite is authoritative. Avoid touching even the
+  // legacy JSON audit lock on ordinary startup after the one-time import.
+  if (readImportMarker(db, ACCOUNT_SHARES_IMPORT_MARKER) !== null) return false;
+
+  const source = path.join(dataDir, "account-shares.json");
+  if (!fs.existsSync(source)) {
+    const sourceHash = accountSharesFingerprint(dataDir);
+    // Empty installs do not need the Windows ACL-protected JSON audit lock.
+    // Recheck for a concurrent source creation before committing its empty marker.
+    if (!fs.existsSync(source)) {
+      return importAccountSharesIfNeeded(db, {}, sourceHash, dataDir);
+    }
+  }
+
   return withJsonAuditLock(() => {
-    const db = getDb({ allowWhenDisabled: true });
     // Once a marker exists, SQLite is authoritative. Do not consult legacy JSON
     // again, even if a compatibility mirror or stale file has since changed.
     if (readImportMarker(db, ACCOUNT_SHARES_IMPORT_MARKER) !== null) return false;
