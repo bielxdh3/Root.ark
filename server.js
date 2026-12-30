@@ -7221,8 +7221,11 @@ function initData() {
     restoreService.recoverDatabaseRollback(dbConfig.getDatabasePath());
     runMigrations({ backup: String(process.env.DB_AUTO_BACKUP_ON_START || "false").toLowerCase() === "true" });
     // Account shares were JSON-only in earlier releases; import that store once
-    // before requests are accepted. Folder group grants remain forward-only: absent DB data denies.
-    importAccountSharesOnStartup(path.resolve(path.dirname(ACCOUNT_SHARES_FILE)));
+    // before requests are accepted. Whole-restore startup defers until its final acknowledgement.
+    // Folder group grants remain forward-only: absent DB data denies.
+    if (!restoreService.isWholeRestoreBlocked()) {
+      importAccountSharesOnStartup(path.resolve(path.dirname(ACCOUNT_SHARES_FILE)));
+    }
     auditRepository.validateAuditHmacChainAtStartup();
   }
 
@@ -15527,6 +15530,8 @@ const listenForRequests = () => {
           console.log(`[restore] startup acknowledgement ${acknowledgement.acknowledgedInstances}/${acknowledgement.requiredInstances}`);
           if (acknowledgement.allAcknowledged) {
             await restoreService.reconcileUnknownProviderInventory();
+            // Keep the restore barrier in place until the account-share import is durable.
+            importAccountSharesOnStartup(path.resolve(path.dirname(ACCOUNT_SHARES_FILE)), { allowCoordinator: true });
             const completed = restoreService.acknowledgeWholeRestoreInstance();
             if (!completed.complete) throw new Error("Whole-restore startup acknowledgement did not complete");
             trashService.reconcilePendingTrashMoves(getTrashLoaders());

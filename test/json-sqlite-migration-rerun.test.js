@@ -204,6 +204,7 @@ test("issue #472 SQLite startup imports account shares once and ignores stale JS
       process.env.DB_WRITE_LEGACY_JSON = 'false';
       process.env.DB_AUTO_BACKUP_ON_START = 'false';
       process.env.PORT = '0';
+      process.env.ROOTARK_DEV_BOOTSTRAP_DEFAULTS = 'true';
       process.env.JWT_SECRET = crypto.randomBytes(48).toString('base64url');
       process.env.AUDIT_HMAC_KEY = crypto.randomBytes(32).toString('hex');
       delete process.env.ROOTARK_BOOTSTRAP_USERS_FROM_SEED;

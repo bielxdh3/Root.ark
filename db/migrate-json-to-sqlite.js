@@ -228,7 +228,7 @@ function importAccountSharesIfNeeded(db, shares, sourceHash, dataDir = DATA_DIR)
   return withDatabaseMigrationAccess(db, () => write.immediate());
 }
 
-function importAccountSharesOnStartup(dataDir = DATA_DIR) {
+function importAccountSharesOnStartup(dataDir = DATA_DIR, { allowCoordinator = false } = {}) {
   return withJsonAuditLock(() => {
     const db = getDb({ allowWhenDisabled: true });
     // Once a marker exists, SQLite is authoritative. Do not consult legacy JSON
@@ -237,7 +237,7 @@ function importAccountSharesOnStartup(dataDir = DATA_DIR) {
     const sourceHash = accountSharesFingerprint(dataDir);
     const shares = readAccountShares(dataDir);
     return importAccountSharesIfNeeded(db, shares, sourceHash, dataDir);
-  });
+  }, { allowCoordinator });
 }
 
 function timestamp() {
