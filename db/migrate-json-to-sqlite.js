@@ -78,10 +78,10 @@ function sourceFingerprint() {
   return hash.digest("hex");
 }
 
-function accountSharesFingerprint() {
+function accountSharesFingerprint(dataDir = DATA_DIR) {
   const hash = crypto.createHash("sha256");
   hash.update("legacy-json-account-shares-v1\0");
-  const source = path.join(DATA_DIR, "account-shares.json");
+  const source = path.join(dataDir, "account-shares.json");
   if (!fs.existsSync(source)) {
     hash.update("missing\0");
     return hash.digest("hex");
@@ -90,6 +90,12 @@ function accountSharesFingerprint() {
   hash.update(`present:${bytes.length}\0`);
   hash.update(bytes);
   return hash.digest("hex");
+}
+
+function readAccountShares(dataDir = DATA_DIR) {
+  const source = path.join(dataDir, "account-shares.json");
+  if (!fs.existsSync(source)) return {};
+  return ensureObject(JSON.parse(fs.readFileSync(source, "utf8")), "account-shares.json");
 }
 
 function archivedAuditFingerprint() {
@@ -195,7 +201,7 @@ function assertEmptyImportTables(db) {
   }
 }
 
-function importAccountSharesIfNeeded(db, shares, sourceHash) {
+function importAccountSharesIfNeeded(db, shares, sourceHash, dataDir = DATA_DIR) {
   const previousImport = readImportMarker(db, ACCOUNT_SHARES_IMPORT_MARKER);
   if (previousImport !== null) {
     assertMatchingImport(previousImport, sourceHash);
@@ -211,7 +217,7 @@ function importAccountSharesIfNeeded(db, shares, sourceHash) {
     if (db.prepare("SELECT 1 FROM account_shares LIMIT 1").get()) {
       throw new Error("Pre-existing SQLite account-share data without an import marker; refusing to overwrite");
     }
-    if (accountSharesFingerprint() !== sourceHash) {
+    if (accountSharesFingerprint(dataDir) !== sourceHash) {
       throw new Error("account-shares.json changed during import; refusing to overwrite SQLite data");
     }
     accountSharesRepository.saveAccountShares(shares);
@@ -220,6 +226,18 @@ function importAccountSharesIfNeeded(db, shares, sourceHash) {
   });
 
   return withDatabaseMigrationAccess(db, () => write.immediate());
+}
+
+function importAccountSharesOnStartup(dataDir = DATA_DIR) {
+  return withJsonAuditLock(() => {
+    const db = getDb({ allowWhenDisabled: true });
+    // Once a marker exists, SQLite is authoritative. Do not consult legacy JSON
+    // again, even if a compatibility mirror or stale file has since changed.
+    if (readImportMarker(db, ACCOUNT_SHARES_IMPORT_MARKER) !== null) return false;
+    const sourceHash = accountSharesFingerprint(dataDir);
+    const shares = readAccountShares(dataDir);
+    return importAccountSharesIfNeeded(db, shares, sourceHash, dataDir);
+  });
 }
 
 function timestamp() {
@@ -447,4 +465,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { migrate };
+module.exports = { migrate, importAccountSharesOnStartup };

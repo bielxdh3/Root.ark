@@ -63,6 +63,7 @@ const {
 } = require("./services/chunkUploadQuota");
 const dbConfig = require("./db");
 const { runMigrations } = require("./db/migrations");
+const { importAccountSharesOnStartup } = require("./db/migrate-json-to-sqlite");
 const usersRepository = require("./repositories/usersRepository");
 const foldersRepository = require("./repositories/foldersRepository");
 const pendingUploadsRepository = require("./repositories/pendingUploadsRepository");
@@ -7219,6 +7220,9 @@ function initData() {
   if (shouldUseDatabase()) {
     restoreService.recoverDatabaseRollback(dbConfig.getDatabasePath());
     runMigrations({ backup: String(process.env.DB_AUTO_BACKUP_ON_START || "false").toLowerCase() === "true" });
+    // Account shares were JSON-only in earlier releases; import that store once
+    // before requests are accepted. Folder group grants remain forward-only: absent DB data denies.
+    importAccountSharesOnStartup(path.resolve(path.dirname(ACCOUNT_SHARES_FILE)));
     auditRepository.validateAuditHmacChainAtStartup();
   }
 

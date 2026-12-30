@@ -173,6 +173,69 @@ test("issue #472 migration backfills account shares without rewriting existing f
   });
 });
 
+test("issue #472 SQLite startup imports account shares once and ignores stale JSON after revocation", { timeout: 60_000 }, () => {
+  withMigrationFixture(({ fixture, execute }) => {
+    const legacyShares = {
+      "owner-a": { users: { "viewer-b": { read: true } }, groupIds: [], updatedAt: "2026-12-29T12:00:00.000Z" },
+    };
+    fs.writeFileSync(path.join(fixture, "data", "account-shares.json"), JSON.stringify(legacyShares));
+
+    const oldDatabase = execute(`
+      const { getDb } = require('./db');
+      const { MIGRATIONS } = require('./db/migrations');
+      const db = getDb();
+      for (const migration of MIGRATIONS.filter((entry) => entry.version <= 13)) {
+        db.transaction(() => {
+          migration.up(db);
+          db.prepare('INSERT INTO schema_migrations (version,name,applied_at) VALUES (?,?,?)')
+            .run(migration.version, migration.name, new Date().toISOString());
+        }).immediate();
+      }
+      require('./db').closeDb();
+    `);
+    assert.equal(oldDatabase.status, 0, oldDatabase.stderr || oldDatabase.stdout);
+
+    const startServerAndAssertShares = (expectedRows) => execute(`
+      const assert = require('node:assert/strict');
+      const crypto = require('node:crypto');
+      process.env.NODE_ENV = 'test';
+      process.env.DB_ENABLED = 'true';
+      process.env.DB_READ_FALLBACK_JSON = 'false';
+      process.env.DB_WRITE_LEGACY_JSON = 'false';
+      process.env.DB_AUTO_BACKUP_ON_START = 'false';
+      process.env.PORT = '0';
+      process.env.JWT_SECRET = crypto.randomBytes(48).toString('base64url');
+      process.env.AUDIT_HMAC_KEY = crypto.randomBytes(32).toString('hex');
+      delete process.env.ROOTARK_BOOTSTRAP_USERS_FROM_SEED;
+      require(${JSON.stringify(path.join(ROOT, "server.js"))});
+      const dbModule = require(${JSON.stringify(path.join(ROOT, "db"))});
+      const db = dbModule.getDb();
+      try {
+        const rows = db.prepare('SELECT owner_username, share_json FROM account_shares ORDER BY owner_username')
+          .all().map((row) => ({ owner: row.owner_username, share: JSON.parse(row.share_json) }));
+        assert.deepEqual(rows, ${JSON.stringify(expectedRows)});
+        assert.equal(db.prepare('SELECT version FROM legacy_json_sqlite_account_shares_import WHERE id=1').get()?.version, 1);
+      } finally { dbModule.closeDb(); }
+      process.exit(0);
+    `);
+
+    const imported = startServerAndAssertShares([
+      { owner: "owner-a", share: legacyShares["owner-a"] },
+    ]);
+    assert.equal(imported.status, 0, imported.stderr || imported.stdout);
+
+    const revoke = execute(`
+      const { getDb } = require('./db');
+      getDb().prepare('DELETE FROM account_shares WHERE owner_username=?').run('owner-a');
+      require('./db').closeDb();
+    `);
+    assert.equal(revoke.status, 0, revoke.stderr || revoke.stdout);
+
+    const restarted = startServerAndAssertShares([]);
+    assert.equal(restarted.status, 0, restarted.stderr || restarted.stdout);
+  });
+});
+
 test("issue #472 SQLite upgrade does not backfill legacy folder group grants", { timeout: 30_000 }, () => {
   withMigrationFixture(({ fixture, execute }) => {
     fs.writeFileSync(path.join(fixture, "data", "folders.json"), JSON.stringify([
