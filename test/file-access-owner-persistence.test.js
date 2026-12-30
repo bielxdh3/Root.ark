@@ -427,9 +427,9 @@ test("SQLite file, account, and folder-group access persists across restarts", {
   assert.deepEqual(JSON.parse(revokedAccess.body).users, {});
   assert.equal((await readPrivateFile(revokedOutsider)).status, 404);
 
-  const administrator = await login("administrator", adminPassword);
+  const groupAdministrator = await login("administrator", adminPassword);
   const observer = await login("observer", observerPassword);
-  const createGroup = await mutate(administrator, "/groups", "POST", {
+  const createGroup = await mutate(groupAdministrator, "/groups", "POST", {
     name: "private-folder-readers",
     members: ["outsider"],
   });
