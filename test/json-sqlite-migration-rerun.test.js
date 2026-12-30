@@ -267,9 +267,13 @@ test("issue #472 SQLite startup imports account shares once and ignores stale JS
 
 test("issue #472 failed unseeded startup leaves JSON share migration recoverable", { timeout: 60_000 }, () => {
   withMigrationFixture(({ fixture, execute }) => {
+    const legacyUsers = [
+      { username: "owner-a", password: "fixture-hash", role: "user", permissions: { listFiles: true } },
+    ];
     const legacyShares = {
       "owner-a": { users: { "viewer-b": { read: true } }, groupIds: [], updatedAt: "2026-12-29T12:00:00.000Z" },
     };
+    fs.writeFileSync(path.join(fixture, "data", "users.local.json"), JSON.stringify(legacyUsers));
     fs.writeFileSync(path.join(fixture, "data", "account-shares.json"), JSON.stringify(legacyShares));
 
     const failedStart = execute(`
@@ -298,14 +302,27 @@ test("issue #472 failed unseeded startup leaves JSON share migration recoverable
     const migrated = execute(`
       const assert = require('node:assert/strict');
       const { migrate } = require('./db/migrate-json-to-sqlite');
-      migrate();
-      const db = require('./db').getDb();
-      const row = db.prepare('SELECT share_json FROM account_shares WHERE owner_username=?').get('owner-a');
-      assert.deepEqual(JSON.parse(row.share_json), ${JSON.stringify(legacyShares["owner-a"])});
-      assert.equal(db.prepare('SELECT version FROM legacy_json_sqlite_account_shares_import WHERE id=1').get()?.version, 1);
-      require('./db').closeDb();
+      try {
+        migrate();
+        const db = require('./db').getDb();
+        const users = require('./repositories/usersRepository').loadUsers();
+        const row = db.prepare('SELECT share_json FROM account_shares WHERE owner_username=?').get('owner-a');
+        assert.deepEqual(users.map(({ username }) => username), ['owner-a']);
+        assert.deepEqual(JSON.parse(row.share_json), ${JSON.stringify(legacyShares["owner-a"])});
+        assert.equal(db.prepare('SELECT version FROM legacy_json_sqlite_account_shares_import WHERE id=1').get()?.version, 1);
+      } catch (error) {
+        const message = String(error?.message || error?.name || 'migration failed')
+          .replaceAll(String.fromCharCode(92), '/')
+          .split('/').slice(-3).join('/').slice(0, 240);
+        console.error('ISSUE472_JSON_MIGRATION_FAILED:' + message);
+        process.exitCode = 1;
+      } finally {
+        try { require('./db').closeDb(); } catch { /* migration may fail before the database opens */ }
+      }
     `);
-    assert.equal(migrated.status, 0, "JSON migration did not recover after the rejected startup");
+    const migrationFailure = String(migrated.stderr || "").split(/\r?\n/)
+      .find((line) => line.startsWith("ISSUE472_JSON_MIGRATION_FAILED:"));
+    assert.equal(migrated.status, 0, migrationFailure || "JSON migration did not recover after the rejected startup");
   });
 });
 
