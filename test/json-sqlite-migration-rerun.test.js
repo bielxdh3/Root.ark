@@ -175,6 +175,7 @@ test("issue #472 migration backfills account shares without rewriting existing f
 
 test("issue #472 SQLite startup imports account shares once and ignores stale JSON after revocation", { timeout: 60_000 }, () => {
   withMigrationFixture(({ fixture, execute }) => {
+    const auditHmacKey = require("node:crypto").randomBytes(32).toString("hex");
     const legacyShares = {
       "owner-a": { users: { "viewer-b": { read: true } }, groupIds: [], updatedAt: "2026-12-29T12:00:00.000Z" },
     };
@@ -206,7 +207,7 @@ test("issue #472 SQLite startup imports account shares once and ignores stale JS
       process.env.PORT = '0';
       process.env.ROOTARK_DEV_BOOTSTRAP_DEFAULTS = 'true';
       process.env.JWT_SECRET = crypto.randomBytes(48).toString('base64url');
-      process.env.AUDIT_HMAC_KEY = crypto.randomBytes(32).toString('hex');
+      process.env.AUDIT_HMAC_KEY = ${JSON.stringify(auditHmacKey)};
       delete process.env.ROOTARK_BOOTSTRAP_USERS_FROM_SEED;
       require(${JSON.stringify(path.join(ROOT, "server.js"))});
       const dbModule = require(${JSON.stringify(path.join(ROOT, "db"))});

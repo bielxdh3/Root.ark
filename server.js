@@ -63,7 +63,6 @@ const {
 } = require("./services/chunkUploadQuota");
 const dbConfig = require("./db");
 const { runMigrations } = require("./db/migrations");
-const { importAccountSharesOnStartup } = require("./db/migrate-json-to-sqlite");
 const usersRepository = require("./repositories/usersRepository");
 const foldersRepository = require("./repositories/foldersRepository");
 const pendingUploadsRepository = require("./repositories/pendingUploadsRepository");
@@ -80,6 +79,10 @@ const fileVersionsRepository = require("./repositories/fileVersionsRepository");
 const encryptedFilesRepository = require("./repositories/encryptedFilesRepository");
 const analyticsRepository = require("./repositories/analyticsRepository");
 const auditRepository = require("./repositories/auditRepository");
+
+function importAccountSharesOnStartup(dataDir, options) {
+  return require("./db/migrate-json-to-sqlite").importAccountSharesOnStartup(dataDir, options);
+}
 const actionHistoryRepository = require("./repositories/actionHistoryRepository");
 const backupService = require("./services/backupService");
 const restoreService = require("./services/restoreService");
@@ -15531,7 +15534,10 @@ const listenForRequests = () => {
           if (acknowledgement.allAcknowledged) {
             await restoreService.reconcileUnknownProviderInventory();
             // Keep the restore barrier in place until the account-share import is durable.
-            importAccountSharesOnStartup(path.resolve(path.dirname(ACCOUNT_SHARES_FILE)), { allowCoordinator: true });
+            if (shouldUseDatabase()) {
+              runMigrations({ backup: false });
+              importAccountSharesOnStartup(path.resolve(path.dirname(ACCOUNT_SHARES_FILE)), { allowCoordinator: true });
+            }
             const completed = restoreService.acknowledgeWholeRestoreInstance();
             if (!completed.complete) throw new Error("Whole-restore startup acknowledgement did not complete");
             trashService.reconcilePendingTrashMoves(getTrashLoaders());
