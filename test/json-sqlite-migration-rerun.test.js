@@ -267,6 +267,7 @@ test("issue #472 SQLite startup imports account shares once and ignores stale JS
 
 test("issue #472 failed unseeded startup leaves JSON share migration recoverable", { timeout: 60_000 }, () => {
   withMigrationFixture(({ fixture, execute }) => {
+    const auditHmacKey = require("node:crypto").randomBytes(32).toString("hex");
     const legacyUsers = [
       { username: "owner-a", password: "fixture-hash", role: "user", permissions: { listFiles: true } },
     ];
@@ -285,7 +286,7 @@ test("issue #472 failed unseeded startup leaves JSON share migration recoverable
       process.env.ROOTARK_DEV_BOOTSTRAP_DEFAULTS = 'false';
       delete process.env.ROOTARK_BOOTSTRAP_USERS_FROM_SEED;
       process.env.JWT_SECRET = require('node:crypto').randomBytes(48).toString('base64url');
-      process.env.AUDIT_HMAC_KEY = require('node:crypto').randomBytes(32).toString('hex');
+      process.env.AUDIT_HMAC_KEY = ${JSON.stringify(auditHmacKey)};
       try {
         require(${JSON.stringify(path.join(ROOT, "server.js"))});
         console.error('ISSUE472_UNSEEDED_STARTUP_DID_NOT_FAIL');
@@ -301,6 +302,7 @@ test("issue #472 failed unseeded startup leaves JSON share migration recoverable
 
     const migrated = execute(`
       const assert = require('node:assert/strict');
+      process.env.AUDIT_HMAC_KEY = ${JSON.stringify(auditHmacKey)};
       const { migrate } = require('./db/migrate-json-to-sqlite');
       try {
         migrate();
