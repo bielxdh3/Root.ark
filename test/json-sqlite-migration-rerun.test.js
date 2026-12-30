@@ -265,6 +265,50 @@ test("issue #472 SQLite startup imports account shares once and ignores stale JS
   });
 });
 
+test("issue #472 failed unseeded startup leaves JSON share migration recoverable", { timeout: 60_000 }, () => {
+  withMigrationFixture(({ fixture, execute }) => {
+    const legacyShares = {
+      "owner-a": { users: { "viewer-b": { read: true } }, groupIds: [], updatedAt: "2026-12-29T12:00:00.000Z" },
+    };
+    fs.writeFileSync(path.join(fixture, "data", "account-shares.json"), JSON.stringify(legacyShares));
+
+    const failedStart = execute(`
+      process.env.NODE_ENV = 'test';
+      process.env.DB_ENABLED = 'true';
+      process.env.DB_READ_FALLBACK_JSON = 'false';
+      process.env.DB_WRITE_LEGACY_JSON = 'false';
+      process.env.DB_AUTO_BACKUP_ON_START = 'false';
+      process.env.ROOTARK_DEV_BOOTSTRAP_DEFAULTS = 'false';
+      delete process.env.ROOTARK_BOOTSTRAP_USERS_FROM_SEED;
+      process.env.JWT_SECRET = require('node:crypto').randomBytes(48).toString('base64url');
+      process.env.AUDIT_HMAC_KEY = require('node:crypto').randomBytes(32).toString('hex');
+      try {
+        require(${JSON.stringify(path.join(ROOT, "server.js"))});
+        console.error('ISSUE472_UNSEEDED_STARTUP_DID_NOT_FAIL');
+        process.exit(1);
+      } catch (error) {
+        const expected = error?.message === 'No users are configured. Provide an explicit user seed or enable local development bootstrap.';
+        try { require('./db').closeDb(); } catch { /* startup may fail before the database opens */ }
+        if (!expected) console.error('ISSUE472_UNEXPECTED_STARTUP_FAILURE');
+        process.exit(expected ? 0 : 1);
+      }
+    `);
+    assert.equal(failedStart.status, 0, "unseeded startup did not stop at the expected user bootstrap check");
+
+    const migrated = execute(`
+      const assert = require('node:assert/strict');
+      const { migrate } = require('./db/migrate-json-to-sqlite');
+      migrate();
+      const db = require('./db').getDb();
+      const row = db.prepare('SELECT share_json FROM account_shares WHERE owner_username=?').get('owner-a');
+      assert.deepEqual(JSON.parse(row.share_json), ${JSON.stringify(legacyShares["owner-a"])});
+      assert.equal(db.prepare('SELECT version FROM legacy_json_sqlite_account_shares_import WHERE id=1').get()?.version, 1);
+      require('./db').closeDb();
+    `);
+    assert.equal(migrated.status, 0, "JSON migration did not recover after the rejected startup");
+  });
+});
+
 test("issue #472 SQLite upgrade does not backfill legacy folder group grants", { timeout: 30_000 }, () => {
   withMigrationFixture(({ fixture, execute }) => {
     fs.writeFileSync(path.join(fixture, "data", "folders.json"), JSON.stringify([

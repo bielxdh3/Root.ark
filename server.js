@@ -7222,13 +7222,8 @@ function initData() {
 
   if (shouldUseDatabase()) {
     restoreService.recoverDatabaseRollback(dbConfig.getDatabasePath());
-    runMigrations({ backup: String(process.env.DB_AUTO_BACKUP_ON_START || "false").toLowerCase() === "true" });
-    // Account shares were JSON-only in earlier releases; import that store once
-    // before requests are accepted. Whole-restore startup defers until its final acknowledgement.
     // Folder group grants remain forward-only: absent DB data denies.
-    if (!restoreService.isWholeRestoreBlocked()) {
-      importAccountSharesOnStartup(path.resolve(path.dirname(ACCOUNT_SHARES_FILE)));
-    }
+    runMigrations({ backup: String(process.env.DB_AUTO_BACKUP_ON_START || "false").toLowerCase() === "true" });
     auditRepository.validateAuditHmacChainAtStartup();
   }
 
@@ -7273,6 +7268,12 @@ function initData() {
     const users = seedUsers || getDefaultUsers();
     saveUsers(users);
     console.log(seedUsers ? "User seed imported from data/users.json." : "Explicit local development users created.");
+  }
+
+  // Import only after user bootstrap succeeds so a rejected empty-DB start leaves db:migrate-json recoverable.
+  // Whole-restore startup still defers this import until its final acknowledgement.
+  if (shouldUseDatabase() && !restoreService.isWholeRestoreBlocked()) {
+    importAccountSharesOnStartup(path.resolve(path.dirname(ACCOUNT_SHARES_FILE)));
   }
 
   const persistedUsers = loadUsers();
