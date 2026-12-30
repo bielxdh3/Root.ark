@@ -4917,7 +4917,16 @@ test("successful migrations before listener acknowledgement preserve the restore
     let applied;
     migrations.runMigrations = (options) => { const result = runMigrations(options); applied = result.applied; return result; };
     require(${JSON.stringify(path.join(ROOT, "server.js"))});
-    setTimeout(() => {
+    const acknowledgementDeadline = Date.now() + 20_000;
+    function waitForAcknowledgement() {
+      if (fs.existsSync(${JSON.stringify(coordinatorPath)})) {
+        if (Date.now() >= acknowledgementDeadline) {
+          console.error("restore coordinator acknowledgement timed out");
+          process.exit(4);
+          return;
+        }
+        return setTimeout(waitForAcknowledgement, 25);
+      }
       try {
         assert.deepEqual(applied, [], "the successfully migrated restored database should not rerun migrations");
         assert.equal(fs.existsSync(${JSON.stringify(coordinatorPath)}), false, "a later listener acknowledgement should clear the barrier");
@@ -4926,7 +4935,8 @@ test("successful migrations before listener acknowledgement preserve the restore
         assert.equal(backup.metadata.restoreSync.state, "pending", "provider reconciliation must remain durable until a provider can process it");
         process.exit(0);
       } catch (error) { console.error(error); process.exit(4); }
-    }, 200);
+    }
+    waitForAcknowledgement();
   `;
   try {
     const setup = spawnSync(process.execPath, ["-e", setupScript], { cwd: runtime, env, encoding: "utf8", timeout: 30_000 });
