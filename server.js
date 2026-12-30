@@ -73,11 +73,16 @@ const {
   publicLinkStorageKey,
 } = require("./db/capabilityTokenStorage");
 const filePermissionsRepository = require("./repositories/filePermissionsRepository");
+const accountSharesRepository = require("./repositories/accountSharesRepository");
 const fileExpirationsRepository = require("./repositories/fileExpirationsRepository");
 const fileVersionsRepository = require("./repositories/fileVersionsRepository");
 const encryptedFilesRepository = require("./repositories/encryptedFilesRepository");
 const analyticsRepository = require("./repositories/analyticsRepository");
 const auditRepository = require("./repositories/auditRepository");
+
+function importAccountSharesOnStartup(dataDir, options) {
+  return require("./db/migrate-json-to-sqlite").importAccountSharesOnStartup(dataDir, options);
+}
 const actionHistoryRepository = require("./repositories/actionHistoryRepository");
 const backupService = require("./services/backupService");
 const restoreService = require("./services/restoreService");
@@ -3837,7 +3842,17 @@ function isAliasName(folderId, fileName, entries) {
 
 // "Share everything I own" lives in its own file: a row in the file permissions
 // would look like a file to the database, trash and evidence readers.
-function loadAccountShares() {
+function loadAccountShares({ strict = false } = {}) {
+  if (shouldUseDatabase()) {
+    try {
+      // SQLite is authoritative after migration; stale JSON grants must not reappear after revocation.
+      return accountSharesRepository.loadAccountShares({ strict });
+    } catch (error) {
+      console.error("Falha ao ler compartilhamentos de conta do SQLite:", sanitizeLogValue(error.message));
+      if (strict) throw error;
+      return {};
+    }
+  }
   if (!fs.existsSync(ACCOUNT_SHARES_FILE)) return {};
   try {
     const shares = JSON.parse(fs.readFileSync(ACCOUNT_SHARES_FILE, "utf-8"));
@@ -3848,7 +3863,8 @@ function loadAccountShares() {
 }
 
 function saveAccountShares(shares) {
-  fs.writeFileSync(ACCOUNT_SHARES_FILE, JSON.stringify(shares, null, 2));
+  if (shouldUseDatabase()) accountSharesRepository.saveAccountShares(shares);
+  if (shouldWriteLegacyJson()) fs.writeFileSync(ACCOUNT_SHARES_FILE, JSON.stringify(shares, null, 2));
   broadcastDataChanged("permissions");
 }
 
@@ -7206,6 +7222,7 @@ function initData() {
 
   if (shouldUseDatabase()) {
     restoreService.recoverDatabaseRollback(dbConfig.getDatabasePath());
+    // Folder group grants remain forward-only: absent DB data denies.
     runMigrations({ backup: String(process.env.DB_AUTO_BACKUP_ON_START || "false").toLowerCase() === "true" });
     auditRepository.validateAuditHmacChainAtStartup();
   }
@@ -7251,6 +7268,12 @@ function initData() {
     const users = seedUsers || getDefaultUsers();
     saveUsers(users);
     console.log(seedUsers ? "User seed imported from data/users.json." : "Explicit local development users created.");
+  }
+
+  // Import only after user bootstrap succeeds so a rejected empty-DB start leaves db:migrate-json recoverable.
+  // Whole-restore startup still defers this import until its final acknowledgement.
+  if (shouldUseDatabase() && !restoreService.isWholeRestoreBlocked()) {
+    importAccountSharesOnStartup(path.resolve(path.dirname(ACCOUNT_SHARES_FILE)));
   }
 
   const persistedUsers = loadUsers();
@@ -15511,6 +15534,11 @@ const listenForRequests = () => {
           console.log(`[restore] startup acknowledgement ${acknowledgement.acknowledgedInstances}/${acknowledgement.requiredInstances}`);
           if (acknowledgement.allAcknowledged) {
             await restoreService.reconcileUnknownProviderInventory();
+            // Keep the restore barrier in place until the account-share import is durable.
+            if (shouldUseDatabase()) {
+              runMigrations({ backup: false });
+              importAccountSharesOnStartup(path.resolve(path.dirname(ACCOUNT_SHARES_FILE)), { allowCoordinator: true });
+            }
             const completed = restoreService.acknowledgeWholeRestoreInstance();
             if (!completed.complete) throw new Error("Whole-restore startup acknowledgement did not complete");
             trashService.reconcilePendingTrashMoves(getTrashLoaders());

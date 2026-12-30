@@ -377,6 +377,26 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 13,
+    name: "account_shares",
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS account_shares (
+          owner_username TEXT PRIMARY KEY NOT NULL,
+          share_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+    },
+  },
+  {
+    version: 14,
+    name: "folder_group_shares",
+    up(db) {
+      db.exec("ALTER TABLE folders ADD COLUMN group_ids_json TEXT NOT NULL DEFAULT '[]'");
+    },
+  },
 ];
 
 function ensureMigrationTable(db) {
