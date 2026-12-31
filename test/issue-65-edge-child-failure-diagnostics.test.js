@@ -52,6 +52,25 @@ test("failed real Edge offline UI emits only its allowlisted phase, never browse
   assert.equal(summarizeFailedEdgeChild({ status: 1, stdout: maliciousOnly }, EDGE_FILES), base);
 });
 
+test("failed issue 472 Edge UI emits only its allowlisted phase from TAP diagnostics", () => {
+  const { summarizeFailedEdgeChild } = require("../scripts/edge-child-failure-diagnostics");
+  const title = EXPECTED_EDGE_CASES[7];
+  const file = EDGE_FILES[5];
+  const output = ["TAP version 13", `# Subtest: ${title}`,
+    `not ok 8 - ${title}`, "  ---",
+    String.raw`  location: 'C:\runner\Root.ark\test\issue-472-sharing-ui-browser.test.js:142:1'`,
+    "  failureType: 'testCodeFailure'", "  code: 'ERR_TEST_FAILURE'",
+    `  error: '${hostile}'`, "  ...",
+    "# # ISSUE472_UI_STAGE_V1 folder:1280:find-action", "# fail 1"].join("\n");
+  const base = `EDGE_CHILD_DIAG_V1 exit=1 spawn=none failCount=1 top=8:${sha(title)}:${sha(file)}:runtime nested=none`;
+  const safe = summarizeFailedEdgeChild({ status: 1, stdout: output, stderr: hostile }, EDGE_FILES);
+  assert.equal(safe, `${base} issue472Stage=folder:1280:find-action`);
+  assert.doesNotMatch(safe, /JWT|very-private|Users|private\.key|Root\.ark|find-action.*C:/i);
+  assert.equal(summarizeFailedEdgeChild({ status: 1,
+    stdout: output.replace(`not ok 8 - ${title}`, `ok 8 - ${title}`) }, EDGE_FILES), base,
+  "phase diagnostics cannot attach to a passing issue 472 Edge E2E case");
+});
+
 test("failing real Edge v2 archive reports only an allowlisted numeric test call-site", () => {
   const { summarizeFailedEdgeChild } = require("../scripts/edge-child-failure-diagnostics");
   const title = EXPECTED_EDGE_CASES[4];
@@ -298,6 +317,6 @@ test("Edge test child consumer emits only safe diagnostics on failure and cannot
   }
   assert.deepEqual(emitted, [`EDGE_CHILD_DIAG_V1 exit=1 spawn=none failCount=1 top=19:${sha(name)}:${sha(relative)}:timeout nested=none`]);
   assert.throws(() => assessEdgeTap(tap(), 1), /failed/);
-  assert.equal(EXPECTED_EDGE_CASES.length, 7);
-  assert.equal(EDGE_FILES.length, 5);
+  assert.equal(EXPECTED_EDGE_CASES.length, 8);
+  assert.equal(EDGE_FILES.length, 6);
 });

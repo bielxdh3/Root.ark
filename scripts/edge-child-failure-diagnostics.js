@@ -32,7 +32,7 @@ const ISSUE_472_UI_FILE_HASH = hash("test/issue-472-sharing-ui-browser.test.js")
 // Test-owned phase labels only. Never propagate Edge's raw DOM result, CDP
 // errors, paths, ciphertext, key material or untrusted diagnostic strings.
 const EDGE_OFFLINE_STAGE = /^# EDGE_OFFLINE_STAGE_V1 (fixture|lab-setup|server-listen|edge-launch|cdp-port|cdp-target|cdp-websocket|cdp-navigate|ui-outcome|cleanup)$/;
-const ISSUE_472_UI_STAGE = /^# ISSUE472_UI_STAGE_V1 ((?:setup|(?:file|folder|account):(1280|375):[a-z-]+|(?:navigate|ready):(1280|375)))$/;
+const ISSUE_472_UI_STAGE = /^(?: {0,24}# )+ISSUE472_UI_STAGE_V1 ((?:setup|(?:file|folder|account):(1280|375):[a-z-]+|(?:navigate|ready):(1280|375)))$/;
 // Print only a numeric call-site from this allowlisted test, never any stack,
 // error text or runtime value. A forged TAP can mislead diagnostics but never
 // makes the actual release gate green.
@@ -199,7 +199,7 @@ function summarizeFailedEdgeChild(child, edgeFiles) {
   }
   flushNested();
   flush();
-  for (const line of stderr.split(/\r?\n/)) {
+  for (const line of `${stdout}\n${stderr}`.split(/\r?\n/)) {
     const issue472 = ISSUE_472_UI_STAGE.exec(line);
     if (issue472) issue472Stage = issue472[1];
   }

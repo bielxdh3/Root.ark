@@ -87,7 +87,7 @@ test("Security Regression pins every external action to a full commit SHA", () =
     (match) => match[1]);
   assert.ok(actionRefs.length > 0, "Security Regression must use its expected setup actions");
   for (const actionRef of actionRefs) {
-    assert.match(actionRef, /^actions\/(?:checkout|setup-node)@[a-f0-9]{40}$/, actionRef);
+    assert.match(actionRef, /^actions\/(?:checkout|setup-node|upload-artifact)@[a-f0-9]{40}$/, actionRef);
   }
 });
 

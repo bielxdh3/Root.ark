@@ -275,7 +275,7 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
     const screenshots = fs.readdirSync(screenshotDirectory).filter((name) => name.endsWith(".png"));
     assert.equal(screenshots.length, 12, "all shared and revoked dialogs are captured at both viewports");
   } catch (error) {
-    process.stderr.write(`# ISSUE472_UI_STAGE_V1 ${activeStage}\n`);
+    t.diagnostic(`ISSUE472_UI_STAGE_V1 ${activeStage}`);
     throw error;
   } finally {
     socket?.close();
