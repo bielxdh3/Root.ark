@@ -289,6 +289,15 @@ test("a deleted username is not recreated while a retained direct grant still na
     ["account share recipient", "account-shares.json", {
       admin: { users: { agent: { read: true } } },
     }],
+    ["account share owner named users", "account-shares.json", {
+      users: { users: { agent: { read: true } } },
+    }],
+    ["account share retained for deleted owner", "account-shares.json", {
+      agent: { users: { peer: { read: true } } },
+    }],
+    ["account group share retained for deleted owner", "account-shares.json", {
+      agent: { users: {}, groupIds: ["team"] },
+    }],
   ];
 
   for (const [label, fileName, content] of staleGrants) {
@@ -300,6 +309,23 @@ test("a deleted username is not recreated while a retained direct grant still na
       assert.equal(response.status, 409, `${response.status} ${response.body}`);
     });
   }
+});
+
+test("reserved account-share owner names do not block unrelated recreation", { timeout: 300_000 }, async (t) => {
+  const server = await startServer(t, "account-shares.json", () => ({}), "false");
+  await createAndDelete(server);
+  const shares = {
+    owner: { users: { peer: { read: true } } },
+    createdBy: { users: { peer: { read: true } } },
+    uploadedBy: { users: { peer: { read: true } } },
+    authorizedUsers: { users: { peer: { read: true } } },
+    users: { users: { peer: { read: true } } },
+    allowedUsers: { users: { peer: { read: true } } },
+  };
+  fs.writeFileSync(path.join(server.data, "account-shares.json"), JSON.stringify(shares));
+
+  const response = await server.createUser("agent");
+  assert.equal(response.status, 201, response.body);
 });
 
 test("a deleted username is not recreated when account-share state is unreadable", { timeout: 300_000 }, async (t) => {
