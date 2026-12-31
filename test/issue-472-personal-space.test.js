@@ -10,7 +10,9 @@ const http = require("node:http");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
+const express = require("express");
 const syncProtocol = require("../sync-client/rootark-sync-protocol");
+const { registerSyncRoutes } = require("../src/routes/sync");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 const { waitForFixtureListen, request, stop } = require("./support/realtime-server-readiness");
 
@@ -177,6 +179,40 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
   });
 
   await t.test("native sync object ids stay isolated between accounts", async () => {
+    // The application server correctly refuses unsigned sync writes unless its
+    // atomic device registry is provisioned. This route fixture isolates the
+    // separate per-account storage invariant; protected-device refusal has its
+    // own issue #65 regression coverage.
+    const syncApp = express();
+    syncApp.use(express.json());
+    const syncRoutes = registerSyncRoutes({
+      app: syncApp,
+      storagePath: path.join(directory, "data", "sync-objects-isolation.json"),
+      requireDeviceAuthorization: false,
+      authenticate: (req, res, next) => {
+        const username = req.headers["x-test-account"];
+        if (username !== "alice" && username !== "bob") return res.sendStatus(401);
+        req.user = { username, role: "user", permissions: { upload: true, delete: true, listFiles: true } };
+        next();
+      },
+      requirePermission: () => (_req, _res, next) => next(),
+    });
+    await syncRoutes.ready;
+    const syncServer = await new Promise((resolve) => {
+      const instance = syncApp.listen(0, "127.0.0.1", () => resolve(instance));
+    });
+    t.after(() => new Promise((resolve) => syncServer.close(resolve)));
+    const syncCall = async (username, method, url, body) => {
+      const encodedBody = body ? JSON.stringify(body) : undefined;
+      const response = await request(syncServer.address().port, url, {
+        method,
+        headers: { "x-test-account": username, origin: `http://127.0.0.1:${syncServer.address().port}`,
+          ...(encodedBody ? { "content-type": "application/json", "content-length": Buffer.byteLength(encodedBody) } : {}) },
+        body: encodedBody,
+        signal: t.signal,
+      });
+      return { status: response.status, text: String(response.body) };
+    };
     const createSyncObject = (deviceId, suffix) => syncProtocol.createOperation({
       operation: "create",
       objectId: "same-object-id",
@@ -191,17 +227,28 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
       plaintext: Buffer.from("private data"),
       fileKey: crypto.randomBytes(32),
     });
-    const aliceCreated = await alice("POST", "/sync/v1/objects", createSyncObject("alice-device", "alice"));
+    const aliceCreated = await syncCall("alice", "POST", "/sync/v1/objects", createSyncObject("alice-device", "alice"));
     assert.equal(aliceCreated.status, 201, aliceCreated.text);
-    assert.ok(JSON.parse((await alice("GET", "/sync/v1/objects")).text).objects.some((item) => item.objectId === "same-object-id"));
-    assert.deepEqual(JSON.parse((await bob("GET", "/sync/v1/objects")).text).objects, []);
-    assert.equal((await bob("GET", "/sync/v1/objects/same-object-id")).status, 404);
-    assert.equal((await bob("GET", "/sync/v1/objects/same-object-id/history")).status, 404);
+    assert.ok(JSON.parse((await syncCall("alice", "GET", "/sync/v1/objects")).text).objects
+      .some((item) => item.objectId === "same-object-id"));
+    assert.deepEqual(JSON.parse((await syncCall("bob", "GET", "/sync/v1/objects")).text).objects, []);
+    assert.equal((await syncCall("bob", "GET", "/sync/v1/objects/same-object-id")).status, 404);
+    assert.equal((await syncCall("bob", "GET", "/sync/v1/objects/same-object-id/history")).status, 404);
 
-    const bobCreated = await bob("POST", "/sync/v1/objects", createSyncObject("bob-device", "bob"));
+    const bobCreated = await syncCall("bob", "POST", "/sync/v1/objects", createSyncObject("bob-device", "bob"));
     assert.equal(bobCreated.status, 201, bobCreated.text);
-    assert.equal(JSON.parse((await bob("GET", "/sync/v1/objects/same-object-id")).text).objectId, "same-object-id");
-    assert.equal(JSON.parse((await alice("GET", "/sync/v1/objects/same-object-id")).text).objectId, "same-object-id");
+    const aliceObject = JSON.parse((await syncCall("alice", "GET", "/sync/v1/objects/same-object-id")).text);
+    const bobObject = JSON.parse((await syncCall("bob", "GET", "/sync/v1/objects/same-object-id")).text);
+    assert.equal(aliceObject.operationId, "alice-operation-id");
+    assert.equal(bobObject.operationId, "bob-operation-id");
+    assert.deepEqual(JSON.parse((await syncCall("alice", "GET", "/sync/v1/objects")).text).objects
+      .map((item) => item.operationId), ["alice-operation-id"]);
+    assert.deepEqual(JSON.parse((await syncCall("bob", "GET", "/sync/v1/objects")).text).objects
+      .map((item) => item.operationId), ["bob-operation-id"]);
+    assert.deepEqual(JSON.parse((await syncCall("alice", "GET", "/sync/v1/objects/same-object-id/history")).text)
+      .versions.map((version) => version.operationId), ["alice-operation-id"]);
+    assert.deepEqual(JSON.parse((await syncCall("bob", "GET", "/sync/v1/objects/same-object-id/history")).text)
+      .versions.map((version) => version.operationId), ["bob-operation-id"]);
   });
 
   await t.test("an administrator or user manager reaches nothing of another account", async () => {

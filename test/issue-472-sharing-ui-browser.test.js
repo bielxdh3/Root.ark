@@ -10,6 +10,7 @@ const test = require("node:test");
 
 const ROOT = path.resolve(__dirname, "..");
 const PUBLIC = path.join(ROOT, "public");
+const PUBLIC_ROOT = fs.realpathSync(PUBLIC);
 const EDGE = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
 const SCREENSHOT_DIRECTORY = process.env.ROOTARK_ISSUE_472_SCREENSHOT_DIR;
 
@@ -126,10 +127,30 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
     let requestedPath;
     try { requestedPath = decodeURIComponent(url.pathname); }
     catch { response.writeHead(400).end(); return; }
-    const filePath = path.resolve(PUBLIC, `.${requestedPath}`);
-    if (!filePath.startsWith(PUBLIC + path.sep) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+    const filePath = path.resolve(PUBLIC_ROOT, `.${requestedPath}`);
+    if (!filePath.startsWith(PUBLIC_ROOT + path.sep)) {
       response.writeHead(404).end();
       return;
+    }
+    let descriptor;
+    let contents;
+    try {
+      const canonicalPath = fs.realpathSync(filePath);
+      if (!canonicalPath.startsWith(PUBLIC_ROOT + path.sep)) {
+        response.writeHead(404).end();
+        return;
+      }
+      descriptor = fs.openSync(canonicalPath, "r");
+      if (!fs.fstatSync(descriptor).isFile()) {
+        response.writeHead(404).end();
+        return;
+      }
+      contents = fs.readFileSync(descriptor);
+    } catch {
+      response.writeHead(404).end();
+      return;
+    } finally {
+      if (descriptor !== undefined) fs.closeSync(descriptor);
     }
     const contentTypes = {
       ".css": "text/css; charset=utf-8",
@@ -142,7 +163,7 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
     };
     const contentType = contentTypes[path.extname(filePath).toLowerCase()] || "application/octet-stream";
     response.writeHead(200, { "content-type": contentType });
-    response.end(fs.readFileSync(filePath));
+    response.end(contents);
   });
   await new Promise((resolve) => staticServer.listen(0, "127.0.0.1", resolve));
 
@@ -186,12 +207,34 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
       pending.set(id, { resolve, reject });
       socket.send(JSON.stringify({ id, method, params }));
     });
+    let documentObjectId;
+    const bindDocument = async () => {
+      const result = await send("Runtime.evaluate", { expression: "document", returnByValue: false });
+      documentObjectId = result.result?.objectId;
+      if (!documentObjectId) throw new Error("Issue #472 document target is unavailable");
+    };
+    const callDocument = async (functionDeclaration, args = []) => {
+      const result = await send("Runtime.callFunctionOn", {
+        objectId: documentObjectId,
+        functionDeclaration,
+        arguments: args.map((value) => ({ value })),
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (result.exceptionDetails) throw new Error("Issue #472 browser interaction failed");
+      return result.result?.value;
+    };
+    const hasSelector = (selector) => callDocument(
+      "function(selector) { return Boolean(this.querySelector(selector)); }", [selector]);
+    const isChecked = (selector) => callDocument(
+      "function(selector) { return this.querySelector(selector)?.checked ?? false; }", [selector]);
     const evaluate = async (expression) => {
       const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
       if (result.exceptionDetails) throw new Error("Issue #472 browser interaction failed");
       return result.result?.value;
     };
-    const click = async (selector) => evaluate(`(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (!element) return false; element.click(); return true; })()`);
+    const click = (selector) => callDocument(
+      "function(selector) { const element = this.querySelector(selector); if (!element) return false; element.click(); return true; }", [selector]);
     const capture = async (name) => {
       const image = await send("Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: false });
       fs.writeFileSync(path.join(screenshotDirectory, name), Buffer.from(image.data, "base64"));
@@ -201,10 +244,12 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
     await send("Runtime.enable");
 
     async function exerciseAccess(kind, viewportWidth, actionSelector, expectedRoute) {
+      // Each access surface asserts one share and one revoke against this recorder.
+      await evaluate("window.__issue472ShareCalls.length = 0");
       const input = '#app-dialog input[name="read"][value="bob"]';
-      const dialogOpen = () => evaluate('Boolean(document.querySelector("#app-dialog")?.open)');
+      const dialogOpen = () => callDocument("function() { return Boolean(this.querySelector('#app-dialog')?.open); }");
       activeStage = `${kind}:${viewportWidth}:find-action`;
-      await waitFor(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(actionSelector)}))`), `${kind} access control`);
+      await waitFor(() => hasSelector(actionSelector), `${kind} access control`);
       activeStage = `${kind}:${viewportWidth}:open-dialog`;
       assert.equal(await click(actionSelector), true, `${kind} access control opens`);
       await waitFor(dialogOpen, `${kind} access dialog`);
@@ -224,7 +269,7 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
       assert.equal(await click(actionSelector), true, `${kind} access control reopens after sharing`);
       await waitFor(dialogOpen, `${kind} shared access dialog`);
       activeStage = `${kind}:${viewportWidth}:verify-shared`;
-      assert.equal(await evaluate(`document.querySelector(${JSON.stringify(input)})?.checked`), true,
+      assert.equal(await isChecked(input), true,
         `${kind} shared state is shown when reopened`);
       assert.equal(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"), true,
         `${kind} dialog fits the ${viewportWidth}px viewport`);
@@ -245,7 +290,7 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
       assert.equal(await click(actionSelector), true, `${kind} access control reopens after revocation`);
       await waitFor(dialogOpen, `${kind} revoked access dialog`);
       activeStage = `${kind}:${viewportWidth}:verify-revoked`;
-      assert.equal(await evaluate(`document.querySelector(${JSON.stringify(input)})?.checked`), false,
+      assert.equal(await isChecked(input), false,
         `${kind} revoked state is shown when reopened`);
       assert.equal(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"), true,
         `${kind} revoked dialog fits the ${viewportWidth}px viewport`);
@@ -266,6 +311,7 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
       activeStage = `ready:${viewport.width}`;
       await waitFor(() => evaluate('Boolean(document.querySelector("link[rel=stylesheet]")?.sheet && document.querySelector("[data-action=\\"file-access\\"]"))'),
         `${viewport.width}px workspace styles`);
+      await bindDocument();
       await evaluate("document.fonts.ready.then(() => true)");
       await exerciseAccess("file", viewport.width, '[data-action="file-access"]', "/file-access");
       await exerciseAccess("folder", viewport.width, '[data-action="folder-access"][data-id="folder-1"]', "/folders/folder-1/access");

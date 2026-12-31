@@ -67,7 +67,8 @@ test("failed issue 472 Edge UI emits only its allowlisted phase from TAP diagnos
   assert.equal(safe, `${base} issue472Stage=folder:1280:find-action`);
   assert.doesNotMatch(safe, /JWT|very-private|Users|private\.key|Root\.ark|find-action.*C:/i);
   assert.equal(summarizeFailedEdgeChild({ status: 1,
-    stdout: output.replace(`not ok 8 - ${title}`, `ok 8 - ${title}`) }, EDGE_FILES), base,
+    stdout: output.replace(`not ok 8 - ${title}`, `ok 8 - ${title}`) }, EDGE_FILES),
+  "EDGE_CHILD_DIAG_V1 exit=1 spawn=none failCount=1 top=none nested=none",
   "phase diagnostics cannot attach to a passing issue 472 Edge E2E case");
 });
 
