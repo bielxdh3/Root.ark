@@ -15,8 +15,15 @@ function assertStoreShape(store, { list = false } = {}) {
 function ownsRetainedResource(value, username) {
   if (!value || typeof value !== "object") return false;
   return Object.entries(value).some(([key, child]) => {
-    // Grant maps are keyed by account name and record no ownership.
-    if (key === "users") return false;
+    // A stale direct ACL still resolves by name after an account is recreated.
+    if (key === "users") {
+      return child && typeof child === "object" && Object.entries(child).some(([candidate, access]) =>
+        candidate.trim() === username && Boolean(access?.read || access?.edit));
+    }
+    if (key === "allowedUsers") {
+      const allowedUsers = Array.isArray(child) ? child : typeof child === "string" ? child.split(",") : [];
+      return allowedUsers.some((candidate) => String(candidate).trim() === username);
+    }
     if (OWNER_KEYS.has(key)) {
       if (child !== null && typeof child !== "string") throw new Error("Ownership field has an invalid type");
       return child === username;

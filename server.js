@@ -3853,11 +3853,16 @@ function loadAccountShares({ strict = false } = {}) {
       return {};
     }
   }
-  if (!fs.existsSync(ACCOUNT_SHARES_FILE)) return {};
+  if (isStoreMissing(ACCOUNT_SHARES_FILE, strict)) return {};
   try {
     const shares = JSON.parse(fs.readFileSync(ACCOUNT_SHARES_FILE, "utf-8"));
-    return shares && typeof shares === "object" && !Array.isArray(shares) ? shares : {};
-  } catch {
+    if (!shares || typeof shares !== "object" || Array.isArray(shares)) {
+      if (strict) throw new Error("Account shares store has an invalid shape");
+      return {};
+    }
+    return strict ? assertStoreShape(shares) : shares;
+  } catch (error) {
+    if (strict) throw error;
     return {}; // unreadable means nothing is shared
   }
 }
@@ -8157,13 +8162,26 @@ app.post("/users", userChangeRateLimit, authenticate, requirePermission("manageU
     const strict = { strict: true };
     // Check the identity that will be persisted: SQLite trims account names, JSON does not.
     const identity = shouldUseDatabase() ? username.trim() : username;
-    nameStillOwns = wasUsernameDeleted(identity) && (ownsRetainedResource([
-      loadFolders(strict),
-      loadFilePermissions(strict),
-      loadEncryptedFiles(strict),
-      loadPublicLinks(strict),
-      loadPendingUploads(strict),
-    ], identity) || ownsRetainedSyncContent(syncRoutes.store.readSnapshot().users, identity));
+    if (!wasUsernameDeleted(identity)) {
+      nameStillOwns = false;
+    } else {
+      const accountShares = loadAccountShares(strict);
+      const ownAccountShare = Object.hasOwn(accountShares, identity) ? accountShares[identity] : null;
+      const ownAccountShareHasRecipients = Boolean(ownAccountShare && (
+        Object.entries(normalizeFilePermissionEntry(ownAccountShare).users).some(([recipient]) => recipient !== identity)
+        || (Array.isArray(ownAccountShare.groupIds) && ownAccountShare.groupIds.length > 0)
+      ));
+      nameStillOwns = ownsRetainedResource([
+        loadFolders(strict),
+        loadFilePermissions(strict),
+        Object.values(accountShares),
+        loadEncryptedFiles(strict),
+        loadPublicLinks(strict),
+        loadPendingUploads(strict),
+      ], identity)
+        || ownAccountShareHasRecipients
+        || ownsRetainedSyncContent(syncRoutes.store.readSnapshot().users, identity);
+    }
   } catch (error) {
     console.error("Falha ao confirmar recursos de conta excluida:", sanitizeLogValue(error.message));
     auditLog("user.created", getAuditActor(req), { type: "user", id: username }, "attempted", "failure", {

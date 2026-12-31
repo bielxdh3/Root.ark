@@ -270,6 +270,73 @@ test("accounts named like ownership fields do not make ownership unreadable", { 
   assert.equal(recreated.status, 201, recreated.body);
 });
 
+test("a deleted username is not recreated while a retained direct grant still names it", { timeout: 600_000 }, async (t) => {
+  const staleGrants = [
+    ["file user grant", "file-permissions.json", {
+      "root/shared.txt": { public: false, owner: "admin", users: { agent: { read: true } } },
+    }],
+    ["legacy file allowedUsers grant", "file-permissions.json", {
+      "root/shared.txt": { public: false, owner: "admin", allowedUsers: "agent, peer" },
+    }],
+    ["folder user grant", "folders.json", [
+      { id: "root", name: "Root", isRoot: true, createdBy: "sistema" },
+      { id: "shared", name: "Shared", createdBy: "admin", users: { agent: { read: true } } },
+    ]],
+    ["legacy folder allowedUsers grant", "folders.json", [
+      { id: "root", name: "Root", isRoot: true, createdBy: "sistema" },
+      { id: "shared", name: "Shared", createdBy: "admin", allowedUsers: ["agent"] },
+    ]],
+    ["account share recipient", "account-shares.json", {
+      admin: { users: { agent: { read: true } } },
+    }],
+    ["account share owner named users", "account-shares.json", {
+      users: { users: { agent: { read: true } } },
+    }],
+    ["account share retained for deleted owner", "account-shares.json", {
+      agent: { users: { peer: { read: true } } },
+    }],
+    ["account group share retained for deleted owner", "account-shares.json", {
+      agent: { users: {}, groupIds: ["team"] },
+    }],
+  ];
+
+  for (const [label, fileName, content] of staleGrants) {
+    await t.test(label, { timeout: 300_000 }, async (subtest) => {
+      const server = await startServer(subtest, fileName, () => ({}), "false");
+      await createAndDelete(server);
+      fs.writeFileSync(path.join(server.data, fileName), JSON.stringify(content));
+      const response = await server.createUser("agent");
+      assert.equal(response.status, 409, `${response.status} ${response.body}`);
+    });
+  }
+});
+
+test("reserved account-share owner names do not block unrelated recreation", { timeout: 300_000 }, async (t) => {
+  const server = await startServer(t, "account-shares.json", () => ({}), "false");
+  await createAndDelete(server);
+  const shares = {
+    owner: { users: { peer: { read: true } } },
+    createdBy: { users: { peer: { read: true } } },
+    uploadedBy: { users: { peer: { read: true } } },
+    authorizedUsers: { users: { peer: { read: true } } },
+    users: { users: { peer: { read: true } } },
+    allowedUsers: { users: { peer: { read: true } } },
+  };
+  fs.writeFileSync(path.join(server.data, "account-shares.json"), JSON.stringify(shares));
+
+  const response = await server.createUser("agent");
+  assert.equal(response.status, 201, response.body);
+});
+
+test("a deleted username is not recreated when account-share state is unreadable", { timeout: 300_000 }, async (t) => {
+  const server = await startServer(t, "file-permissions.json", () => ({}), "false");
+  await createAndDelete(server);
+  fs.writeFileSync(path.join(server.data, "account-shares.json"), "{");
+
+  const response = await server.createUser("agent");
+  assert.equal(response.status, 503, response.body);
+});
+
 test("a deleted username is not recreated while the deletion history cannot be inspected", { timeout: 300_000, skip: process.platform === "win32" }, async (t) => {
   const [fileName, build] = RETAINED["file ownership"];
   const server = await startServer(t, fileName, build, "false");
