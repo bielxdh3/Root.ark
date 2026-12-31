@@ -381,7 +381,9 @@ test("backup restore reports a sanitized 503 when authorization cleanup is pendi
 });
 
 test("backup responses do not expose archive paths or pending restore metadata", async () => {
-  const handlers = new Map();
+  const gets = new Map();
+  const posts = new Map();
+  const deletes = new Map();
   const stored = {
     id: "00000000-0000-4000-8000-000000000001",
     filename: "fixture.zip",
@@ -398,9 +400,9 @@ test("backup responses do not expose archive paths or pending restore metadata",
     },
   };
   registerBackupRoutes({
-    get(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
-    post(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
-    delete(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+    get(route, ...routeHandlers) { gets.set(route, routeHandlers.at(-1)); },
+    post(route, ...routeHandlers) { posts.set(route, routeHandlers.at(-1)); },
+    delete(route, ...routeHandlers) { deletes.set(route, routeHandlers.at(-1)); },
   }, {
     auditLog() {},
     authenticate() {},
@@ -426,18 +428,18 @@ test("backup responses do not expose archive paths or pending restore metadata",
     status(code) { this.statusCode = code; return this; },
     json(body) { this.body = body; return this; },
   });
-  for (const [route, request] of [
-    ["/backups", {}],
-    ["/backups/latest-status", {}],
-    ["/backups", { body: {}, user: { username: "fixture-manager" } }],
-    ["/backups/:id/restore", { params: { id: stored.id }, body: { confirmation: "RESTORE" }, user: { username: "fixture-manager" } }],
-    ["/backups/:id", { params: { id: stored.id }, user: { username: "fixture-manager" } }],
+  for (const [label, handler, request] of [
+    ["GET /backups", gets.get("/backups"), {}],
+    ["GET /backups/latest-status", gets.get("/backups/latest-status"), {}],
+    ["POST /backups", posts.get("/backups"), { body: {}, user: { username: "fixture-manager" } }],
+    ["POST /backups/:id/restore", posts.get("/backups/:id/restore"), { params: { id: stored.id }, body: { confirmation: "RESTORE" }, user: { username: "fixture-manager" } }],
+    ["DELETE /backups/:id", deletes.get("/backups/:id"), { params: { id: stored.id }, user: { username: "fixture-manager" } }],
   ]) {
     const res = response();
-    await handlers.get(route)(request, res);
-    assert.ok([200, 201].includes(res.statusCode), route + " answered " + res.statusCode);
-    assert.equal(JSON.stringify(res.body).includes("alice-private.txt"), false, route + " must not expose file names");
-    assert.equal(JSON.stringify(res.body).includes("restoreSync"), false, route + " must not expose pending restore metadata");
+    await handler(request, res);
+    assert.ok([200, 201].includes(res.statusCode), label + " answered " + res.statusCode);
+    assert.equal(JSON.stringify(res.body).includes("alice-private.txt"), false, label + " must not expose file names");
+    assert.equal(JSON.stringify(res.body).includes("restoreSync"), false, label + " must not expose pending restore metadata");
   }
 });
 
