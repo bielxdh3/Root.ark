@@ -104,13 +104,11 @@ function readDebugPort(profile) {
 }
 
 test("real Edge verifies issue #472 file, folder, and account sharing and revocation at 1280 and 375 px", {
-  skip: !SCREENSHOT_DIRECTORY,
+  skip: process.platform !== "win32",
   timeout: 120_000,
 }, async (t) => {
   assert.equal(process.platform, "win32", "the required visual capture runs on the Windows Edge gate");
   assert.ok(fs.existsSync(EDGE), "Microsoft Edge is required for issue #472 screenshots");
-  const screenshotDirectory = path.resolve(SCREENSHOT_DIRECTORY);
-  fs.mkdirSync(screenshotDirectory, { recursive: true });
 
   const staticServer = http.createServer((request, response) => {
     const url = new URL(request.url || "/", "http://127.0.0.1");
@@ -169,6 +167,10 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
 
   const profileRoot = fs.mkdtempSync(path.join(os.tmpdir(), "rootark-issue-472-edge-"));
   const profile = path.join(profileRoot, "profile");
+  const screenshotDirectory = SCREENSHOT_DIRECTORY
+    ? path.resolve(SCREENSHOT_DIRECTORY)
+    : path.join(profileRoot, "screenshots");
+  fs.mkdirSync(screenshotDirectory, { recursive: true });
   let edge;
   let socket;
   let activeStage = "setup";
