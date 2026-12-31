@@ -38,6 +38,6 @@ recorded owner stay with whoever manages access.
 
 ## Remaining operational behavior
 
-Approvers can still see the number of opaque pending entries. Managers can still read backup metadata and the aggregate manifest count, inspect the administrative quarantine metadata, restore an instance backup, and manage ownerless records under the existing rules. These are operational surfaces; this candidate does not expose private file bytes or file/folder names through them except where the quarantine uploader is the viewer.
+Approvers can still see the number of opaque pending entries. Managers can still read operational backup fields and the aggregate manifest count, inspect the administrative quarantine metadata, restore an instance backup, and manage ownerless records under the existing rules. Backup responses omit stored metadata such as archive paths and pending restore entries. These are operational surfaces; this candidate does not expose private file bytes or file/folder names through them except where the quarantine uploader is the viewer.
 
 See the [route inventory](../../validation/issue-472-personal-space-privacy-inventory.md#remaining-behavior-and-validation) for the corresponding surface-by-surface gates.

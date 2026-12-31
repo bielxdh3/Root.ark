@@ -22,6 +22,11 @@ test("issue #472: the sharing dialog and folder cards describe the private defau
   assert.match(source, /Administradores e gerentes n\u00e3o recebem acesso, mesmo quando pertencem a um grupo selecionado/);
 });
 
+test("issue #472: only an account that may change a folder's sharing is offered its access control", () => {
+  const source = read("rootark-workspace.js");
+  assert.match(source, /\(folder\.canManageAccess \? actionButton\("folder-access"/);
+});
+
 test("issue #472: approver UI renders opaque pending items without filenames or previews", () => {
   const source = read("rootark-workspace.js");
   assert.match(source, /const label = canSeeName \? file\.name : "Envio privado"/);
