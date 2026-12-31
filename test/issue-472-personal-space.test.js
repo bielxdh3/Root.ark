@@ -10,6 +10,7 @@ const http = require("node:http");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const test = require("node:test");
+const syncProtocol = require("../sync-client/rootark-sync-protocol");
 const { createPrivateAuthorityFixture } = require("./support/issue-65-private-authority-fixture");
 const { waitForFixtureListen, request, stop } = require("./support/realtime-server-readiness");
 
@@ -113,6 +114,7 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
       });
       return { status: response.status, text: String(response.body) };
     };
+    call.cookieHeader = cookies.join("; ");
     call.dav = async (method, url, body) => {
       const response = await request(port, url, { method, headers: { authorization: basic, depth: "1", ...(body ? { "content-type": "text/plain" } : {}) }, body, signal: t.signal });
       return { status: response.status, text: String(response.body) };
@@ -172,6 +174,34 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
   await t.test("the owner keeps their access", async () => {
     assert.deepEqual(await names(alice, "/list"), ["alice.txt"]);
     assert.deepEqual(await names(alice, "/list?folderId=fa"), ["inside.txt", "other.txt"]);
+  });
+
+  await t.test("native sync object ids stay isolated between accounts", async () => {
+    const createSyncObject = (deviceId, suffix) => syncProtocol.createOperation({
+      operation: "create",
+      objectId: "same-object-id",
+      fileId: `${suffix}-file-id`,
+      versionId: `${suffix}-version-id`,
+      operationId: `${suffix}-operation-id`,
+      deviceId,
+      keyEpoch: "epoch-1",
+      compartmentId: "private",
+      revision: { counter: 1, deviceId },
+      metadata: { path: `${suffix}.txt`, name: `${suffix}.txt`, size: 12 },
+      plaintext: Buffer.from("private data"),
+      fileKey: crypto.randomBytes(32),
+    });
+    const aliceCreated = await alice("POST", "/sync/v1/objects", createSyncObject("alice-device", "alice"));
+    assert.equal(aliceCreated.status, 201, aliceCreated.text);
+    assert.ok(JSON.parse((await alice("GET", "/sync/v1/objects")).text).objects.some((item) => item.objectId === "same-object-id"));
+    assert.deepEqual(JSON.parse((await bob("GET", "/sync/v1/objects")).text).objects, []);
+    assert.equal((await bob("GET", "/sync/v1/objects/same-object-id")).status, 404);
+    assert.equal((await bob("GET", "/sync/v1/objects/same-object-id/history")).status, 404);
+
+    const bobCreated = await bob("POST", "/sync/v1/objects", createSyncObject("bob-device", "bob"));
+    assert.equal(bobCreated.status, 201, bobCreated.text);
+    assert.equal(JSON.parse((await bob("GET", "/sync/v1/objects/same-object-id")).text).objectId, "same-object-id");
+    assert.equal(JSON.parse((await alice("GET", "/sync/v1/objects/same-object-id")).text).objectId, "same-object-id");
   });
 
   await t.test("an administrator or user manager reaches nothing of another account", async () => {
@@ -486,11 +516,24 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     const openToken = await bob("POST", "/file-open-token", { name: "alice.txt", folderId: "root", download: true });
     assert.equal(openToken.status, 200);
     const downloadUrl = JSON.parse(openToken.text).downloadUrl;
+    const redeemedToken = await bob("POST", "/file-open-token", { name: "alice.txt", folderId: "root", download: true });
+    assert.equal(redeemedToken.status, 200);
+    const redeemedDownloadUrl = JSON.parse(redeemedToken.text).downloadUrl;
+    const redeemed = await request(port, redeemedDownloadUrl, { headers: { cookie: bob.cookieHeader } });
+    assert.equal(redeemed.status, 200, "an active share can redeem its file-open token");
+    const openCookie = redeemed.headers["set-cookie"]?.map((value) => value.split(";", 1)[0])
+      .find((value) => value.startsWith("rootark_open_file="));
+    assert.ok(openCookie, "the redeemed file-open token receives a browser-bound cookie");
     assert.equal((await shareFile("alice.txt", "root", {})).status, 200);
     assert.deepEqual(await bobSees(), nothing);
     const revokedDownload = await bob("GET", downloadUrl);
     assert.ok([403, 404].includes(revokedDownload.status),
       `a file-open token issued before revocation answered ${revokedDownload.status}`);
+    const revokedRange = await request(port, redeemedDownloadUrl, {
+      headers: { cookie: `${bob.cookieHeader}; ${openCookie}`, range: "bytes=0-3" },
+    });
+    assert.ok([403, 404].includes(revokedRange.status),
+      `a browser-bound file-open token survived share revocation with status ${revokedRange.status}`);
   });
 
   await t.test("a single file shared from a private folder exposes only that file", async () => {
@@ -509,8 +552,14 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     assert.equal((await alice("PUT", "/folders/fa/access", { users: read })).status, 200);
     assert.deepEqual(await bobSees(), { root: [], folder: ["alice-pending.txt", "inside.txt", "other.txt"], search: ["alice-pending.txt", "inside.txt", "other.txt"] });
     assert.match((await bob.dav("PROPFIND", "/dav/alice-folder/")).text, /inside\.txt/);
+    const openToken = await bob("POST", "/file-open-token", { name: "inside.txt", folderId: "fa", download: true });
+    assert.equal(openToken.status, 200);
+    const downloadUrl = JSON.parse(openToken.text).downloadUrl;
     assert.equal((await alice("PUT", "/folders/fa/access", { users: {} })).status, 200);
     assert.deepEqual(await bobSees(), nothing);
+    const revokedDownload = await bob("GET", downloadUrl);
+    assert.ok([403, 404].includes(revokedDownload.status),
+      `a folder-shared file-open token issued before revocation answered ${revokedDownload.status}`);
   });
 
   await t.test("sharing everything with an account or a group, then revoking it", async () => {
@@ -519,8 +568,14 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     assert.deepEqual(await bobSees(), all);
     assert.deepEqual(JSON.parse((await alice("GET", "/account-access")).text).users, read);
     assert.deepEqual(JSON.parse((await bob("GET", "/account-access")).text).users, {});
+    const openToken = await bob("POST", "/file-open-token", { name: "alice.txt", folderId: "root", download: true });
+    assert.equal(openToken.status, 200);
+    const downloadUrl = JSON.parse(openToken.text).downloadUrl;
     assert.equal((await alice("PUT", "/account-access", { users: {} })).status, 200);
     assert.deepEqual(await bobSees(), nothing);
+    const revokedDownload = await bob("GET", downloadUrl);
+    assert.ok([403, 404].includes(revokedDownload.status),
+      `an account-shared file-open token issued before revocation answered ${revokedDownload.status}`);
 
     const created = await admin("POST", "/groups", { name: "team", members: ["bob", "manager", "root-admin"] });
     assert.equal(created.status, 201);

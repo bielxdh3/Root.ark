@@ -111,7 +111,7 @@ async function exercise(t, strict) {
   const makeOpen = await request(f.port, "/file-open-token", { method: "POST", body, headers: jwtHeaders });
   const openUrl = makeOpen.status === 200 ? JSON.parse(makeOpen.body).url
     : `/open-file/${crypto.randomBytes(24).toString("hex")}/${FILE_NAME}`;
-  const openFile = await request(f.port, openUrl);
+  const openFile = await request(f.port, openUrl, { headers: { cookie: f.cookies } });
   const sharePage = await request(f.port, `/share/${f.shareToken}`);
   const shareView = await request(f.port, `/share/${f.shareToken}/view`,
     { method: "POST", headers: { origin } });
@@ -152,6 +152,6 @@ async function exercise(t, strict) {
   }
 }
 
-test("legacy anonymous URLs stay usable with ZK10 default OFF", { timeout: 40_000 }, (t) => exercise(t, false));
+test("public share URLs stay anonymous while open-file tokens require a session with ZK10 default OFF", { timeout: 40_000 }, (t) => exercise(t, false));
 test("strict ZK10 refuses anonymous share and open-file without external owner/object identity",
   { timeout: 40_000 }, (t) => exercise(t, true));

@@ -212,8 +212,19 @@ jobs:
       - name: Require working Microsoft Edge (headless DOM probe)
         run: node scripts/validate-edge-e2e.js --probe
 
-      - name: Require six real Windows Edge E2E cases (no skips)
+      - name: Require eight real Windows Edge E2E cases (no skips)
+        env:
+          ROOTARK_ISSUE_472_SCREENSHOT_DIR: ${{ runner.temp }}/rootark-issue-472-sharing-ui
         run: node scripts/validate-edge-e2e.js --run
+
+      - name: Upload issue 472 sharing UI screenshots
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rootark-issue-472-sharing-ui
+          path: ${{ runner.temp }}/rootark-issue-472-sharing-ui/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Run repository release gate
         run: npm run validate:release-gate

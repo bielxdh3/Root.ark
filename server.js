@@ -9423,12 +9423,11 @@ app.post("/file-open-token", fileOpenTokenRateLimit, authenticate, requirePermis
 });
 
 app.get("/open-file/:token/:name", openFileRedemptionRateLimit, (req, res, next) => {
+  cleanupOpenFileTokens();
   const entry = openFileTokens.get(String(req.params.token || ""));
-  if (!entry?.managerReviewUsername) return next();
+  if (!entry) return next();
   return authenticate(req, res, next);
 }, async (req, res) => {
-  cleanupOpenFileTokens();
-
   const openToken = String(req.params.token || "");
   const entry = openFileTokens.get(openToken);
 
@@ -9451,16 +9450,26 @@ app.get("/open-file/:token/:name", openFileRedemptionRateLimit, (req, res, next)
 
   const filePath = entry.filePath || path.join(getFolderStoragePath("./uploads", entry.folderId), name);
   const cloudFileName = entry.cloudFileName || entry.downloadName || name;
-  const canRedeemManagerReviewToken = () => {
-    if (!entry.managerReviewUsername) return !restoreProviderOrphans.isSuppressed(entry.folderId, cloudFileName);
+  const canRedeemOpenFileToken = () => {
+    if (entry.managerReviewUsername) {
+      return Boolean(
+        req.user &&
+        req.user.username === entry.managerReviewUsername &&
+        refreshAuthenticatedUser(req, res) &&
+        canManageAccess(req)
+      );
+    }
+    if (!req.user || !refreshAuthenticatedUser(req, res)) return false;
+    const currentFolder = getFolderById(entry.folderId);
     return Boolean(
-      req.user &&
-      req.user.username === entry.managerReviewUsername &&
-      refreshAuthenticatedUser(req, res) &&
-      canManageAccess(req)
+      req.user.permissions?.listFiles &&
+      currentFolder &&
+      hasFolderAccess(req, currentFolder) &&
+      hasFileAccess(req, currentFolder, entry.fileName) &&
+      !restoreProviderOrphans.isSuppressed(entry.folderId, cloudFileName)
     );
   };
-  if (!canRedeemManagerReviewToken()) {
+  if (!canRedeemOpenFileToken()) {
     if (res.headersSent) {
       openFileTokens.delete(openToken);
       return;
@@ -9495,7 +9504,7 @@ app.get("/open-file/:token/:name", openFileRedemptionRateLimit, (req, res, next)
     if (initialRedemptionReserved) entry.redemptionInProgress = false;
     return;
   }
-  if (!canRedeemManagerReviewToken()) {
+  if (!canRedeemOpenFileToken()) {
     if (res.headersSent) {
       openFileTokens.delete(openToken);
       return;
