@@ -426,7 +426,7 @@ test("backup responses do not expose archive paths or pending restore metadata",
     statusCode: null,
     body: null,
     status(code) { this.statusCode = code; return this; },
-    json(body) { this.body = body; return this; },
+    json(body) { if (this.statusCode === null) this.statusCode = 200; this.body = body; return this; },
   });
   for (const [label, handler, request] of [
     ["GET /backups", gets.get("/backups"), {}],
