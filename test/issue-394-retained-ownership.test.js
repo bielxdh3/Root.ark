@@ -270,6 +270,50 @@ test("accounts named like ownership fields do not make ownership unreadable", { 
   assert.equal(recreated.status, 201, recreated.body);
 });
 
+test("a deleted username is not recreated while a retained direct grant still names it", { timeout: 600_000 }, async (t) => {
+  const server = await startServer(t, "file-permissions.json", () => ({}), "false");
+  await createAndDelete(server);
+
+  const staleGrants = [
+    ["file user grant", "file-permissions.json", {
+      "root/shared.txt": { public: false, owner: "admin", users: { agent: { read: true } } },
+    }],
+    ["legacy file allowedUsers grant", "file-permissions.json", {
+      "root/shared.txt": { public: false, owner: "admin", allowedUsers: "agent, peer" },
+    }],
+    ["folder user grant", "folders.json", [
+      { id: "root", name: "Root", isRoot: true, createdBy: "sistema" },
+      { id: "shared", name: "Shared", createdBy: "admin", users: { agent: { read: true } } },
+    ]],
+    ["legacy folder allowedUsers grant", "folders.json", [
+      { id: "root", name: "Root", isRoot: true, createdBy: "sistema" },
+      { id: "shared", name: "Shared", createdBy: "admin", allowedUsers: ["agent"] },
+    ]],
+    ["account share recipient", "account-shares.json", {
+      admin: { users: { agent: { read: true } } },
+    }],
+  ];
+
+  for (const [label, fileName, content] of staleGrants) {
+    const file = path.join(server.data, fileName);
+    const previous = fs.existsSync(file) ? fs.readFileSync(file) : null;
+    fs.writeFileSync(file, JSON.stringify(content));
+    const response = await server.createUser("agent");
+    assert.equal(response.status, 409, `${label}: ${response.status} ${response.body}`);
+    if (previous) fs.writeFileSync(file, previous);
+    else fs.rmSync(file, { force: true });
+  }
+});
+
+test("a deleted username is not recreated when account-share state is unreadable", { timeout: 300_000 }, async (t) => {
+  const server = await startServer(t, "file-permissions.json", () => ({}), "false");
+  await createAndDelete(server);
+  fs.writeFileSync(path.join(server.data, "account-shares.json"), "{");
+
+  const response = await server.createUser("agent");
+  assert.equal(response.status, 503, response.body);
+});
+
 test("a deleted username is not recreated while the deletion history cannot be inspected", { timeout: 300_000, skip: process.platform === "win32" }, async (t) => {
   const [fileName, build] = RETAINED["file ownership"];
   const server = await startServer(t, fileName, build, "false");

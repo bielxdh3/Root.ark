@@ -3853,11 +3853,16 @@ function loadAccountShares({ strict = false } = {}) {
       return {};
     }
   }
-  if (!fs.existsSync(ACCOUNT_SHARES_FILE)) return {};
+  if (isStoreMissing(ACCOUNT_SHARES_FILE, strict)) return {};
   try {
     const shares = JSON.parse(fs.readFileSync(ACCOUNT_SHARES_FILE, "utf-8"));
-    return shares && typeof shares === "object" && !Array.isArray(shares) ? shares : {};
-  } catch {
+    if (!shares || typeof shares !== "object" || Array.isArray(shares)) {
+      if (strict) throw new Error("Account shares store has an invalid shape");
+      return {};
+    }
+    return strict ? assertStoreShape(shares) : shares;
+  } catch (error) {
+    if (strict) throw error;
     return {}; // unreadable means nothing is shared
   }
 }
@@ -8160,6 +8165,7 @@ app.post("/users", userChangeRateLimit, authenticate, requirePermission("manageU
     nameStillOwns = wasUsernameDeleted(identity) && (ownsRetainedResource([
       loadFolders(strict),
       loadFilePermissions(strict),
+      loadAccountShares(strict),
       loadEncryptedFiles(strict),
       loadPublicLinks(strict),
       loadPendingUploads(strict),
