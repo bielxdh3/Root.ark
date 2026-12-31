@@ -4889,7 +4889,18 @@ test("successful migrations before listener acknowledgement preserve the restore
     const originalListen = net.Server.prototype.listen;
     net.Server.prototype.listen = function () { throw new Error("injected listener bind interruption"); };
     require(${JSON.stringify(path.join(ROOT, "server.js"))});
-    setTimeout(() => {
+    const startupExitDeadline = Date.now() + 20_000;
+    function waitForStartupExit() {
+      if (startupExitCode === null) {
+        if (Date.now() >= startupExitDeadline) {
+          console.error("listener failure did not reach startup exit within 20 seconds");
+          net.Server.prototype.listen = originalListen;
+          process.exit = originalExit;
+          originalExit(1);
+          return;
+        }
+        return setTimeout(waitForStartupExit, 25);
+      }
       try {
         assert.equal(startupExitCode, 1, "an asynchronous listener failure exits startup without acknowledging the restore");
         assert.equal(JSON.parse(fs.readFileSync(${JSON.stringify(coordinatorPath)}, "utf8")).phase, "restart_required");
@@ -4906,7 +4917,8 @@ test("successful migrations before listener acknowledgement preserve the restore
         process.exit = originalExit;
         originalExit(0);
       } catch (error) { console.error(error); originalExit(1); }
-    }, 150);
+    }
+    waitForStartupExit();
   `;
   const recoveredStartup = `
     const assert = require("node:assert/strict");
@@ -4917,7 +4929,16 @@ test("successful migrations before listener acknowledgement preserve the restore
     let applied;
     migrations.runMigrations = (options) => { const result = runMigrations(options); applied = result.applied; return result; };
     require(${JSON.stringify(path.join(ROOT, "server.js"))});
-    setTimeout(() => {
+    const acknowledgementDeadline = Date.now() + 20_000;
+    function waitForAcknowledgement() {
+      if (fs.existsSync(${JSON.stringify(coordinatorPath)})) {
+        if (Date.now() >= acknowledgementDeadline) {
+          console.error("restore coordinator acknowledgement timed out");
+          process.exit(4);
+          return;
+        }
+        return setTimeout(waitForAcknowledgement, 25);
+      }
       try {
         assert.deepEqual(applied, [], "the successfully migrated restored database should not rerun migrations");
         assert.equal(fs.existsSync(${JSON.stringify(coordinatorPath)}), false, "a later listener acknowledgement should clear the barrier");
@@ -4926,7 +4947,8 @@ test("successful migrations before listener acknowledgement preserve the restore
         assert.equal(backup.metadata.restoreSync.state, "pending", "provider reconciliation must remain durable until a provider can process it");
         process.exit(0);
       } catch (error) { console.error(error); process.exit(4); }
-    }, 200);
+    }
+    waitForAcknowledgement();
   `;
   try {
     const setup = spawnSync(process.execPath, ["-e", setupScript], { cwd: runtime, env, encoding: "utf8", timeout: 30_000 });

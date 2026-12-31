@@ -73,9 +73,9 @@ function checkLock() {
     assert.equal(lock.lockfileVersion, 3);
     assert.deepEqual(Object.keys(rootPackage.dependencies).sort(), Object.keys(manifest.dependencies).sort());
     assert.deepEqual(rootPackage.dependencies, manifest.dependencies);
-    assert.equal(brace.version, "5.0.12");
-    assert.equal(brace.resolved, "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.0.12.tgz");
-    assert.equal(brace.integrity, "sha512-YovQ3rzhaLMIrDjNDMkNS01tea93qhEhG5xy8f6+R0l+dw3Ki+5sCoIoI942iuLZTHWogWktgwVDhU09iNEimQ==");
+    assert.equal(brace.version, "5.1.6");
+    assert.equal(brace.resolved, "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.1.6.tgz");
+    assert.equal(brace.integrity, "sha512-5lEFQ+l0ycwynRkc7f9Cny32Pe2tmBvE2G7qtlXR+bFo270j9N0v5pUDuJQDzbzFPwVjEEijs70FMeAnv4bsSw==");
     record("dependency lock/provenance", "PASS", `${Object.keys(lock.packages).length - 1} transitive package records; manifest parity preserved`);
   } catch (error) {
     record("dependency lock/provenance", "FAIL", error.message);
