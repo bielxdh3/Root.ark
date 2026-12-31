@@ -271,9 +271,6 @@ test("accounts named like ownership fields do not make ownership unreadable", { 
 });
 
 test("a deleted username is not recreated while a retained direct grant still names it", { timeout: 600_000 }, async (t) => {
-  const server = await startServer(t, "file-permissions.json", () => ({}), "false");
-  await createAndDelete(server);
-
   const staleGrants = [
     ["file user grant", "file-permissions.json", {
       "root/shared.txt": { public: false, owner: "admin", users: { agent: { read: true } } },
@@ -295,13 +292,13 @@ test("a deleted username is not recreated while a retained direct grant still na
   ];
 
   for (const [label, fileName, content] of staleGrants) {
-    const file = path.join(server.data, fileName);
-    const previous = fs.existsSync(file) ? fs.readFileSync(file) : null;
-    fs.writeFileSync(file, JSON.stringify(content));
-    const response = await server.createUser("agent");
-    assert.equal(response.status, 409, `${label}: ${response.status} ${response.body}`);
-    if (previous) fs.writeFileSync(file, previous);
-    else fs.rmSync(file, { force: true });
+    await t.test(label, { timeout: 300_000 }, async (subtest) => {
+      const server = await startServer(subtest, fileName, () => ({}), "false");
+      await createAndDelete(server);
+      fs.writeFileSync(path.join(server.data, fileName), JSON.stringify(content));
+      const response = await server.createUser("agent");
+      assert.equal(response.status, 409, `${response.status} ${response.body}`);
+    });
   }
 });
 
