@@ -28,9 +28,11 @@ const EDGE_ARCHIVE_TITLE_HASH = hash(EDGE_ARCHIVE_TITLE);
 const EDGE_ARCHIVE_FILE_HASH = hash(EDGE_ARCHIVE_FILE);
 const EDGE_OFFLINE_TITLE_HASH = hash("real Edge opt-in UI refuses missing external pins and recovers signed local chunks without HTTP GET");
 const EDGE_OFFLINE_FILE_HASH = hash("test/issue-65-browser-offline-persisted-restore.test.js");
+const ISSUE_472_UI_FILE_HASH = hash("test/issue-472-sharing-ui-browser.test.js");
 // Test-owned phase labels only. Never propagate Edge's raw DOM result, CDP
 // errors, paths, ciphertext, key material or untrusted diagnostic strings.
 const EDGE_OFFLINE_STAGE = /^# EDGE_OFFLINE_STAGE_V1 (fixture|lab-setup|server-listen|edge-launch|cdp-port|cdp-target|cdp-websocket|cdp-navigate|ui-outcome|cleanup)$/;
+const ISSUE_472_UI_STAGE = /^(?: {0,24}# )+ISSUE472_UI_STAGE_V1 ((?:setup|(?:file|folder|account):(1280|375):[a-z-]+|(?:navigate|ready):(1280|375)))$/;
 // Print only a numeric call-site from this allowlisted test, never any stack,
 // error text or runtime value. A forged TAP can mislead diagnostics but never
 // makes the actual release gate green.
@@ -55,9 +57,11 @@ function summarizeFailedEdgeChild(child, edgeFiles) {
   const spawn = spawnCode == null ? "none"
     : SPAWN_ERRORS.has(spawnCode) ? spawnCode : "other";
   const allowlist = new Set(Array.isArray(edgeFiles) ? edgeFiles.filter(
-    (name) => typeof name === "string" && FILE.test(name)).slice(0, 5) : []);
+    (name) => typeof name === "string" && FILE.test(name)).slice(0, 6) : []);
   const stdout = typeof child?.stdout === "string" && child.stdout.length <= MAX_STDOUT_CHARS
     ? child.stdout : "";
+  const stderr = typeof child?.stderr === "string" && child.stderr.length <= MAX_STDOUT_CHARS
+    ? child.stderr : "";
   const failures = [];
   const nestedFailures = [];
   let overflow = false;
@@ -70,6 +74,8 @@ function summarizeFailedEdgeChild(child, edgeFiles) {
   let archiveFailed = false;
   let offlineStage = null;
   let offlineFailed = false;
+  let issue472Stage = null;
+  let issue472Failed = false;
   function isArchiveHelperLine(number) {
     return (number >= 616 && number <= 623)
       || (number >= 643 && number <= 660)
@@ -88,6 +94,7 @@ function summarizeFailedEdgeChild(child, edgeFiles) {
     if (!current) return;
     if (current.nameHash === EDGE_OFFLINE_TITLE_HASH
       && current.fileHash === EDGE_OFFLINE_FILE_HASH) offlineFailed = true;
+    if (current.fileHash === ISSUE_472_UI_FILE_HASH) issue472Failed = true;
     if (current.nameHash === EDGE_ARCHIVE_TITLE_HASH
       && current.fileHash === EDGE_ARCHIVE_FILE_HASH) {
       archiveFailed = true;
@@ -192,6 +199,10 @@ function summarizeFailedEdgeChild(child, edgeFiles) {
   }
   flushNested();
   flush();
+  for (const line of `${stdout}\n${stderr}`.split(/\r?\n/)) {
+    const issue472 = ISSUE_472_UI_STAGE.exec(line);
+    if (issue472) issue472Stage = issue472[1];
+  }
   const top = failures.length ? failures.join(",") + (overflow ? "+" : "") : "none";
   const nested = nestedFailures.length
     ? nestedFailures.join(",") + (nestedOverflow ? "+" : "") : "none";
@@ -199,7 +210,9 @@ function summarizeFailedEdgeChild(child, edgeFiles) {
     ? ` archiveCallSite=${archiveCallSite === null ? "none" : archiveCallSite}` : "";
   const offlineHint = offlineFailed && offlineStage !== null
     ? ` offlineStage=${offlineStage}` : "";
-  return `EDGE_CHILD_DIAG_V1 exit=${exit} spawn=${spawn} failCount=${failCount} top=${top} nested=${nested}${archiveHint}${offlineHint}`;
+  const issue472Hint = issue472Failed
+    ? ` issue472Stage=${issue472Stage === null ? "none" : issue472Stage}` : "";
+  return `EDGE_CHILD_DIAG_V1 exit=${exit} spawn=${spawn} failCount=${failCount} top=${top} nested=${nested}${archiveHint}${offlineHint}${issue472Hint}`;
 }
 
 module.exports = { summarizeFailedEdgeChild };

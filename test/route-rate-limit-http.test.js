@@ -336,7 +336,7 @@ test("route rate limits enforce separate budgets despite direct-origin X-Forward
   }, tokenBody);
   assert.equal(issued.status, 200, issued.body);
   const openUrl = JSON.parse(issued.body).url;
-  const firstRedemption = await request(port, openUrl, "GET", { "x-forwarded-for": "198.51.100.1" });
+  const firstRedemption = await request(port, openUrl, "GET", { "x-forwarded-for": "198.51.100.1", cookie: sessionCookie });
   assert.equal(firstRedemption.status, 200, firstRedemption.body);
   const browserSessionCookie = firstRedemption.headers["set-cookie"]
     .find((value) => value.startsWith("rootark_open_file=")).split(";", 1)[0];
@@ -344,7 +344,7 @@ test("route rate limits enforce separate budgets despite direct-origin X-Forward
   for (const index of [2, 3]) {
     redemptions.push(await request(port, openUrl, "GET", {
       "x-forwarded-for": `198.51.100.${index}`,
-      cookie: browserSessionCookie,
+      cookie: `${sessionCookie}; ${browserSessionCookie}`,
     }));
   }
   assert.deepEqual(redemptions.map((response) => response.status).sort((a, b) => a - b), [200, 200, 429]);
@@ -436,21 +436,21 @@ test("open-file redemption rate limits by the client IP behind configured proxy 
   assert.equal(issued.status, 200, issued.body);
   const openUrl = JSON.parse(issued.body).url;
   const proxyChain = { "x-forwarded-for": "198.51.100.20, 10.0.0.7" };
-  const firstRedemption = await request(port, openUrl, "GET", proxyChain);
+  const firstRedemption = await request(port, openUrl, "GET", { ...proxyChain, cookie: sessionCookie });
   assert.equal(firstRedemption.status, 200, firstRedemption.body);
   const browserSessionCookie = firstRedemption.headers["set-cookie"]
     .find((value) => value.startsWith("rootark_open_file=")).split(";", 1)[0];
   const redemptions = [
     firstRedemption,
-    await request(port, openUrl, "GET", { ...proxyChain, cookie: browserSessionCookie }),
-    await request(port, openUrl, "GET", { ...proxyChain, cookie: browserSessionCookie }),
+    await request(port, openUrl, "GET", { ...proxyChain, cookie: `${sessionCookie}; ${browserSessionCookie}` }),
+    await request(port, openUrl, "GET", { ...proxyChain, cookie: `${sessionCookie}; ${browserSessionCookie}` }),
   ];
   assert.deepEqual(redemptions.map((response) => response.status).sort((a, b) => a - b), [200, 200, 429]);
   const limitedRedemption = redemptions.find((response) => response.status === 429);
   assert.equal(limitedRedemption.headers["ratelimit-limit"], "2");
   const otherClient = await request(port, openUrl, "GET", {
     "x-forwarded-for": "198.51.100.21, 10.0.0.7",
-    cookie: browserSessionCookie,
+    cookie: `${sessionCookie}; ${browserSessionCookie}`,
   });
   assert.equal(otherClient.status, 200, otherClient.body);
 });

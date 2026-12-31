@@ -16,6 +16,7 @@ const EDGE_FILES = Object.freeze([
   "test/issue-65-opaque-v1-v2-rollover-preflight.test.js",
   "test/issue-65-versioned-keyring-ciphertext-archive.test.js",
   "test/issue-65-independent-catalog-csp.test.js",
+  "test/issue-472-sharing-ui-browser.test.js",
 ]);
 const EXPECTED_EDGE_CASES = Object.freeze([
   "real Edge opt-in UI refuses missing external pins and recovers signed local chunks without HTTP GET",
@@ -25,6 +26,7 @@ const EXPECTED_EDGE_CASES = Object.freeze([
   "REAL Edge: authenticated signed CBOR v2 archive export/import and failure fencing",
   "Edge allows both independently configured loopback probes and blocks an unlisted origin",
   "real Edge renders synthetic protected filename progress/cancel DOM flow",
+  "real Edge verifies issue #472 file, folder, and account sharing and revocation at 1280 and 375 px",
 ]);
 
 function assessEdgeTap(output, exitCode) {
@@ -92,10 +94,10 @@ function runFocusedEdgeCases() {
   for (const file of EDGE_FILES) {
     if (!fs.statSync(path.join(root, file)).isFile()) throw new Error("Missing focused Edge test file");
   }
-  // Each file can launch real Edge/CDP processes. Running all five in parallel
+  // Each file can launch real Edge/CDP processes. Running all six in parallel
   // overloads small Windows CI runners and can misreport resource starvation as
   // a cryptographic failure. Keep every required real E2E case, but serialize
-  // the five test files (each test's own timeout/negative assertions stay live).
+  // the six test files (each test's own timeout/negative assertions stay live).
   const result = spawnSync(process.execPath, [
     "--test", "--test-reporter=tap", "--test-concurrency=1", ...EDGE_FILES,
   ], {
