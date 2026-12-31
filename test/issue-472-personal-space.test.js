@@ -483,8 +483,14 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     assert.equal((await bob("GET", "/files/alice.txt")).status, 200);
     assert.equal((await bob.dav("GET", "/dav/alice.txt")).status, 200);
     assert.equal((await bob("PUT", "/rename", { oldName: "alice.txt", newName: "taken.txt" })).status, 403);
+    const openToken = await bob("POST", "/file-open-token", { name: "alice.txt", folderId: "root", download: true });
+    assert.equal(openToken.status, 200);
+    const downloadUrl = JSON.parse(openToken.text).downloadUrl;
     assert.equal((await shareFile("alice.txt", "root", {})).status, 200);
     assert.deepEqual(await bobSees(), nothing);
+    const revokedDownload = await bob("GET", downloadUrl);
+    assert.ok([403, 404].includes(revokedDownload.status),
+      `a file-open token issued before revocation answered ${revokedDownload.status}`);
   });
 
   await t.test("a single file shared from a private folder exposes only that file", async () => {
