@@ -150,6 +150,7 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
   const profile = path.join(profileRoot, "profile");
   let edge;
   let socket;
+  let activeStage = "setup";
   try {
     edge = spawn(EDGE, ["--headless=new", "--disable-gpu", "--disable-extensions", "--no-first-run",
       "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], {
@@ -202,50 +203,67 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
     async function exerciseAccess(kind, viewportWidth, actionSelector, expectedRoute) {
       const input = '#app-dialog input[name="read"][value="bob"]';
       const dialogOpen = () => evaluate('Boolean(document.querySelector("#app-dialog")?.open)');
+      activeStage = `${kind}:${viewportWidth}:find-action`;
       await waitFor(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(actionSelector)}))`), `${kind} access control`);
+      activeStage = `${kind}:${viewportWidth}:open-dialog`;
       assert.equal(await click(actionSelector), true, `${kind} access control opens`);
       await waitFor(dialogOpen, `${kind} access dialog`);
+      activeStage = `${kind}:${viewportWidth}:select-recipient`;
       assert.equal(await click(input), true, `${kind} recipient control is available`);
+      activeStage = `${kind}:${viewportWidth}:submit-share`;
       const sharedSubmit = await click("#app-dialog button[type=submit]");
       assert.equal(sharedSubmit, true);
+      activeStage = `${kind}:${viewportWidth}:wait-share`;
       await waitFor(async () => !(await dialogOpen()), `${kind} share save`);
       await waitFor(() => evaluate("window.__issue472ShareCalls.length === 1"), `${kind} share request`);
       const sharedCall = await evaluate("window.__issue472ShareCalls[0]");
       assert.equal(sharedCall.route, expectedRoute);
       assert.equal(sharedCall.body.users.bob.read, true, `${kind} share reaches the API`);
 
+      activeStage = `${kind}:${viewportWidth}:reopen-shared`;
       assert.equal(await click(actionSelector), true, `${kind} access control reopens after sharing`);
       await waitFor(dialogOpen, `${kind} shared access dialog`);
+      activeStage = `${kind}:${viewportWidth}:verify-shared`;
       assert.equal(await evaluate(`document.querySelector(${JSON.stringify(input)})?.checked`), true,
         `${kind} shared state is shown when reopened`);
       assert.equal(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"), true,
         `${kind} dialog fits the ${viewportWidth}px viewport`);
+      activeStage = `${kind}:${viewportWidth}:capture-shared`;
       await capture(`shared-${kind}-${viewportWidth}.png`);
+      activeStage = `${kind}:${viewportWidth}:unselect-recipient`;
       assert.equal(await click(input), true, `${kind} recipient can be unselected`);
+      activeStage = `${kind}:${viewportWidth}:submit-revoke`;
       assert.equal(await click("#app-dialog button[type=submit]"), true);
+      activeStage = `${kind}:${viewportWidth}:wait-revoke`;
       await waitFor(async () => !(await dialogOpen()), `${kind} revoke save`);
       await waitFor(() => evaluate("window.__issue472ShareCalls.length === 2"), `${kind} revoke request`);
       const revokedCall = await evaluate("window.__issue472ShareCalls[1]");
       assert.equal(revokedCall.route, expectedRoute);
       assert.equal(Object.hasOwn(revokedCall.body.users, "bob"), false, `${kind} revoke reaches the API`);
 
+      activeStage = `${kind}:${viewportWidth}:reopen-revoked`;
       assert.equal(await click(actionSelector), true, `${kind} access control reopens after revocation`);
       await waitFor(dialogOpen, `${kind} revoked access dialog`);
+      activeStage = `${kind}:${viewportWidth}:verify-revoked`;
       assert.equal(await evaluate(`document.querySelector(${JSON.stringify(input)})?.checked`), false,
         `${kind} revoked state is shown when reopened`);
       assert.equal(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"), true,
         `${kind} revoked dialog fits the ${viewportWidth}px viewport`);
+      activeStage = `${kind}:${viewportWidth}:capture-revoked`;
       await capture(`revoked-${kind}-${viewportWidth}.png`);
+      activeStage = `${kind}:${viewportWidth}:close-dialog`;
       assert.equal(await click("#app-dialog [data-dialog-cancel]"), true);
       await waitFor(async () => !(await dialogOpen()), `${kind} dialog close`);
     }
 
     for (const viewport of [{ width: 1280, mobile: false }, { width: 375, mobile: true }]) {
+      activeStage = `navigate:${viewport.width}`;
       await send("Emulation.setDeviceMetricsOverride", {
         width: viewport.width, height: 900, deviceScaleFactor: 1, mobile: viewport.mobile,
         screenWidth: viewport.width, screenHeight: 900,
       });
       await send("Page.navigate", { url: origin });
+      activeStage = `ready:${viewport.width}`;
       await waitFor(() => evaluate('Boolean(document.querySelector("link[rel=stylesheet]")?.sheet && document.querySelector("[data-action=\\"file-access\\"]"))'),
         `${viewport.width}px workspace styles`);
       await evaluate("document.fonts.ready.then(() => true)");
@@ -256,6 +274,9 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
     assert.deepEqual(pageErrors, [], "the real workspace page has no browser exceptions");
     const screenshots = fs.readdirSync(screenshotDirectory).filter((name) => name.endsWith(".png"));
     assert.equal(screenshots.length, 12, "all shared and revoked dialogs are captured at both viewports");
+  } catch (error) {
+    process.stderr.write(`# ISSUE472_UI_STAGE_V1 ${activeStage}\n`);
+    throw error;
   } finally {
     socket?.close();
     if (edge?.pid) {
