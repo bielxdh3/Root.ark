@@ -277,6 +277,27 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     assert.equal(fs.readFileSync(path.join(directory, "uploads", "alice.txt"), "utf8"), "alice root");
   });
 
+  await t.test("backup responses hide another account's file names and pending restore entries", async () => {
+    const backup = await admin("POST", "/backups", { notes: "issue-472-backup-metadata" });
+    assert.ok([200, 201].includes(backup.status), backup.text);
+    const id = JSON.parse(backup.text).backup.id;
+    // Persisted backup metadata carries archive paths and pending restore entries.
+    const backupFile = path.join(directory, "data", "backup-history.json");
+    const history = JSON.parse(fs.readFileSync(backupFile, "utf8"));
+    const stored = history.find((entry) => entry.id === id);
+    stored.metadata = {
+      ...stored.metadata,
+      restoreSync: { state: "pending", entries: [{ folderId: "root", name: "alice.txt" }] },
+    };
+    fs.writeFileSync(backupFile, JSON.stringify(history));
+    for (const url of ["/backups", "/backups/latest-status"]) {
+      const response = await admin("GET", url);
+      assert.equal(response.status, 200, url);
+      assert.doesNotMatch(response.text, /alice\.txt|inside\.txt|"metadata"/, url);
+      assert.match(response.text, new RegExp(id), url + " keeps the backup id");
+    }
+  });
+
   await t.test("the owner still sees their trash after signing out and in again", async () => {
     assert.equal((await alice("POST", "/delete/other.txt?folderId=fa")).status, 200);
     assert.equal((await alice("POST", "/auth/logout", {})).status, 204);

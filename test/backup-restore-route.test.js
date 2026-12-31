@@ -380,6 +380,107 @@ test("backup restore reports a sanitized 503 when authorization cleanup is pendi
   assert.doesNotMatch(JSON.stringify(auditEvents), /private cleanup failure|EIO/i);
 });
 
+test("backup responses do not expose archive paths or pending restore metadata", async () => {
+  const handlers = new Map();
+  const stored = {
+    id: "00000000-0000-4000-8000-000000000001",
+    filename: "fixture.zip",
+    type: "manual",
+    status: "success",
+    createdBy: "fixture-manager",
+    createdAt: "2026-01-01T00:00:00.0000000Z",
+    finishedAt: "2026-01-01T00:00:05.0000000Z",
+    sizeBytes: 12,
+    checksum: "a".repeat(64),
+    metadata: {
+      manifest: { included_files: [{ path: "uploads/root/alice-private.txt", size: 1 }] },
+      restoreSync: { state: "pending", entries: [{ folderId: "root", name: "alice-private.txt" }] },
+    },
+  };
+  registerBackupRoutes({
+    get(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+    post(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+    delete(route, ...routeHandlers) { handlers.set(route, routeHandlers.at(-1)); },
+  }, {
+    auditLog() {},
+    authenticate() {},
+    backupService: {
+      listBackups() { return [stored]; },
+      latestStatus() { return stored; },
+      async createBackup() { return stored; },
+      async deleteBackup() { return stored; },
+    },
+    getAuditActor() { return { username: "fixture-manager" }; },
+    requireBackupAccess() {},
+    restoreRequestBudget: testRestoreRequestBudget,
+    revalidateBackupAccess() { return null; },
+    restoreService: {
+      async restoreBackup() { return { backup: stored, preRestore: stored, restartRecommended: false }; },
+      getWholeRestorePhase() { return null; },
+    },
+    waitForRequestQuiescence: async () => true,
+  });
+  const response = () => ({
+    statusCode: null,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  });
+  for (const [route, request] of [
+    ["/backups", {}],
+    ["/backups/latest-status", {}],
+    ["/backups", { body: {}, user: { username: "fixture-manager" } }],
+    ["/backups/:id/restore", { params: { id: stored.id }, body: { confirmation: "RESTORE" }, user: { username: "fixture-manager" } }],
+    ["/backups/:id", { params: { id: stored.id }, user: { username: "fixture-manager" } }],
+  ]) {
+    const res = response();
+    await handlers.get(route)(request, res);
+    assert.ok([200, 201].includes(res.statusCode), route + " answered " + res.statusCode);
+    assert.equal(JSON.stringify(res.body).includes("alice-private.txt"), false, route + " must not expose file names");
+    assert.equal(JSON.stringify(res.body).includes("restoreSync"), false, route + " must not expose pending restore metadata");
+  }
+});
+
+test("a post-processing backup warning also omits stored metadata", async () => {
+  let createHandler;
+  const stored = {
+    id: "00000000-0000-4000-8000-000000000002",
+    filename: "fixture.zip",
+    status: "success",
+    metadata: { restoreSync: { entries: [{ folderId: "root", name: "alice-private.txt" }] } },
+  };
+  const failure = Object.assign(new Error("internal failure"), {
+    backup: stored,
+    backupHistoryState: "durable",
+    backupOperationState: "created-history-durability-uncertain",
+    code: "RETENTION_LOCK_FAILED",
+  });
+  registerBackupRoutes({
+    get() {},
+    post(route, ...routeHandlers) { if (route === "/backups") createHandler = routeHandlers.at(-1); },
+    delete() {},
+  }, {
+    auditLog() {},
+    authenticate() {},
+    backupService: { async createBackup() { throw failure; } },
+    getAuditActor() { return { username: "fixture-manager" }; },
+    requireBackupAccess() {},
+    restoreRequestBudget: testRestoreRequestBudget,
+    restoreService: {},
+    waitForRequestQuiescence: async () => true,
+  });
+  const response = {
+    statusCode: null,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+  await createHandler({ body: {}, user: { username: "fixture-manager" } }, response);
+  assert.equal(response.statusCode, 201);
+  assert.equal(response.body.backup.id, stored.id);
+  assert.equal(JSON.stringify(response.body).includes("alice-private.txt"), false);
+});
+
 test("whole-instance archive downloads are denied for GET and HEAD", async () => {
   let downloadHandler;
   const auditEvents = [];

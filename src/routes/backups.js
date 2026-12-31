@@ -40,6 +40,16 @@ function respondBackupFailure(res, error, operation, message, clientStatuses = {
   return res.status(status).json({ error: message });
 }
 
+// Issue #472: backup responses carry operational status only. Stored metadata
+// includes archive paths and pending restore entries with other accounts' names.
+function backupResponseView(backup) {
+  if (!backup || typeof backup !== "object") return backup || null;
+  return Object.fromEntries([
+    "id", "filename", "type", "status", "createdBy", "createdAt", "finishedAt",
+    "sizeBytes", "checksum", "exists",
+  ].filter((key) => Object.hasOwn(backup, key)).map((key) => [key, backup[key]]));
+}
+
 function registerBackupRoutes(app, context) {
   const {
     auditLog,
@@ -69,11 +79,11 @@ function registerBackupRoutes(app, context) {
   const access = [authenticate, requireBackupAccess, denyStrictZk10Backup];
 
   app.get("/backups", ...access, (req, res) => {
-    res.json({ backups: backupService.listBackups() });
+    res.json({ backups: backupService.listBackups().map(backupResponseView) });
   });
 
   app.get("/backups/latest-status", ...access, (req, res) => {
-    res.json({ latest: backupService.latestStatus() });
+    res.json({ latest: backupResponseView(backupService.latestStatus()) });
   });
 
   app.post("/backups", ...access, backupCreationBudget, async (req, res) => {
@@ -88,7 +98,7 @@ function registerBackupRoutes(app, context) {
         sizeBytes: backup.sizeBytes,
         checksum: backup.checksum,
       });
-      res.status(201).json({ backup });
+      res.status(201).json({ backup: backupResponseView(backup) });
     } catch (error) {
       if (error.backupOperationState && error.backup) {
         const warning = error.backupOperationState === "created-history-durability-uncertain"
@@ -102,7 +112,7 @@ function registerBackupRoutes(app, context) {
           errorCode: error.code || null,
         });
         res.status(201).json({
-          backup: error.backup,
+          backup: backupResponseView(error.backup),
           backupOperationState: error.backupOperationState,
           warning,
         });
@@ -183,8 +193,8 @@ function registerBackupRoutes(app, context) {
       }
       res.json({
         message: "Backup restaurado",
-        backup: result.backup,
-        preRestoreBackup: result.preRestore,
+        backup: backupResponseView(result.backup),
+        preRestoreBackup: backupResponseView(result.preRestore),
         restartRecommended: result.restartRecommended,
       });
     } catch (error) {
@@ -245,7 +255,7 @@ function registerBackupRoutes(app, context) {
       auditLog("backup.deleted", getAuditActor(req), { type: "backup", id: backup.id }, "deleted", "success", {
         filename: backup.filename,
       });
-      res.json({ message: "Backup excluido", backup });
+      res.json({ message: "Backup excluido", backup: backupResponseView(backup) });
     } catch (error) {
       respondBackupFailure(res, error, "delete", "Nao foi possivel excluir o backup.", {
         BACKUP_LOCKED: 409,

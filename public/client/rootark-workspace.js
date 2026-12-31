@@ -161,7 +161,7 @@
   function folderActions(folder) {
     if (!folder || !folder.canEdit) return "";
     let actions = actionButton("rename-folder", "Renomear", { id: folder.id }, "button-quiet") +
-      actionButton("folder-access", "Acesso", { id: folder.id }, "button-quiet") +
+      (folder.canManageAccess ? actionButton("folder-access", "Acesso", { id: folder.id }, "button-quiet") : "") +
       actionButton("folder-expiration", "Expiração", { id: folder.id }, "button-quiet");
     if (hasPermission("delete") || canManageAccess()) actions += actionButton("delete-folder", "Mover para lixeira", { id: folder.id, name: folder.name }, "button-quiet");
     return actions;
