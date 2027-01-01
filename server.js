@@ -1619,6 +1619,7 @@ const AUDIT_EVENTS = {
   "upload.scan.suspicious": { severity: "warning" },
   "upload.quarantined": { severity: "warning" },
   "sync.burst.paused": { severity: "warning" },
+  "sync.recovery.policy_changed": { severity: "warning" },
   "sync.device.resumed": { severity: "info" },
   "sync.device.resume.failed": { severity: "warning" },
   "sync.burst.reviewed": { severity: "info" },
