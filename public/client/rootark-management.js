@@ -349,7 +349,9 @@
         const policy = readRecoveryInputs();
         if (!policy) { setFeedback(recoveryFeedback, "Valores inválidos.", "error"); return; }
         const button = recoveryForm.querySelector("button[type='submit']");
+        const fields = [recoveryRetentionHours, recoveryWindowMinutes, recoveryMaxDestructive, recoveryMaxPerObject];
         if (button) button.disabled = true;
+        for (const field of fields) field.disabled = true;
         setFeedback(recoveryFeedback, "");
         try {
           const data = await api.put("/admin/sync-recovery", policy);
@@ -365,6 +367,7 @@
           if (message) setFeedback(recoveryFeedback, message, "error");
         } finally {
           if (button) button.disabled = false;
+          for (const field of fields) field.disabled = false;
         }
       });
     }

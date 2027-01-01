@@ -2110,8 +2110,8 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
     if (req.user?.role !== "admin") return errorResponse(res, 403, "Administrator required");
     next();
   };
-  const recoveryPolicyView = () => ({
-    ...store.policyView(),
+  const recoveryPolicyResponse = (policy) => ({
+    ...policy,
     defaults: store.defaultPolicyView(),
     minimums: {
       recoveryRetentionMs: MIN_RECOVERY_RETENTION_MS,
@@ -2120,6 +2120,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       burstWindowMs: MIN_BURST_WINDOW_MS,
     },
   });
+  const recoveryPolicyView = () => recoveryPolicyResponse(store.policyView());
   app.get("/admin/sync-recovery", authenticate, requirePermission("manageUsers"), requireAdminPolicy, async (req, res) => {
     try { await ready; } catch {
       return errorResponse(res, 503, "Sync atomic registry unavailable", { code: "SYNC_ATOMIC_REGISTRY_UNAVAILABLE" });
@@ -2148,7 +2149,7 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
       auditLog("sync.recovery.policy_changed", syncAuditActor(req.user), { type: "sync_policy", id: "recovery" },
         "updated", "success", syncAuditDetails({ previous: change.previous, current: change.policy }, req.user));
     }
-    return res.json(recoveryPolicyView());
+    return res.json(recoveryPolicyResponse(change.policy));
   });
   async function persistWithRecoveryAuditDrain(user, operation, persist, lease = null) {
     const burstAttempt = createBurstAttemptState();

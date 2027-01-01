@@ -169,6 +169,49 @@ test("issue 67 admin policy: only an administrator can read or change sync recov
   assert.equal(effective.burstWindowMs, validPolicy.burstWindowMs);
 });
 
+test("issue 67 admin policy: PUT returns the committed policy even while another writer holds the lock", async (t) => {
+  const dir = await tempDir(t, "rootark-issue67-admin-policy-lock-");
+  const storagePath = path.join(dir, "objects.json");
+  const app = express();
+  app.use(express.json());
+  const route = registerSyncRoutes({
+    app,
+    storagePath,
+    burstGuard: createSyncBurstGuard({ env: {}, maxDestructive: 200, maxPerObject: 16, windowMs: 600000 }),
+    authenticate: (req, _res, next) => {
+      req.user = { username: "admin", role: "admin", permissions: { manageUsers: true }, sessionVersion: 0 };
+      next();
+    },
+    requirePermission: createRequirePermission(),
+  });
+  await route.ready;
+  const server = await startHttpServer(app);
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+  const lockPath = `${storagePath}.writer-lock`;
+  const originalSet = route.store.setRecoveryPolicy.bind(route.store);
+  route.store.setRecoveryPolicy = async (policy) => {
+    const change = await originalSet(policy);
+    await fsp.writeFile(lockPath, "another-writer");
+    return change;
+  };
+  const policy = {
+    recoveryRetentionMs: 2 * HOUR,
+    maxDestructive: 50,
+    maxPerObject: 8,
+    burstWindowMs: 120_000,
+  };
+  const updated = await request(port, "/admin/sync-recovery", { method: "PUT", body: policy });
+  assert.equal(updated.status, 200, "the committed PUT succeeds while a concurrent writer owns the lock");
+  assert.deepEqual(updated.body, {
+    ...policy,
+    defaults: { recoveryRetentionMs: DEFAULT_RETENTION, maxDestructive: 200, maxPerObject: 16, burstWindowMs: 600000 },
+    minimums: { recoveryRetentionMs: HOUR, maxDestructive: 1, maxPerObject: 1, burstWindowMs: 60000 },
+  }, "the response carries the policy the PUT committed, not a later reread");
+  assert.equal((await request(port, "/admin/sync-recovery")).status, 503,
+    "the lock really blocks a follow-up snapshot read");
+});
+
 test("issue 67 admin policy: lowering retention never shortens existing versions and applies to new writes", async (t) => {
   const dir = await tempDir(t, "rootark-issue67-policy-retention-");
   const storagePath = path.join(dir, "objects.json");
@@ -320,10 +363,12 @@ test("issue 67 admin policy: changed pause limits govern future pauses and never
 
 test("issue 67 admin policy: admin UI renders recovery settings only for role admin", async () => {
   const source = await fsp.readFile(path.join(__dirname, "..", "public", "client", "rootark-management.js"), "utf8");
-  async function render(user) {
+  async function render(user, options = {}) {
     const elements = new Map();
     const policyRequests = [];
     const putPolicies = [];
+    let resolvePut = null;
+    const putGate = options.deferPut ? new Promise((resolve) => { resolvePut = resolve; }) : null;
     const policyDefaults = {
       recoveryRetentionMs: DEFAULT_RETENTION, maxDestructive: 200, maxPerObject: 16, burstWindowMs: 600000,
     };
@@ -373,7 +418,9 @@ test("issue 67 admin policy: admin UI renders recovery settings only for role ad
           async put(route, body) {
             if (route !== "/admin/sync-recovery") return {};
             putPolicies.push(JSON.parse(JSON.stringify(body)));
-            return { ...body, defaults: { ...policyDefaults }, minimums: { ...policyMinimums } };
+            const response = { ...body, defaults: { ...policyDefaults }, minimums: { ...policyMinimums } };
+            if (putGate) await putGate;
+            return response;
           },
           query(route) { return route; },
         },
@@ -391,7 +438,7 @@ test("issue 67 admin policy: admin UI renders recovery settings only for role ad
     };
     vm.runInNewContext(source, context);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    return { target, policyRequests, putPolicies, elements };
+    return { target, policyRequests, putPolicies, elements, resolvePut };
   }
 
   const admin = await render({ username: "admin", role: "admin", permissions: { manageUsers: true } });
@@ -418,6 +465,20 @@ test("issue 67 admin policy: admin UI renders recovery settings only for role ad
   assert.equal(savedFeedback.className, "visually-hidden", "confirmation stays out of the visible UI");
   assert.equal(savedFeedback.hidden, false);
   assert.equal(savedFeedback.role, "status");
+
+  const pending = await render({ username: "admin", role: "admin", permissions: { manageUsers: true } }, { deferPut: true });
+  const pendingSubmit = pending.elements.get("sync-recovery-form").listeners.submit?.[0];
+  const pendingSave = pendingSubmit({ preventDefault() {} });
+  const recoveryFields = ["sync-recovery-retention-hours", "sync-recovery-window-minutes", "sync-recovery-max-destructive", "sync-recovery-max-per-object"];
+  for (const id of recoveryFields) {
+    assert.equal(pending.elements.get(id).disabled, true, `${id} is locked while the policy save is pending`);
+  }
+  pending.resolvePut();
+  await pendingSave;
+  for (const id of recoveryFields) {
+    assert.equal(pending.elements.get(id).disabled, false, `${id} is editable again after the save settles`);
+  }
+  assert.equal(pending.elements.get("sync-recovery-feedback").textContent, "Política salva.");
 
   const delegated = await render({ username: "manager", role: "user", permissions: { manageUsers: true } });
   assert.doesNotMatch(delegated.target.innerHTML, /id="sync-recovery-section"/);
