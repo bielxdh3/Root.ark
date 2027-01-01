@@ -30,7 +30,7 @@
     const text = String(message || "");
     element.textContent = text;
     element.hidden = !text;
-    element.className = tone === "error" ? "feedback feedback-error" : tone === "warning" ? "feedback feedback-warning" : "feedback";
+    element.className = tone === "error" ? "feedback feedback-error" : tone === "warning" ? "feedback feedback-warning" : tone === "visually-hidden" ? "visually-hidden" : "feedback";
     element.setAttribute("role", tone === "error" ? "alert" : "status");
   }
   function tableState(colspan, message, kind) {
@@ -69,7 +69,21 @@
     connect();
   }
 
-  function adminMarkup() {
+  function adminMarkup(user) {
+    const recoverySettings = user && user.role === "admin" ? `
+        <section class="panel" id="sync-recovery-section" aria-labelledby="sync-recovery-title">
+          <div class="section-heading"><h2 id="sync-recovery-title">Recuperação e pausas</h2></div>
+          <form id="sync-recovery-form">
+            <div class="form-grid">
+              <div class="field-row"><label for="sync-recovery-retention-hours">Janela de recuperação (h)</label><input class="field" id="sync-recovery-retention-hours" name="recoveryRetentionHours" type="number" min="1" max="8760" step="any" required /></div>
+              <div class="field-row"><label for="sync-recovery-window-minutes">Janela de pausa (min)</label><input class="field" id="sync-recovery-window-minutes" name="burstWindowMinutes" type="number" min="1" max="1440" step="any" required /></div>
+              <div class="field-row"><label for="sync-recovery-max-destructive">Limite por dispositivo</label><input class="field" id="sync-recovery-max-destructive" name="maxDestructive" type="number" min="1" max="10000" step="1" required /></div>
+              <div class="field-row"><label for="sync-recovery-max-per-object">Limite por objeto</label><input class="field" id="sync-recovery-max-per-object" name="maxPerObject" type="number" min="1" max="10000" step="1" required /></div>
+            </div>
+            <p id="sync-recovery-warning" class="policy-warning" aria-live="polite" hidden></p>
+            <div class="toolbar"><button class="button button-primary" type="submit">Salvar</button><p id="sync-recovery-feedback" class="feedback" aria-live="polite" hidden></p></div>
+          </form>
+        </section>` : "";
     return `
       <div class="stack page-stack" id="admin-view">
         <form id="create-user-form" class="panel section-card">
@@ -81,7 +95,7 @@
           </div>
           <fieldset class="panel permission-fieldset"><legend>Permissões da conta</legend><div id="create-permissions" class="grid grid-3 permission-grid"></div></fieldset>
           <div class="toolbar"><button class="button button-primary" type="submit">Criar conta</button><p id="create-user-feedback" class="feedback" aria-live="polite" hidden></p></div>
-        </form>
+        </form>${recoverySettings}
         <section class="panel section-card" aria-labelledby="users-title">
           <div class="section-heading"><div><h2 id="users-title">Contas</h2><p>Revise permissões e contas cadastradas.</p></div><button type="button" class="button button-quiet" data-action="refresh-users">Atualizar</button></div>
           <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Usuário</th><th scope="col">Cargo</th><th scope="col">Permissões</th><th scope="col">Ações</th></tr></thead><tbody id="users-body">${tableState(4, "Carregando contas…", "loading")}</tbody></table></div>
@@ -111,7 +125,7 @@
     if (!user.permissions || !user.permissions.manageUsers) {
       noAccess(target, "A administração de contas, grupos e quarentena exige a permissão manageUsers."); return;
     }
-    target.innerHTML = adminMarkup();
+    target.innerHTML = adminMarkup(user);
     let users = [], groups = [], quarantine = [], folders = [], eligibleUsers = [], allowedUsers = [], shareGroups = [], allowedGroups = [];
     const groupMemberDrafts = new Map();
     let groupLoadGeneration = 0;
@@ -123,6 +137,57 @@
     const accessUsers = document.getElementById("file-access-users");
     const saveAccess = document.getElementById("save-file-access");
     const createGrid = document.getElementById("create-permissions");
+    const recoveryForm = document.getElementById("sync-recovery-form");
+    const recoveryWarning = document.getElementById("sync-recovery-warning");
+    const recoveryFeedback = document.getElementById("sync-recovery-feedback");
+    const recoveryRetentionHours = document.getElementById("sync-recovery-retention-hours");
+    const recoveryWindowMinutes = document.getElementById("sync-recovery-window-minutes");
+    const recoveryMaxDestructive = document.getElementById("sync-recovery-max-destructive");
+    const recoveryMaxPerObject = document.getElementById("sync-recovery-max-per-object");
+    const HOUR_MS = 60 * 60 * 1000, MINUTE_MS = 60 * 1000;
+    let recoveryDefaults = null;
+    function readRecoveryInputs() {
+      if (!recoveryForm) return null;
+      const hours = Number(recoveryRetentionHours.value);
+      const minutes = Number(recoveryWindowMinutes.value);
+      const maxDestructive = Number(recoveryMaxDestructive.value);
+      const maxPerObject = Number(recoveryMaxPerObject.value);
+      if (!Number.isFinite(hours) || hours <= 0 || !Number.isFinite(minutes) || minutes <= 0) return null;
+      if (!Number.isSafeInteger(maxDestructive) || maxDestructive <= 0
+        || !Number.isSafeInteger(maxPerObject) || maxPerObject <= 0) return null;
+      const recoveryRetentionMs = Math.round(hours * HOUR_MS);
+      const burstWindowMs = Math.round(minutes * MINUTE_MS);
+      if (!Number.isSafeInteger(recoveryRetentionMs) || recoveryRetentionMs <= 0
+        || !Number.isSafeInteger(burstWindowMs) || burstWindowMs <= 0) return null;
+      return { recoveryRetentionMs, maxDestructive, maxPerObject, burstWindowMs };
+    }
+    function updateRecoveryWarning() {
+      if (!recoveryWarning || !recoveryDefaults) return;
+      const candidate = readRecoveryInputs();
+      const weaker = Boolean(candidate) && (
+        candidate.recoveryRetentionMs < recoveryDefaults.recoveryRetentionMs
+        || candidate.maxDestructive > recoveryDefaults.maxDestructive
+        || candidate.maxPerObject > recoveryDefaults.maxPerObject
+        || candidate.burstWindowMs < recoveryDefaults.burstWindowMs);
+      recoveryWarning.hidden = !weaker;
+      recoveryWarning.textContent = weaker ? "Valores mais fracos que o padrão reduzem a proteção." : "";
+    }
+    async function loadRecoveryPolicy() {
+      if (!recoveryForm) return;
+      try {
+        const data = await api.get("/admin/sync-recovery");
+        recoveryDefaults = data.defaults || data;
+        recoveryRetentionHours.value = String(data.recoveryRetentionMs / HOUR_MS);
+        recoveryWindowMinutes.value = String(data.burstWindowMs / MINUTE_MS);
+        recoveryMaxDestructive.value = String(data.maxDestructive);
+        recoveryMaxPerObject.value = String(data.maxPerObject);
+        setFeedback(recoveryFeedback, "");
+        updateRecoveryWarning();
+      } catch (error) {
+        const message = publicError(error, "Não foi possível carregar a política de recuperação.");
+        if (message) setFeedback(recoveryFeedback, message, "error");
+      }
+    }
 
     // Mirrors the server: a delegated manager only grants permissions they hold.
     const canGrant = (key) => user.role === "admin" || key === "listFiles" || Boolean(user.permissions[key]);
@@ -277,6 +342,35 @@
 
     renderCreatePermissions();
     document.getElementById("new-role").addEventListener("change", renderCreatePermissions);
+    if (recoveryForm) {
+      recoveryForm.addEventListener("input", updateRecoveryWarning);
+      recoveryForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const policy = readRecoveryInputs();
+        if (!policy) { setFeedback(recoveryFeedback, "Valores inválidos.", "error"); return; }
+        const button = recoveryForm.querySelector("button[type='submit']");
+        const fields = [recoveryRetentionHours, recoveryWindowMinutes, recoveryMaxDestructive, recoveryMaxPerObject];
+        if (button) button.disabled = true;
+        for (const field of fields) field.disabled = true;
+        setFeedback(recoveryFeedback, "");
+        try {
+          const data = await api.put("/admin/sync-recovery", policy);
+          recoveryDefaults = data.defaults || recoveryDefaults;
+          recoveryRetentionHours.value = String(data.recoveryRetentionMs / HOUR_MS);
+          recoveryWindowMinutes.value = String(data.burstWindowMs / MINUTE_MS);
+          recoveryMaxDestructive.value = String(data.maxDestructive);
+          recoveryMaxPerObject.value = String(data.maxPerObject);
+          setFeedback(recoveryFeedback, "Política salva.", "visually-hidden");
+          updateRecoveryWarning();
+        } catch (error) {
+          const message = publicError(error, "Não foi possível salvar a política de recuperação.");
+          if (message) setFeedback(recoveryFeedback, message, "error");
+        } finally {
+          if (button) button.disabled = false;
+          for (const field of fields) field.disabled = false;
+        }
+      });
+    }
     document.getElementById("create-user-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       const form = event.currentTarget, values = new FormData(form), role = String(values.get("role") || "user");
@@ -384,7 +478,7 @@
       }
     });
     await loadUsers();
-    await Promise.all([loadGroups(), loadQuarantine(), loadFolders()]);
+    await Promise.all([loadGroups(), loadQuarantine(), loadFolders(), loadRecoveryPolicy()]);
   }
 
   function dashboardMarkup() {

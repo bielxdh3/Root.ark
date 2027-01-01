@@ -9,7 +9,8 @@ const { PROTOCOL_VERSION, compareRevisions, validateOperation,
   validateFreshSignedOperation } = require("../../sync-client/rootark-sync-protocol");
 const { verifyAuthorizationProof } = require("../../sync-client/rootark-sync-authorization");
 const { attestCiphertextOnlySyncState } = require("../services/deploymentResilience");
-const { createSyncBurstGuard } = require("../services/syncBurstGuard");
+const { createSyncBurstGuard, DEFAULT_MAX_DESTRUCTIVE, DEFAULT_MAX_PER_OBJECT,
+  DEFAULT_WINDOW_MS: DEFAULT_BURST_WINDOW_MS } = require("../services/syncBurstGuard");
 const { DEFAULT_WINDOW, decryptSecret, normalizeOtp, verifyRecoveryCodeAsync, verifyTotp } = require("../services/totp");
 const { guardRefusalAudit } = require("../services/refusalAudit");
 const { authorizationDigest } = require("../services/syncResumeAccountProof");
@@ -117,7 +118,7 @@ function setOwnRecord(record, key, value) {
 }
 function ensureOwnMap(record, key) {
   let value = ownRecord(record, key);
-  if (!value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
     value = {};
     setOwnRecord(record, key, value);
   }
@@ -383,6 +384,12 @@ function inventoryCursor(snapshot, after) {
 }
 
 const DEFAULT_RECOVERY_RETENTION_MS = 24 * 60 * 60 * 1000;
+const MIN_RECOVERY_RETENTION_MS = 60 * 60 * 1000;
+const MAX_RECOVERY_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
+const MIN_BURST_LIMIT = 1;
+const MAX_BURST_LIMIT = 10000;
+const MIN_BURST_WINDOW_MS = 60 * 1000;
+const MAX_BURST_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 // Async, non-mutating proof verification. The proof is committed against freshly loaded user data after
 // scrypt completes so concurrent resume requests cannot both consume the same TOTP step or recovery code.
@@ -451,18 +458,53 @@ function positiveEnvInteger(value, fallback) {
   return value !== undefined && value !== "" && Number.isSafeInteger(number) && number > 0 ? number : fallback;
 }
 
+function parseRecoveryPolicyBody(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  if (Object.keys(body).sort().join(",") !== "burstWindowMs,maxDestructive,maxPerObject,recoveryRetentionMs") return null;
+  const { recoveryRetentionMs, maxDestructive, maxPerObject, burstWindowMs } = body;
+  const bounded = (value, minimum, maximum) => Number.isSafeInteger(value) && value >= minimum && value <= maximum;
+  if (!bounded(recoveryRetentionMs, MIN_RECOVERY_RETENTION_MS, MAX_RECOVERY_RETENTION_MS)
+    || !bounded(maxDestructive, MIN_BURST_LIMIT, MAX_BURST_LIMIT)
+    || !bounded(maxPerObject, MIN_BURST_LIMIT, MAX_BURST_LIMIT)
+    || !bounded(burstWindowMs, MIN_BURST_WINDOW_MS, MAX_BURST_WINDOW_MS)) return null;
+  return { recoveryRetentionMs, maxDestructive, maxPerObject, burstWindowMs };
+}
+
 // Pause keys carry a prefix so client-supplied device ids (e.g. "constructor", "__proto__") never hit Object.prototype.
 function pausedKey(deviceId) {
   return `d:${String(deviceId)}`;
 }
 
-function versionRetentionFor(history, times, pausedDevices, retentionMs, start = 0, now = Date.now()) {
+function versionDeadline(deadline, time, retentionMs) {
+  if (!Number.isSafeInteger(time) || time <= 0) return null;
+  const stored = Number.isSafeInteger(deadline) && deadline > 0 ? deadline : null;
+  const nominal = Number.isSafeInteger(retentionMs) && retentionMs > 0
+    && Number.isSafeInteger(time + retentionMs) ? time + retentionMs : null;
+  if (stored === null) return nominal;
+  if (nominal === null) return stored;
+  return Math.max(stored, nominal);
+}
+
+function versionDeadlines(history, times, deadlines, retentionMs) {
+  if (!history.length) return { times: [], deadlines: [] };
+  const sourceTimes = Array.isArray(times) ? times.slice(-history.length) : [];
+  const alignedTimes = [...Array(Math.max(0, history.length - sourceTimes.length)).fill(null),
+    ...sourceTimes];
+  const trusted = Array.isArray(deadlines) && deadlines.length === history.length;
+  return {
+    times: alignedTimes,
+    deadlines: alignedTimes.map((time, index) =>
+      versionDeadline(trusted ? deadlines[index] : null, time, retentionMs)),
+  };
+}
+
+function versionRetentionFor(history, times, deadlines, pausedDevices, retentionMs, start = 0, now = Date.now()) {
+  const trusted = Array.isArray(deadlines) && Array.isArray(times)
+    && deadlines.length === times.length && deadlines.length >= start + history.length;
   return history.map((record, index) => {
-    const storedAt = times[start + index];
-    const nominalExpiresAt = Number.isSafeInteger(storedAt) && storedAt > 0
-      && Number.isSafeInteger(retentionMs) && retentionMs > 0
-      && Number.isSafeInteger(storedAt + retentionMs)
-      ? storedAt + retentionMs : null;
+    const time = times[start + index];
+    const storedDeadline = trusted ? deadlines[start + index] : undefined;
+    const nominalExpiresAt = versionDeadline(storedDeadline, time, retentionMs);
     return {
       nominalExpiresAt,
       retentionExpired: nominalExpiresAt !== null && nominalExpiresAt <= now,
@@ -476,46 +518,49 @@ function isPausedDevice(user, deviceId) {
   return Boolean(pausedDevices && Object.hasOwn(pausedDevices, pausedKey(deviceId)));
 }
 
-// The one rule for dropping a stored version, shared by the per-object cap and the account byte reclaim: its own
-// store time must prove it left the retention window. Store times come from the wall clock, which can move
-// backwards, so the position in history proves nothing.
-function isExpired(time, cutoff) {
-  return Number.isFinite(time) && time > 0 && time < cutoff;
+// The one rule for dropping a stored version, shared by the per-object cap and the account byte reclaim:
+// its protection deadline is the later of the stored deadline and the active policy window. Deadlines are
+// pinned under the policy active when stored, so lowering policy never shortens old protection, while
+// raising policy extends protection for versions that still exist.
+function isExpired(deadline, now) {
+  return Number.isFinite(deadline) && deadline > 0 && deadline < now;
 }
 
-function mayDiscard(record, time, cutoff, pausedDevices) {
-  return isExpired(time, cutoff) && !Object.hasOwn(pausedDevices, pausedKey(record.deviceId));
+function mayDiscard(record, deadline, now, pausedDevices) {
+  return isExpired(deadline, now) && !Object.hasOwn(pausedDevices, pausedKey(record.deviceId));
 }
 
-// Keeps the newest pre-window checkpoint (the last version whose store time is older than the retention cutoff),
-// the current version, and as many recent versions as fit. Unknown-time, in-window and paused-device versions are
-// never pruned; callers reject if preserving them and the checkpoint would exceed the cap.
-// `times` is a parallel array of store timestamps kept outside the records (records are attested strictly).
-function pruneObjectHistory(history, times, cutoff, pausedDevices) {
+// Keeps the newest pre-window checkpoint (the last version whose stored deadline is older than now),
+// the current version, and as many recent versions as fit. Unknown-deadline, in-window and paused-device
+// versions are never pruned; callers reject if preserving them and the checkpoint would exceed the cap.
+// `times` and `deadlines` are parallel arrays kept outside the records (records are attested strictly).
+function pruneObjectHistory(history, times, deadlines, now, pausedDevices) {
   if (history.length <= MAX_HISTORY_PER_OBJECT) {
-    return { versions: history, times, capacityReached: false };
+    return { versions: history, times, deadlines, capacityReached: false };
   }
   const recentStart = history.length - MAX_HISTORY_PER_OBJECT;
-  // Anchor: newest version older than the retention window, wherever a wall-clock rollback placed it.
-  let checkpoint = history.findLastIndex((_, index) => isExpired(times[index], cutoff));
+  // Anchor: newest version older than its protection window, wherever a wall-clock rollback placed it.
+  let checkpoint = history.findLastIndex((_, index) => isExpired(deadlines[index], now));
   if (checkpoint === -1) checkpoint = 0;
   const keep = history.map((record, index) => index >= recentStart || index === checkpoint
-    || index === history.length - 1 || !mayDiscard(record, times[index], cutoff, pausedDevices));
+    || index === history.length - 1 || !mayDiscard(record, deadlines[index], now, pausedDevices));
   let keptCount = keep.filter(Boolean).length;
   for (let index = 0; index < history.length && keptCount > MAX_HISTORY_PER_OBJECT; index += 1) {
     if (keep[index] && index !== checkpoint && index !== history.length - 1
-      && mayDiscard(history[index], times[index], cutoff, pausedDevices)) {
+      && mayDiscard(history[index], deadlines[index], now, pausedDevices)) {
       keep[index] = false;
       keptCount -= 1;
     }
   }
   const versions = history.filter((_, index) => keep[index]);
   const nextTimes = times.filter((_, index) => keep[index]);
+  const nextDeadlines = deadlines.filter((_, index) => keep[index]);
   const wouldDiscardProtectedVersion = history.some((record, index) => !keep[index]
-    && !mayDiscard(record, times[index], cutoff, pausedDevices));
+    && !mayDiscard(record, deadlines[index], now, pausedDevices));
   return {
     versions,
     times: nextTimes,
+    deadlines: nextDeadlines,
     capacityReached: versions.length > MAX_HISTORY_PER_OBJECT || wouldDiscardProtectedVersion,
   };
 }
@@ -530,12 +575,12 @@ function storedBytes(history) {
   return payloadBytes(history) + payloadBytes(history.slice(-1));
 }
 
-// Aggregate limit on the retained records of one account, where `versions` and `times` are the history about to be
-// written for `objectId`. Returns that history plus the other objects' histories to shrink, or null when the limit
-// cannot be met. Only versions that mayDiscard allows are reclaimed, and each object also keeps its checkpoint (the
-// last version in history stored before the cutoff).
-function planByteReclaim(user, objectId, { versions, times }, cutoff, maxBytes, reserveBytes) {
-  const unchanged = { versions, times, others: [] };
+// Aggregate limit on the retained records of one account, where `versions`, `times` and `deadlines` are the
+// history about to be written for `objectId`. Returns that history plus the other objects' histories to shrink,
+// or null when the limit cannot be met. Only versions that mayDiscard allows are reclaimed, and each object also
+// keeps its checkpoint (the last version in history whose protection deadline already passed).
+function planByteReclaim(user, objectId, { versions, times, deadlines }, now, maxBytes, reserveBytes, retentionMs) {
+  const unchanged = { versions, times, deadlines, others: [] };
   const newest = versions.at(-1);
   // A delete without content is measured like any record, against a limit that includes the reserve.
   const bareDelete = newest.tombstone && newest.ciphertext?.length === DEFAULT_TOMBSTONE_CIPHERTEXT_CHARS;
@@ -543,30 +588,37 @@ function planByteReclaim(user, objectId, { versions, times }, cutoff, maxBytes, 
   const others = Object.entries(user.versions).filter(([id]) => id !== objectId);
   let total = others.reduce((sum, [, history]) => sum + storedBytes(history), storedBytes(versions));
   const pausedDevices = ownRecord(user, "pausedDevices") || {};
-  const reclaim = (history, stored) => {
-    const at = [...Array(Math.max(0, history.length - stored.length)).fill(null), ...stored];
-    const checkpoint = at.findLastIndex((time) => isExpired(time, cutoff));
+  const reclaim = (history, storedTimes, storedDeadlines) => {
+    const aligned = versionDeadlines(history, storedTimes, storedDeadlines, retentionMs);
+    const checkpoint = aligned.deadlines.findLastIndex((deadline) => isExpired(deadline, now));
     // The newest version is either unexpired or the checkpoint, so the current record always stays.
     const keep = (index) => index === checkpoint
-      || !mayDiscard(history[index], at[index], cutoff, pausedDevices);
+      || !mayDiscard(history[index], aligned.deadlines[index], now, pausedDevices);
     const kept = history.filter((_, index) => keep(index));
     total -= payloadBytes(history) - payloadBytes(kept);
-    return { versions: kept, times: at.filter((_, index) => keep(index)), versionCount: history.length - kept.length };
+    return {
+      versions: kept,
+      times: aligned.times.filter((_, index) => keep(index)),
+      deadlines: aligned.deadlines.filter((_, index) => keep(index)),
+      versionCount: history.length - kept.length,
+    };
   };
-  const own = total > limit ? reclaim(versions, times) : unchanged;
-  const plan = { versions: own.versions, times: own.times, others: [] };
+  const own = total > limit ? reclaim(versions, times, deadlines) : unchanged;
+  const plan = { versions: own.versions, times: own.times, deadlines: own.deadlines, others: [] };
   for (const [id, history] of others) {
     if (total <= limit) break;
-    const shrunk = reclaim(history, ownRecord(user.versionTimes, id) || []);
+    const shrunk = reclaim(history, ownRecord(user.versionTimes, id) || [],
+      ownRecord(user.versionProtectUntil, id) || []);
     if (shrunk.versionCount) plan.others.push({ objectId: id, ...shrunk });
   }
   return total <= limit ? plan : null;
 }
 
 function applyByteReclaim(user, others) {
-  for (const { objectId, versions, times } of others) {
+  for (const { objectId, versions, times, deadlines } of others) {
     setOwnRecord(user.versions, objectId, versions);
     setOwnRecord(user.versionTimes, objectId, times);
+    setOwnRecord(ensureOwnMap(user, "versionProtectUntil"), objectId, deadlines);
   }
 }
 
@@ -934,8 +986,113 @@ class SyncObjectStore {
     return current;
   }
 
-  recordDurableBurst(user, deviceId, objectId, at, { recordDevice = true, recordObject = true } = {}) {
-    const { maxDestructive, maxPerObject, windowMs, maxKeys } = this.burstGuard.config;
+  defaultRecoveryPolicy() {
+    const burst = this.burstGuard?.config || {};
+    const retentionMs = positiveEnvInteger(this.retentionMs, DEFAULT_RECOVERY_RETENTION_MS);
+    return {
+      recoveryRetentionMs: retentionMs,
+      maxDestructive: Number.isSafeInteger(burst.maxDestructive) && burst.maxDestructive > 0
+        ? burst.maxDestructive : DEFAULT_MAX_DESTRUCTIVE,
+      maxPerObject: Number.isSafeInteger(burst.maxPerObject) && burst.maxPerObject > 0
+        ? burst.maxPerObject : DEFAULT_MAX_PER_OBJECT,
+      burstWindowMs: Number.isSafeInteger(burst.windowMs) && burst.windowMs > 0
+        ? burst.windowMs : DEFAULT_BURST_WINDOW_MS,
+      maxKeys: Number.isSafeInteger(burst.maxKeys) && burst.maxKeys > 0 ? burst.maxKeys : 5000,
+    };
+  }
+
+  effectiveRecoveryPolicy(state = this.state) {
+    const defaults = this.defaultRecoveryPolicy();
+    const stored = ownRecord(state, "recoveryPolicy");
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) return defaults;
+    const field = (value, fallback, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
+      ? value : fallback;
+    return {
+      recoveryRetentionMs: field(stored.recoveryRetentionMs, defaults.recoveryRetentionMs,
+        MIN_RECOVERY_RETENTION_MS, MAX_RECOVERY_RETENTION_MS),
+      maxDestructive: field(stored.maxDestructive, defaults.maxDestructive, MIN_BURST_LIMIT, MAX_BURST_LIMIT),
+      maxPerObject: field(stored.maxPerObject, defaults.maxPerObject, MIN_BURST_LIMIT, MAX_BURST_LIMIT),
+      burstWindowMs: field(stored.burstWindowMs, defaults.burstWindowMs, MIN_BURST_WINDOW_MS, MAX_BURST_WINDOW_MS),
+      maxKeys: defaults.maxKeys,
+    };
+  }
+
+  defaultPolicyView() {
+    const policy = this.defaultRecoveryPolicy();
+    return {
+      recoveryRetentionMs: policy.recoveryRetentionMs,
+      maxDestructive: policy.maxDestructive,
+      maxPerObject: policy.maxPerObject,
+      burstWindowMs: policy.burstWindowMs,
+    };
+  }
+
+  policyView() {
+    const policy = this.effectiveRecoveryPolicy(this.readSnapshot());
+    return {
+      recoveryRetentionMs: policy.recoveryRetentionMs,
+      maxDestructive: policy.maxDestructive,
+      maxPerObject: policy.maxPerObject,
+      burstWindowMs: policy.burstWindowMs,
+    };
+  }
+
+  backfillVersionDeadlines(state, retentionMs) {
+    for (const user of Object.values(state.users)) {
+      if (!user || typeof user !== "object") continue;
+      const historyByObject = ownRecord(user, "versions");
+      if (!historyByObject || typeof historyByObject !== "object") continue;
+      const timesByObject = ownRecord(user, "versionTimes") || {};
+      let deadlinesByObject = ownRecord(user, "versionProtectUntil");
+      for (const [objectId, history] of Object.entries(historyByObject)) {
+        if (!Array.isArray(history) || !history.length) continue;
+        const storedTimes = Array.isArray(ownRecord(timesByObject, objectId))
+          ? ownRecord(timesByObject, objectId) : [];
+        const storedDeadlines = deadlinesByObject && Array.isArray(ownRecord(deadlinesByObject, objectId))
+          ? ownRecord(deadlinesByObject, objectId) : [];
+        const aligned = versionDeadlines(history, storedTimes, storedDeadlines, retentionMs);
+        if (!deadlinesByObject || typeof deadlinesByObject !== "object" || Array.isArray(deadlinesByObject)) {
+          deadlinesByObject = {};
+          setOwnRecord(user, "versionProtectUntil", deadlinesByObject);
+        }
+        setOwnRecord(deadlinesByObject, objectId, aligned.deadlines);
+      }
+    }
+  }
+
+  async setRecoveryPolicy(policy) {
+    let previous;
+    let updated;
+    await this.transact((next) => {
+      previous = this.effectiveRecoveryPolicy(next);
+      // Pin the strongest window across the change: lowering cannot shorten old deadlines, and raising
+      // extends the deadlines of versions that still exist even if the policy is lowered later.
+      this.backfillVersionDeadlines(next,
+        Math.max(previous.recoveryRetentionMs, policy.recoveryRetentionMs));
+      setOwnRecord(next, "recoveryPolicy", {
+        recoveryRetentionMs: policy.recoveryRetentionMs,
+        maxDestructive: policy.maxDestructive,
+        maxPerObject: policy.maxPerObject,
+        burstWindowMs: policy.burstWindowMs,
+      });
+      updated = this.effectiveRecoveryPolicy(next);
+    });
+    return { previous: {
+      recoveryRetentionMs: previous.recoveryRetentionMs,
+      maxDestructive: previous.maxDestructive,
+      maxPerObject: previous.maxPerObject,
+      burstWindowMs: previous.burstWindowMs,
+    }, policy: {
+      recoveryRetentionMs: updated.recoveryRetentionMs,
+      maxDestructive: updated.maxDestructive,
+      maxPerObject: updated.maxPerObject,
+      burstWindowMs: updated.burstWindowMs,
+    } };
+  }
+
+  recordDurableBurst(user, deviceId, objectId, at, policy = null, { recordDevice = true, recordObject = true } = {}) {
+    const activePolicy = policy && typeof policy === "object" ? policy : this.effectiveRecoveryPolicy(this.state);
+    const { maxDestructive, maxPerObject, burstWindowMs: windowMs, maxKeys } = activePolicy;
     const buckets = ensureOwnMap(user, "burstCounters");
     const deviceKey = pausedKey(deviceId);
     const cutoff = at - windowMs;
@@ -1070,6 +1227,7 @@ class SyncObjectStore {
           || input.authorization.expiresAt <= Date.now()) throw atomicDeviceAuthError();
       }
       const at = this.now();
+      const policy = this.effectiveRecoveryPolicy(next);
       const user = this.user(next, username);
       const baselineUser = JSON.parse(JSON.stringify(user));
       if (ownRecord(user.seen, input.operationId)) return { kind: "replay", record: null };
@@ -1105,7 +1263,7 @@ class SyncObjectStore {
           && !burstDelta.operationIds.has(input.operationId);
         const countObject = !requestBurstAttempt.objectIds.has(input.objectId)
           && !burstDelta.objectIds.has(input.objectId);
-        const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at,
+        const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at, policy,
           { recordDevice: countDevice, recordObject: countObject });
         if (burst.exceeded) {
           const limit = burst.limit;
@@ -1127,10 +1285,16 @@ class SyncObjectStore {
       // Keep timestamp alignment; a missing legacy time is unknown, not proof of expiry.
       const previousTimes = ownRecord(user.versionTimes, input.objectId) || [];
       const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(null);
-      const pruned = pruneObjectHistory([...previousVersions, record], [...padding, ...previousTimes, at], at - this.retentionMs, ownRecord(user, "pausedDevices") || {});
+      const previousDeadlines = ownRecord(ownRecord(user, "versionProtectUntil"), input.objectId) || [];
+      const alignedDeadlines = versionDeadlines(previousVersions, previousTimes, previousDeadlines,
+        policy.recoveryRetentionMs).deadlines;
+      const newDeadline = Number.isSafeInteger(at + policy.recoveryRetentionMs) ? at + policy.recoveryRetentionMs : null;
+      const candidateDeadlines = [...alignedDeadlines, newDeadline];
+      const pruned = pruneObjectHistory([...previousVersions, record], [...padding, ...previousTimes, at],
+        candidateDeadlines, at, ownRecord(user, "pausedDevices") || {});
       if (pruned.capacityReached) return { kind: "retention_capacity" };
-      const retained = planByteReclaim(user, input.objectId, pruned, at - this.retentionMs,
-        this.maxBytes, this.tombstoneReserveBytes);
+      const retained = planByteReclaim(user, input.objectId, pruned, at,
+        this.maxBytes, this.tombstoneReserveBytes, policy.recoveryRetentionMs);
       if (!retained) return { kind: "retention_capacity" };
       const reclaimed = retained.others;
       const historyPrunedCount = previousVersions.length + 1 - retained.versions.length;
@@ -1149,6 +1313,7 @@ class SyncObjectStore {
       setOwnRecord(user.versions, input.objectId, retained.versions);
       user.versionTimes ||= {};
       setOwnRecord(user.versionTimes, input.objectId, retained.times);
+      setOwnRecord(ensureOwnMap(user, "versionProtectUntil"), input.objectId, retained.deadlines);
       setOwnRecord(user.revisions, input.objectId, input.revision);
       setOwnRecord(user.seen, input.operationId, true);
       const seenIds = Object.keys(user.seen);
@@ -1233,6 +1398,7 @@ class SyncObjectStore {
         throw signedBatchFailure("conflict", destination || null);
       }
       const at = this.now();
+      const policy = this.effectiveRecoveryPolicy(next);
       const records = [];
       const historyPruned = [];
       const batchTargets = new Set([deleted.objectId, moved.objectId]);
@@ -1280,7 +1446,7 @@ class SyncObjectStore {
           && !burstDelta.operationIds.has(input.operationId);
         const countObject = !requestBurstAttempt.objectIds.has(input.objectId)
           && !burstDelta.objectIds.has(input.objectId);
-        const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at,
+        const burst = this.recordDurableBurst(user, input.deviceId, input.objectId, at, policy,
           { recordDevice: countDevice, recordObject: countObject });
         if (burst.exceeded) {
           const limit = burst.limit;
@@ -1305,11 +1471,16 @@ class SyncObjectStore {
         const record = publicRecord(input);
         const previousTimes = ownRecord(user.versionTimes, input.objectId) || [];
         const padding = Array(Math.max(0, previousVersions.length - previousTimes.length)).fill(null);
+        const previousDeadlines = ownRecord(ownRecord(user, "versionProtectUntil"), input.objectId) || [];
+        const alignedDeadlines = versionDeadlines(previousVersions, previousTimes, previousDeadlines,
+          policy.recoveryRetentionMs).deadlines;
+        const newDeadline = Number.isSafeInteger(at + policy.recoveryRetentionMs) ? at + policy.recoveryRetentionMs : null;
+        const candidateDeadlines = [...alignedDeadlines, newDeadline];
         const pruned = pruneObjectHistory([...previousVersions, record],
-          [...padding, ...previousTimes, at], at - this.retentionMs,
+          [...padding, ...previousTimes, at], candidateDeadlines, at,
           ownRecord(user, "pausedDevices") || {});
         const retained = pruned.capacityReached ? null : planByteReclaim(user, input.objectId,
-          pruned, at - this.retentionMs, this.maxBytes, this.tombstoneReserveBytes);
+          pruned, at, this.maxBytes, this.tombstoneReserveBytes, policy.recoveryRetentionMs);
         if (!retained) {
           // Keep only the attempt counters from the staged user. Neither
           // member of the atomic object batch may partially commit.
@@ -1326,6 +1497,7 @@ class SyncObjectStore {
         setOwnRecord(user.objects, input.objectId, record);
         setOwnRecord(user.versions, input.objectId, retained.versions);
         setOwnRecord(user.versionTimes, input.objectId, retained.times);
+        setOwnRecord(ensureOwnMap(user, "versionProtectUntil"), input.objectId, retained.deadlines);
         setOwnRecord(user.revisions, input.objectId, input.revision);
         setOwnRecord(user.seen, input.operationId, true);
         const seenIds = Object.keys(user.seen);
@@ -1342,6 +1514,7 @@ class SyncObjectStore {
           objectId,
           versions,
           times: ownRecord(user.versionTimes, objectId) || [],
+          deadlines: ownRecord(ownRecord(user, "versionProtectUntil"), objectId) || [],
           versionCount,
         } : null;
       }).filter(Boolean);
@@ -1723,22 +1896,27 @@ class SyncObjectStore {
     }
     const page = versions.slice(start, start + limit);
     const times = ownRecord(ownRecord(user, "versionTimes") || {}, objectId) || [];
+    const deadlines = ownRecord(ownRecord(user, "versionProtectUntil") || {}, objectId) || [];
     const pausedDevices = ownRecord(user, "pausedDevices") || {};
     return { kind: "ok", snapshot, total: cached.total,
       versions: page.map(publicRecord),
-      versionRetention: versionRetentionFor(page, times, pausedDevices, this.retentionMs, start, this.now()) };
+      versionRetention: versionRetentionFor(page, times, deadlines, pausedDevices,
+        this.effectiveRecoveryPolicy(this.state).recoveryRetentionMs, start, this.now()) };
   }
 
   historyWithRetention(username, objectId) {
-    const user = ownRecord(this.readSnapshot().users, username) || { versions: {} };
+    const snapshot = this.readSnapshot();
+    const user = ownRecord(snapshot.users, username) || { versions: {} };
     const versions = ownRecord(user, "versions") || {};
     const history = ownRecord(versions, objectId) || [];
     const times = ownRecord(ownRecord(user, "versionTimes"), objectId) || [];
+    const deadlines = ownRecord(ownRecord(user, "versionProtectUntil"), objectId) || [];
     const pausedDevices = ownRecord(user, "pausedDevices") || {};
     // Keep advisory retention outside the strictly attested version records.
     return {
       versions: history.map(publicRecord),
-      versionRetention: versionRetentionFor(history, times, pausedDevices, this.retentionMs, 0, this.now()),
+      versionRetention: versionRetentionFor(history, times, deadlines, pausedDevices,
+        this.effectiveRecoveryPolicy(snapshot).recoveryRetentionMs, 0, this.now()),
     };
   }
 }
@@ -1928,6 +2106,51 @@ function registerSyncRoutes({ app, authenticate, requirePermission, storagePath 
   // Keep the rejected startup promise observable to boot supervisors, but
   // allow HTTP to return a bounded 503 rather than an unhandled rejection.
   ready.catch(() => {});
+  const requireAdminPolicy = (req, res, next) => {
+    if (req.user?.role !== "admin") return errorResponse(res, 403, "Administrator required");
+    next();
+  };
+  const recoveryPolicyResponse = (policy) => ({
+    ...policy,
+    defaults: store.defaultPolicyView(),
+    minimums: {
+      recoveryRetentionMs: MIN_RECOVERY_RETENTION_MS,
+      maxDestructive: MIN_BURST_LIMIT,
+      maxPerObject: MIN_BURST_LIMIT,
+      burstWindowMs: MIN_BURST_WINDOW_MS,
+    },
+  });
+  const recoveryPolicyView = () => recoveryPolicyResponse(store.policyView());
+  app.get("/admin/sync-recovery", authenticate, requirePermission("manageUsers"), requireAdminPolicy, async (req, res) => {
+    try { await ready; } catch {
+      return errorResponse(res, 503, "Sync atomic registry unavailable", { code: "SYNC_ATOMIC_REGISTRY_UNAVAILABLE" });
+    }
+    if (store.commitIndeterminate) return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
+    try { return res.json(recoveryPolicyView()); }
+    catch { return errorResponse(res, 503, "Sync recovery policy unavailable"); }
+  });
+  app.put("/admin/sync-recovery", authenticate, requirePermission("manageUsers"), requireAdminPolicy, async (req, res) => {
+    try { await ready; } catch {
+      return errorResponse(res, 503, "Sync atomic registry unavailable", { code: "SYNC_ATOMIC_REGISTRY_UNAVAILABLE" });
+    }
+    if (store.commitIndeterminate) return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
+    const policy = parseRecoveryPolicyBody(req.body);
+    if (!policy) return errorResponse(res, 400, "Invalid recovery policy");
+    let change;
+    try { change = await store.setRecoveryPolicy(policy); }
+    catch (error) {
+      if (error?.code === "SYNC_COMMIT_INDETERMINATE" || store.commitIndeterminate) {
+        return errorResponse(res, 503, "sync_commit_indeterminate", { code: "SYNC_COMMIT_INDETERMINATE" });
+      }
+      if (error?.code === "SYNC_STORE_LOCK_BUSY") return errorResponse(res, 503, "Sync writer lock unavailable", { code: "SYNC_STORE_LOCK_BUSY" });
+      throw error;
+    }
+    if (typeof auditLog === "function") {
+      auditLog("sync.recovery.policy_changed", syncAuditActor(req.user), { type: "sync_policy", id: "recovery" },
+        "updated", "success", syncAuditDetails({ previous: change.previous, current: change.policy }, req.user));
+    }
+    return res.json(recoveryPolicyResponse(change.policy));
+  });
   async function persistWithRecoveryAuditDrain(user, operation, persist, lease = null) {
     const burstAttempt = createBurstAttemptState();
     for (;;) {

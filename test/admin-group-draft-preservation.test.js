@@ -92,6 +92,26 @@ test("admin group member draft survives account creation refresh", async () => {
         return [{ id: group.id, name: group.name, members: [...group.members] }];
       }
       if (route === "/quarantine" || route === "/folders") return [];
+      if (route === "/admin/sync-recovery") {
+        return {
+          recoveryRetentionMs: 24 * 60 * 60 * 1000,
+          maxDestructive: 200,
+          maxPerObject: 16,
+          burstWindowMs: 10 * 60 * 1000,
+          defaults: {
+            recoveryRetentionMs: 24 * 60 * 60 * 1000,
+            maxDestructive: 200,
+            maxPerObject: 16,
+            burstWindowMs: 10 * 60 * 1000,
+          },
+          minimums: {
+            recoveryRetentionMs: 60 * 60 * 1000,
+            maxDestructive: 1,
+            maxPerObject: 1,
+            burstWindowMs: 60 * 1000,
+          },
+        };
+      }
       throw new Error(`Unexpected GET route: ${route}`);
     },
     async post(route, payload) {
