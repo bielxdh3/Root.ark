@@ -4426,7 +4426,12 @@ test("restart recovers whole-restore pre-images after an interrupted SQLite jour
   const restart = `
     const assert=require("node:assert/strict"),fs=require("node:fs"),Database=require(${JSON.stringify(path.join(ROOT,"node_modules","better-sqlite3"))});
     require(${JSON.stringify(path.join(ROOT,"server.js"))});
-    setTimeout(()=>{
+    const acknowledgementDeadline=Date.now()+20_000;
+    function waitForAcknowledgement(){
+      if(fs.existsSync(${JSON.stringify(coordinatorPath)})){
+        if(Date.now()>=acknowledgementDeadline){console.error("restore coordinator acknowledgement timed out");process.exit(4);return}
+        return setTimeout(waitForAcknowledgement,25);
+      }
       try{
         assert.equal(fs.readFileSync("data/runtime.json","utf8"),"live-json");
         assert.equal(fs.readFileSync("uploads/file.txt","utf8"),"live-upload");
@@ -4435,7 +4440,8 @@ test("restart recovers whole-restore pre-images after an interrupted SQLite jour
         try{assert.equal(db.prepare("SELECT value FROM proof").get().value,"live-db")}finally{db.close()}
         process.exit(0);
       }catch(error){console.error(error);process.exit(4)}
-    },100);
+    }
+    waitForAcknowledgement();
   `;
   try {
     const interrupted = spawnSync(process.execPath, ["-e", interruptDuringSqliteJournalUpdate], { cwd: runtime, env, encoding: "utf8", timeout: 30_000 });
@@ -4578,12 +4584,22 @@ test("post-migration startup failure keeps the whole-restore barrier until a lat
       assert.equal(columns.has("totp_enabled"), true);
       assert.equal(db.prepare("SELECT value FROM proof").get().value, "archive-before-migration");
     } finally { db.close(); }
-    setTimeout(() => {
+    const acknowledgementDeadline = Date.now() + 20_000;
+    function waitForAcknowledgement() {
+      if (fs.existsSync(${JSON.stringify(coordinatorPath)})) {
+        if (Date.now() >= acknowledgementDeadline) {
+          console.error("restore coordinator acknowledgement timed out");
+          process.exit(4);
+          return;
+        }
+        return setTimeout(waitForAcknowledgement, 25);
+      }
       try {
         assert.equal(fs.existsSync(${JSON.stringify(coordinatorPath)}), false, "successful listener acknowledgement must clear the barrier");
         process.exit(0);
       } catch (error) { console.error(error); process.exit(4); }
-    }, 150);
+    }
+    waitForAcknowledgement();
   `;
   const rearmPostMigrationFailureScript = `
     const assert = require("node:assert/strict");
@@ -4604,12 +4620,22 @@ test("post-migration startup failure keeps the whole-restore barrier until a lat
   const recoveredStartupScript = `
     const fs = require("node:fs");
     require(${JSON.stringify(path.join(ROOT, "server.js"))});
-    setTimeout(() => {
+    const acknowledgementDeadline = Date.now() + 20_000;
+    function waitForAcknowledgement() {
+      if (fs.existsSync(${JSON.stringify(coordinatorPath)})) {
+        if (Date.now() >= acknowledgementDeadline) {
+          console.error("restore coordinator acknowledgement timed out");
+          process.exit(4);
+          return;
+        }
+        return setTimeout(waitForAcknowledgement, 25);
+      }
       try {
         if (fs.existsSync(${JSON.stringify(coordinatorPath)})) throw new Error("whole-restore barrier was not acknowledged");
         process.exit(0);
       } catch (error) { console.error(error); process.exit(4); }
-    }, 150);
+    }
+    waitForAcknowledgement();
   `;
   try {
     const setup = spawnSync(process.execPath, ["-e", setupScript], { cwd: runtime, env, encoding: "utf8", timeout: 30_000 });
