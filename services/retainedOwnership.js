@@ -1,6 +1,6 @@
 // Account names are the owner identity stored on resources. These keys keep
 // granting access after the account is deleted, so the name must not be reused.
-const OWNER_KEYS = new Set(["createdBy", "owner", "uploadedBy", "uploader"]);
+const OWNER_KEYS = new Set(["createdBy", "owner", "uploadedBy"]);
 
 const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 

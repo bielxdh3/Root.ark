@@ -61,7 +61,6 @@ const RETAINED = {
   "encrypted file key access": ["encrypted-files.json", (name) => ({ "root/secret.bin": { accessControl: { authorizedUsers: [name] } } })],
   "public link": ["public-links.json", (name) => ({ ["a".repeat(48)]: { folderId: "root", fileName: "private.txt", createdBy: name, expiresAt: "2999-01-01T00:00:00.000Z" } })],
   "pending upload": ["pending-uploads.json", (name) => ({ "root/waiting.txt": { folderId: "root", fileName: "waiting.txt", uploadedBy: name } })],
-  "quarantined upload": ["quarantine.json", (name) => ({ items: [{ id: "held", uploader: name }] })],
   // Synced content is served by account name alone, so it is owned by whoever holds the name.
   "synced object": ["sync-objects.json", (name) => ({ version: 2, users: { [name]: { objects: { kept: syncRecord }, versions: {} } } })],
   "synced version history": ["sync-objects.json", (name) => ({ version: 2, users: { [name]: { objects: {}, versions: { kept: [syncRecord] } } } })],

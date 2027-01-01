@@ -934,18 +934,12 @@ function getDefaultQuarantine() {
   return { items: [] };
 }
 
-function loadQuarantine({ strict = false } = {}) {
+function loadQuarantine() {
   if (!fs.existsSync(QUARANTINE_FILE)) return getDefaultQuarantine();
   try {
     const entries = JSON.parse(fs.readFileSync(QUARANTINE_FILE, "utf-8"));
-    if (strict && (!entries || Array.isArray(entries) || typeof entries !== "object" || !Array.isArray(entries.items))) {
-      throw new Error("Quarantine store has an invalid shape");
-    }
-    const items = Array.isArray(entries?.items) ? entries.items : [];
-    if (strict) assertStoreShape(items, { list: true });
-    return { items };
+    return { items: Array.isArray(entries?.items) ? entries.items : [] };
   } catch (error) {
-    if (strict) throw error;
     console.error("Falha ao ler quarentena:", sanitizeLogValue(error.message));
     return getDefaultQuarantine();
   }
@@ -8071,9 +8065,10 @@ function requireQuarantineAccess(req, res, next) {
 
 app.get("/quarantine", quarantineListRateLimit, authenticate, (req, res) => {
   const entries = loadQuarantine();
+  const accountStart = loadAccountStarts()[String(req.user?.username || "").trim()];
   const items = [];
   for (const item of entries.items) {
-    if (item.uploader === req.user.username) {
+    if (item.uploader === req.user.username && !(item.timestamp < accountStart)) {
       items.push({
         id: item.id,
         originalFilename: item.originalFilename,
@@ -8230,7 +8225,6 @@ app.post("/users", userChangeRateLimit, authenticate, requirePermission("manageU
         loadEncryptedFiles(strict),
         loadPublicLinks(strict),
         loadPendingUploads(strict),
-        loadQuarantine({ strict: true }).items,
       ], identity)
         || ownAccountShareHasRecipients
         || ownsRetainedSyncContent(syncRoutes.store.readSnapshot().users, identity);
