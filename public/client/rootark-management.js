@@ -87,35 +87,35 @@
     return `
       <div class="stack page-stack" id="admin-view">
         <form id="create-user-form" class="panel section-card">
-          <div class="section-heading"><div><h2>Criar conta</h2><p>Cadastre uma conta e defina permissões iniciais.</p></div></div>
+          <div class="section-heading"><h2>Criar conta</h2></div>
           <div class="form-grid">
             <div class="field-row"><label for="new-username">Usuário</label><input class="field" id="new-username" name="username" type="text" autocomplete="off" required /></div>
             <div class="field-row"><label for="new-password">Senha inicial</label><input class="field" id="new-password" name="password" type="password" autocomplete="new-password" required /></div>
             <div class="field-row"><label for="new-role">Cargo</label><select class="field" id="new-role" name="role"><option value="user">Usuário</option><option value="admin">Administrador</option></select></div>
           </div>
-          <fieldset class="panel permission-fieldset"><legend>Permissões da conta</legend><div id="create-permissions" class="grid grid-3 permission-grid"></div></fieldset>
+          <fieldset class="permission-fieldset"><legend>Permissões da conta</legend><div id="create-permissions" class="grid grid-3 permission-grid"></div></fieldset>
           <div class="toolbar"><button class="button button-primary" type="submit">Criar conta</button><p id="create-user-feedback" class="feedback" aria-live="polite" hidden></p></div>
         </form>${recoverySettings}
         <section class="panel section-card" aria-labelledby="users-title">
-          <div class="section-heading"><div><h2 id="users-title">Contas</h2><p>Revise permissões e contas cadastradas.</p></div><button type="button" class="button button-quiet" data-action="refresh-users">Atualizar</button></div>
+          <div class="section-heading"><h2 id="users-title">Contas</h2><button type="button" class="button button-quiet" data-action="refresh-users">Atualizar</button></div>
           <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Usuário</th><th scope="col">Cargo</th><th scope="col">Permissões</th><th scope="col">Ações</th></tr></thead><tbody id="users-body">${tableState(4, "Carregando contas…", "loading")}</tbody></table></div>
         </section>
         <section class="panel section-card" aria-labelledby="groups-title">
-          <div class="section-heading"><div><h2 id="groups-title">Grupos</h2><p>Grupos podem conceder acesso adicional a pastas; os acessos individuais permanecem separados.</p></div></div>
+          <div class="section-heading"><h2 id="groups-title">Grupos</h2></div>
           <form id="create-group-form"><div class="form-grid">
             <div class="field-row"><label for="new-group-name">Nome do grupo</label><input class="field" id="new-group-name" name="name" type="text" maxlength="80" required /></div>
-            <div class="field-row"><label for="new-group-members">Membros</label><input class="field" id="new-group-members" name="members" type="text" aria-describedby="group-members-hint" placeholder="ana, bruno" /><small class="field-help" id="group-members-hint">Separe os nomes de usuário por vírgula.</small></div>
+            <div class="field-row"><label for="new-group-members">Membros</label><input class="field" id="new-group-members" name="members" type="text" /></div>
           </div><div class="toolbar"><button class="button button-primary" type="submit">Criar grupo</button><p id="group-feedback" class="feedback" aria-live="polite" hidden></p></div></form>
           <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Grupo</th><th scope="col">Membros atuais</th><th scope="col">Atualizar membros</th><th scope="col">Ações</th></tr></thead><tbody id="groups-body">${tableState(4, "Carregando grupos…", "loading")}</tbody></table></div>
         </section>
         <section class="panel section-card" aria-labelledby="quarantine-title">
-          <div class="section-heading"><div><h2 id="quarantine-title">Quarentena de envios</h2><p>Itens isolados pela verificação de segurança não aparecem na área de arquivos.</p></div><button type="button" class="button button-quiet" data-action="refresh-quarantine">Atualizar</button></div>
-          <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Arquivo</th><th scope="col">Usuário</th><th scope="col">Motivo</th><th scope="col">Data</th><th scope="col">Tamanho</th><th scope="col">Ações</th></tr></thead><tbody id="quarantine-body">${tableState(6, "Carregando quarentena…", "loading")}</tbody></table></div>
+          <div class="section-heading"><h2 id="quarantine-title">Quarentena de envios</h2><button type="button" class="button button-quiet" data-action="refresh-quarantine">Atualizar</button></div>
+          <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Status</th><th scope="col">Motivo</th><th scope="col">Data</th><th scope="col">Tamanho</th><th scope="col">Ações</th></tr></thead><tbody id="quarantine-body">${tableState(5, "Carregando quarentena…", "loading")}</tbody></table></div>
         </section>
         <section class="panel section-card" aria-labelledby="file-access-title">
-          <div class="section-heading"><div><h2 id="file-access-title">Acesso individual a arquivos</h2><p>Sem contas selecionadas, o arquivo herda o acesso configurado para a pasta.</p></div></div>
-          <div class="form-grid"><div class="field-row"><label for="access-folder">Pasta</label><select class="field" id="access-folder"><option value="">Carregando pastas…</option></select></div><div class="field-row"><label for="access-file">Arquivo</label><select class="field" id="access-file" disabled><option value="">Selecione uma pasta</option></select></div></div>
-          <fieldset class="panel permission-fieldset"><legend>Contas com acesso direto</legend><div id="file-access-users" class="grid grid-3 permission-grid"><p class="muted" role="status">Selecione uma pasta e um arquivo.</p></div></fieldset>
+          <div class="section-heading"><h2 id="file-access-title">Acesso individual a arquivos</h2></div>
+          <div class="form-grid"><div class="field-row"><label for="access-folder">Pasta</label><select class="field" id="access-folder"><option value=""></option></select></div><div class="field-row"><label for="access-file">Arquivo</label><select class="field" id="access-file" disabled><option value=""></option></select></div></div>
+          <fieldset class="permission-fieldset"><legend>Contas com acesso direto</legend><div id="file-access-users" class="grid grid-3 permission-grid"></div></fieldset>
           <div class="toolbar"><button id="save-file-access" class="button button-primary" type="button" disabled>Salvar acesso</button><p id="file-access-feedback" class="feedback" aria-live="polite" hidden></p></div>
         </section>
       </div>`;
@@ -223,8 +223,8 @@
       }).join("");
     }
     function renderQuarantine() {
-      if (!quarantine.length) { quarantineBody.innerHTML = tableState(6, "Nenhum arquivo em quarentena.", "empty"); return; }
-      quarantineBody.innerHTML = quarantine.map((item, index) => `<tr><th scope="row">${esc(item.originalFilename || "Arquivo sem nome")}</th><td>${esc(item.uploader || "—")}</td><td>${esc(item.reason || item.scanResult && item.scanResult.status || "Bloqueado")}</td><td>${esc(ui.formatDate(item.timestamp))}</td><td>${esc(ui.formatBytes(item.size))}</td><td><button type="button" class="button button-danger button-small" data-action="delete-quarantine" data-quarantine-index="${index}">Excluir</button></td></tr>`).join("");
+      if (!quarantine.length) { quarantineBody.innerHTML = tableState(5, "Nenhum item em quarentena.", "empty"); return; }
+      quarantineBody.innerHTML = quarantine.map((item, index) => `<tr><th scope="row">Em quarentena</th><td>${esc(item.reason || "Bloqueado")}</td><td>${esc(ui.formatDate(item.timestamp))}</td><td>${esc(ui.formatBytes(item.size))}</td><td><button type="button" class="button button-danger button-small" data-action="delete-quarantine" data-quarantine-index="${index}">Excluir</button></td></tr>`).join("");
     }
     function renderAccessUsers(message, kind) {
       if (message) {
@@ -233,13 +233,8 @@
         saveAccess.disabled = true;
         return;
       }
-      if (!fileSelect.value) {
-        accessUsers.innerHTML = '<p class="empty-inline muted" role="status">Selecione um arquivo para revisar o acesso.</p>';
-        saveAccess.disabled = true;
-        return;
-      }
-      if (!eligibleUsers.length) {
-        accessUsers.innerHTML = '<p class="empty-inline muted" role="status">Nenhuma conta elegível para este arquivo.</p>';
+      if (!fileSelect.value || !eligibleUsers.length) {
+        accessUsers.innerHTML = "";
         saveAccess.disabled = true;
         return;
       }
@@ -269,19 +264,19 @@
       }
     }
     async function loadQuarantine() {
-      quarantineBody.innerHTML = tableState(6, "Carregando quarentena…", "loading");
+      quarantineBody.innerHTML = tableState(5, "Carregando quarentena…", "loading");
       try { quarantine = asArray(await api.get("/quarantine")); renderQuarantine(); }
-      catch (error) { quarantine = []; quarantineBody.innerHTML = tableState(6, publicError(error, "Não foi possível carregar a quarentena."), "error"); }
+      catch (error) { quarantine = []; quarantineBody.innerHTML = tableState(5, publicError(error, "Não foi possível carregar a quarentena."), "error"); }
     }
     async function loadFolders() {
-      folderSelect.innerHTML = '<option value="">Carregando pastas…</option>';
+      folderSelect.innerHTML = '<option value=""></option>';
       try {
         folders = asArray(await api.get("/folders"));
         if (!folders.length) {
-          folderSelect.innerHTML = '<option value="">Nenhuma pasta disponível</option>';
-          fileSelect.innerHTML = '<option value="">Nenhum arquivo disponível</option>';
+          folderSelect.innerHTML = '<option value=""></option>';
+          fileSelect.innerHTML = '<option value=""></option>';
           fileSelect.disabled = true;
-          renderAccessUsers("Nenhuma pasta disponível.");
+          renderAccessUsers();
           return;
         }
         folderSelect.innerHTML = folders.map((folder) => `<option value="${esc(folder.id)}">${esc(folder.name || "Pasta")}</option>`).join("");
@@ -299,19 +294,19 @@
       allowedUsers = [];
       eligibleUsers = [];
       if (!folderId) {
-        fileSelect.innerHTML = '<option value="">Nenhuma pasta selecionada</option>';
+        fileSelect.innerHTML = '<option value=""></option>';
         fileSelect.disabled = true;
         renderAccessUsers();
         return;
       }
       fileSelect.disabled = true;
-      fileSelect.innerHTML = '<option value="">Carregando arquivos…</option>';
-      renderAccessUsers("Carregando arquivos da pasta…");
+      fileSelect.innerHTML = '<option value=""></option>';
+      renderAccessUsers();
       try {
         const files = asArray(await api.get(api.query("/list", { folderId })));
         if (!files.length) {
-          fileSelect.innerHTML = '<option value="">Nenhum arquivo disponível</option>';
-          renderAccessUsers("Nenhum arquivo disponível nesta pasta.");
+          fileSelect.innerHTML = '<option value=""></option>';
+          renderAccessUsers();
           return;
         }
         fileSelect.innerHTML = files.map((file) => `<option value="${esc(file.name)}">${esc(file.name)}</option>`).join("");
@@ -327,7 +322,7 @@
       allowedUsers = [];
       eligibleUsers = [];
       if (!folderId || !name) { renderAccessUsers(); return; }
-      renderAccessUsers("Carregando permissões do arquivo…");
+      renderAccessUsers();
       try {
         const result = await api.get(api.query("/file-access", { folderId, name }));
         allowedUsers = asArray(result.allowedUsers).map(String);
@@ -470,7 +465,7 @@
       }
       if (action === "delete-quarantine") {
         const item = quarantine[Number(button.dataset.quarantineIndex)]; if (!item) return;
-        const accepted = await confirmAction({ eyebrow: "REMOÇÃO DEFINITIVA", title: "Excluir o item da quarentena?", content: `<p><strong>${esc(item.originalFilename || "Arquivo sem nome")}</strong> será removido permanentemente da quarentena.</p>`, confirmLabel: "Excluir permanentemente", danger: true });
+        const accepted = await confirmAction({ eyebrow: "REMOÇÃO DEFINITIVA", title: "Excluir o item da quarentena?", content: "<p>O item será removido permanentemente.</p>", confirmLabel: "Excluir permanentemente", danger: true });
         if (!accepted) return;
         button.disabled = true;
         try { await api.delete(`/quarantine/${encodeURIComponent(item.id)}`); ui.toast("Item removido da quarentena.", "success"); await loadQuarantine(); }
@@ -826,7 +821,7 @@
   }
 
   const PAGE_CONFIG = {
-    admin: { title: "Administração", active: "admin", eyebrow: "ROOT.ARK / GESTÃO", description: "Contas, grupos, quarentena e acessos individuais." },
+    admin: { title: "Administração", active: "admin", eyebrow: "ROOT.ARK / GESTÃO" },
     dashboard: { title: "Visão geral", active: "analytics", eyebrow: "ROOT.ARK / ANÁLISE", description: "Indicadores de uso e atividade recente." },
     audit: { title: "Auditoria", active: "audit", eyebrow: "ROOT.ARK / SEGURANÇA", description: "Registros de acesso, alterações e eventos de segurança." },
     backups: { title: "Backups", active: "backups", eyebrow: "ROOT.ARK / PROTEÇÃO", description: "Criação, consulta e restauração de backups." },

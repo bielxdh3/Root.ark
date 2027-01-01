@@ -1135,9 +1135,12 @@
         pendingRefreshFailed = true;
         if (permissionError(refreshError)) ui.redirectToLogin();
       }
-      const detail = !error.message || error.message === "Não foi possível concluir a solicitação."
+      let detail = !error.message || error.message === "Não foi possível concluir a solicitação."
         ? "Falha no envio."
         : error.message;
+      if (error && error.payload && error.payload.quarantine) {
+        detail += " O arquivo foi mantido em quarentena.";
+      }
       let nextStep;
       if (acceptedFiles.length) {
         const fileSummary = acceptedFiles.length === 1
