@@ -372,7 +372,7 @@ test("issue 67 admin policy: admin UI renders recovery settings only for role ad
           },
           async put(route, body) {
             if (route !== "/admin/sync-recovery") return {};
-            putPolicies.push(body);
+            putPolicies.push(JSON.parse(JSON.stringify(body)));
             return { ...body, defaults: { ...policyDefaults }, minimums: { ...policyMinimums } };
           },
           query(route) { return route; },
