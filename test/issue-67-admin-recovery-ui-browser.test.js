@@ -253,6 +253,12 @@ test("real Edge verifies issue #67 admin recovery settings and warning at 1280 a
         retention: "24", window: "10", maxDestructive: "200", maxPerObject: "16", visibleParagraphs: 0,
       }, "settings loads current values without filler text");
       assert.deepEqual(await warningState(), { hidden: true, text: "" }, "default or stronger values show no warning");
+      assert.deepEqual(await callDocument(`function() {
+        return {
+          warningLive: this.querySelector('#sync-recovery-warning')?.getAttribute('aria-live'),
+          feedbackLive: this.querySelector('#sync-recovery-feedback')?.getAttribute('aria-live'),
+        };
+      }`), { warningLive: "polite", feedbackLive: "polite" }, "warning and save feedback are live regions");
       await callDocument("function() { this.querySelector('#sync-recovery-section')?.scrollIntoView({ block: 'start' }); }");
       await capture(`admin-recovery-${viewport.width}.png`);
 
@@ -290,6 +296,16 @@ test("real Edge verifies issue #67 admin recovery settings and warning at 1280 a
         burstWindowMs: 5 * MINUTE_MS,
       });
       assert.equal((await warningState()).hidden, false, "a saved weaker policy stays visibly warned");
+      await waitFor(() => callDocument(`function() {
+        const feedback = this.querySelector('#sync-recovery-feedback');
+        return feedback?.textContent === 'Política salva.' && feedback.hidden === false;
+      }`), "recovery policy save confirmation");
+      assert.deepEqual(await callDocument(`function() {
+        const feedback = this.querySelector('#sync-recovery-feedback');
+        return { text: feedback?.textContent, className: feedback?.className, hidden: feedback?.hidden, role: feedback?.getAttribute('role') };
+      }`), {
+        text: "Política salva.", className: "visually-hidden", hidden: false, role: "status",
+      }, "saving announces confirmation without adding visible filler text");
     }
     assert.deepEqual(pageErrors, [], "the real admin page has no browser exceptions");
     const screenshots = fs.readdirSync(screenshotDirectory).filter((name) => name.endsWith(".png"));

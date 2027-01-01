@@ -30,7 +30,7 @@
     const text = String(message || "");
     element.textContent = text;
     element.hidden = !text;
-    element.className = tone === "error" ? "feedback feedback-error" : tone === "warning" ? "feedback feedback-warning" : "feedback";
+    element.className = tone === "error" ? "feedback feedback-error" : tone === "warning" ? "feedback feedback-warning" : tone === "visually-hidden" ? "visually-hidden" : "feedback";
     element.setAttribute("role", tone === "error" ? "alert" : "status");
   }
   function tableState(colspan, message, kind) {
@@ -80,7 +80,7 @@
               <div class="field-row"><label for="sync-recovery-max-destructive">Limite por dispositivo</label><input class="field" id="sync-recovery-max-destructive" name="maxDestructive" type="number" min="1" max="10000" step="1" required /></div>
               <div class="field-row"><label for="sync-recovery-max-per-object">Limite por objeto</label><input class="field" id="sync-recovery-max-per-object" name="maxPerObject" type="number" min="1" max="10000" step="1" required /></div>
             </div>
-            <p id="sync-recovery-warning" class="policy-warning" hidden></p>
+            <p id="sync-recovery-warning" class="policy-warning" aria-live="polite" hidden></p>
             <div class="toolbar"><button class="button button-primary" type="submit">Salvar</button><p id="sync-recovery-feedback" class="feedback" aria-live="polite" hidden></p></div>
           </form>
         </section>` : "";
@@ -358,6 +358,7 @@
           recoveryWindowMinutes.value = String(data.burstWindowMs / MINUTE_MS);
           recoveryMaxDestructive.value = String(data.maxDestructive);
           recoveryMaxPerObject.value = String(data.maxPerObject);
+          setFeedback(recoveryFeedback, "Política salva.", "visually-hidden");
           updateRecoveryWarning();
         } catch (error) {
           const message = publicError(error, "Não foi possível salvar a política de recuperação.");

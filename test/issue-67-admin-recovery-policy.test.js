@@ -222,6 +222,56 @@ test("issue 67 admin policy: lowering retention never shortens existing versions
     "versions written after the change use the new shorter protection deadline");
 });
 
+test("issue 67 admin policy: raising retention extends existing versions and a later reduction keeps that extension", async (t) => {
+  const dir = await tempDir(t, "rootark-issue67-policy-raise-");
+  const storagePath = path.join(dir, "objects.json");
+  const start = 1_700_000_000_000;
+  let clock = start;
+  const burstGuard = createSyncBurstGuard({ env: {}, maxDestructive: 1000, maxPerObject: 1000, windowMs: 600000 });
+  const store = await new SyncObjectStore(storagePath, {
+    burstGuard, retentionMs: DEFAULT_RETENTION, now: () => clock,
+  }).open();
+  const versions = [];
+  for (let counter = 1; counter <= 32; counter += 1) {
+    const record = operation(counter, versions.at(-1) || null);
+    assert.equal((await store.put("alice", record)).kind, "stored");
+    versions.push(record);
+  }
+  const week = 7 * 24 * HOUR;
+  clock += 2 * DEFAULT_RETENTION;
+  const raised = {
+    recoveryRetentionMs: week,
+    maxDestructive: 1000,
+    maxPerObject: 1000,
+    burstWindowMs: 600000,
+  };
+  await store.setRecoveryPolicy(raised);
+  const beforeOverflow = store.historyWithRetention("alice", "object-1");
+  assert.equal(beforeOverflow.versionRetention.length, 32);
+  assert.ok(beforeOverflow.versionRetention.every((entry) =>
+    entry.nominalExpiresAt === start + week && entry.retentionExpired === false),
+  "the raised window protects existing versions even after their old 24h deadline passed");
+  const next = operation(33, versions.at(-1));
+  assert.equal((await store.put("alice", next)).kind, "retention_capacity",
+    "in-window versions cannot be pruned after raising the retention window");
+  assert.equal(store.historyWithRetention("alice", "object-1").versions.length, 32);
+
+  await store.setRecoveryPolicy({ ...raised, recoveryRetentionMs: HOUR });
+  const afterReduction = store.historyWithRetention("alice", "object-1");
+  assert.ok(afterReduction.versionRetention.every((entry) =>
+    entry.nominalExpiresAt === start + week && entry.retentionExpired === false),
+  "lowering again does not shorten protection already extended for existing versions");
+  assert.equal((await store.put("alice", next)).kind, "retention_capacity");
+
+  clock = start + week + 1;
+  assert.equal((await store.put("alice", next)).kind, "stored");
+  const after = store.historyWithRetention("alice", "object-1");
+  assert.equal(after.versions.length, 32);
+  assert.equal(after.versions[0].versionId, "version-2");
+  assert.equal(after.versionRetention.at(-1).nominalExpiresAt, clock + HOUR,
+    "new writes use the active shorter policy deadline");
+});
+
 test("issue 67 admin policy: changed pause limits govern future pauses and never clear an existing pause", async (t) => {
   const dir = await tempDir(t, "rootark-issue67-policy-burst-");
   const storagePath = path.join(dir, "objects.json");
@@ -273,6 +323,11 @@ test("issue 67 admin policy: admin UI renders recovery settings only for role ad
   async function render(user) {
     const elements = new Map();
     const policyRequests = [];
+    const putPolicies = [];
+    const policyDefaults = {
+      recoveryRetentionMs: DEFAULT_RETENTION, maxDestructive: 200, maxPerObject: 16, burstWindowMs: 600000,
+    };
+    const policyMinimums = { recoveryRetentionMs: HOUR, maxDestructive: 1, maxPerObject: 1, burstWindowMs: 60000 };
     const element = (id) => {
       if (!elements.has(id)) {
         elements.set(id, {
@@ -282,8 +337,9 @@ test("issue 67 admin policy: admin UI renders recovery settings only for role ad
           disabled: false,
           textContent: "",
           className: "",
+          listeners: {},
           value: id === "new-role" ? "user" : "",
-          addEventListener() {},
+          addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); },
           setAttribute(name, value) { this[name] = value; },
           querySelector() { return null; },
           reset() {},
@@ -309,19 +365,16 @@ test("issue 67 admin policy: admin UI renders recovery settings only for role ad
           async get(route) {
             if (route === "/admin/sync-recovery") {
               policyRequests.push(route);
-              return {
-                recoveryRetentionMs: DEFAULT_RETENTION,
-                maxDestructive: 200,
-                maxPerObject: 16,
-                burstWindowMs: 600000,
-                defaults: { recoveryRetentionMs: DEFAULT_RETENTION, maxDestructive: 200, maxPerObject: 16, burstWindowMs: 600000 },
-                minimums: { recoveryRetentionMs: HOUR, maxDestructive: 1, maxPerObject: 1, burstWindowMs: 60000 },
-              };
+              return { ...policyDefaults, defaults: { ...policyDefaults }, minimums: { ...policyMinimums } };
             }
             if (route === "/users") return [user];
             return [];
           },
-          async put() { return {}; },
+          async put(route, body) {
+            if (route !== "/admin/sync-recovery") return {};
+            putPolicies.push(body);
+            return { ...body, defaults: { ...policyDefaults }, minimums: { ...policyMinimums } };
+          },
           query(route) { return route; },
         },
         RootarkUI: {
@@ -338,7 +391,7 @@ test("issue 67 admin policy: admin UI renders recovery settings only for role ad
     };
     vm.runInNewContext(source, context);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    return { target, policyRequests };
+    return { target, policyRequests, putPolicies, elements };
   }
 
   const admin = await render({ username: "admin", role: "admin", permissions: { manageUsers: true } });
@@ -347,6 +400,24 @@ test("issue 67 admin policy: admin UI renders recovery settings only for role ad
   assert.deepEqual(admin.policyRequests, ["/admin/sync-recovery"]);
   assert.doesNotMatch(section, /<p(?![^>]*\bhidden\b)/, "recovery section has no visible filler text");
   assert.doesNotMatch(section, /feedback-warning|notice|alert/, "weaker-value warning is plain text with no nested alert border");
+  assert.match(section, /<p id="sync-recovery-warning"[^>]*aria-live="polite"/,
+    "the weaker-value warning is announced to assistive technology");
+  assert.match(section, /<p id="sync-recovery-feedback"[^>]*aria-live="polite"/);
+
+  const submit = admin.elements.get("sync-recovery-form").listeners.submit?.[0];
+  assert.equal(typeof submit, "function");
+  await submit({ preventDefault() {} });
+  assert.deepEqual(admin.putPolicies, [{
+    recoveryRetentionMs: DEFAULT_RETENTION,
+    maxDestructive: 200,
+    maxPerObject: 16,
+    burstWindowMs: 600000,
+  }]);
+  const savedFeedback = admin.elements.get("sync-recovery-feedback");
+  assert.equal(savedFeedback.textContent, "Política salva.", "saving announces confirmation to screen readers");
+  assert.equal(savedFeedback.className, "visually-hidden", "confirmation stays out of the visible UI");
+  assert.equal(savedFeedback.hidden, false);
+  assert.equal(savedFeedback.role, "status");
 
   const delegated = await render({ username: "manager", role: "user", permissions: { manageUsers: true } });
   assert.doesNotMatch(delegated.target.innerHTML, /id="sync-recovery-section"/);

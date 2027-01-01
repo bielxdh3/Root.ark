@@ -477,10 +477,12 @@ function pausedKey(deviceId) {
 
 function versionDeadline(deadline, time, retentionMs) {
   if (!Number.isSafeInteger(time) || time <= 0) return null;
-  if (Number.isSafeInteger(deadline) && deadline > 0) return deadline;
-  if (Number.isSafeInteger(retentionMs) && retentionMs > 0
-    && Number.isSafeInteger(time + retentionMs)) return time + retentionMs;
-  return null;
+  const stored = Number.isSafeInteger(deadline) && deadline > 0 ? deadline : null;
+  const nominal = Number.isSafeInteger(retentionMs) && retentionMs > 0
+    && Number.isSafeInteger(time + retentionMs) ? time + retentionMs : null;
+  if (stored === null) return nominal;
+  if (nominal === null) return stored;
+  return Math.max(stored, nominal);
 }
 
 function versionDeadlines(history, times, deadlines, retentionMs) {
@@ -517,8 +519,9 @@ function isPausedDevice(user, deviceId) {
 }
 
 // The one rule for dropping a stored version, shared by the per-object cap and the account byte reclaim:
-// its stored protection deadline must prove it left the retained window. Deadlines are recorded with
-// the policy active when the version was stored, so lowering policy later never shortens old protection.
+// its protection deadline is the later of the stored deadline and the active policy window. Deadlines are
+// pinned under the policy active when stored, so lowering policy never shortens old protection, while
+// raising policy extends protection for versions that still exist.
 function isExpired(deadline, now) {
   return Number.isFinite(deadline) && deadline > 0 && deadline < now;
 }
@@ -1062,8 +1065,10 @@ class SyncObjectStore {
     let updated;
     await this.transact((next) => {
       previous = this.effectiveRecoveryPolicy(next);
-      // Pin existing protection deadlines under the old window before any weaker value applies.
-      this.backfillVersionDeadlines(next, previous.recoveryRetentionMs);
+      // Pin the strongest window across the change: lowering cannot shorten old deadlines, and raising
+      // extends the deadlines of versions that still exist even if the policy is lowered later.
+      this.backfillVersionDeadlines(next,
+        Math.max(previous.recoveryRetentionMs, policy.recoveryRetentionMs));
       setOwnRecord(next, "recoveryPolicy", {
         recoveryRetentionMs: policy.recoveryRetentionMs,
         maxDestructive: policy.maxDestructive,
