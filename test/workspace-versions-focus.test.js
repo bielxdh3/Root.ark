@@ -31,6 +31,9 @@ test("workspace version and upload flows preserve state and explain upload retri
   let resolveUpload;
   let uploadRequestCount = 0;
   let uploadFailureMessage = "";
+  let uploadQuarantinePayload = null;
+  let quarantineItems = [];
+  let quarantineInsertedMarkup = "";
   let uploadFailureAfterAcceptance = false;
   let partialUploadSuccessesBeforeFailure = null;
   let delayPartialUploadFailure = false;
@@ -92,6 +95,7 @@ test("workspace version and upload flows preserve state and explain upload retri
       contains(node) { return pendingActions.includes(node) || node === pendingHeading; },
       querySelectorAll(selector) { return selector === "[data-action]" ? pendingActions : []; },
       querySelector(selector) { return selector === "h2" ? pendingHeading : null; },
+      insertAdjacentHTML(position, markup) { if (position === "afterend") quarantineInsertedMarkup = markup; },
     };
     pendingPanel = panel;
     return panel;
@@ -227,6 +231,7 @@ test("workspace version and upload flows preserve state and explain upload retri
         return [{ name: "example.txt", folderId: "root", size: 1 }];
       }
       if (pathname === "/pending") return (pendingFetchCount += 1, pendingFetchFailureMessage ? (() => { const message = pendingFetchFailureMessage; pendingFetchFailureMessage = ""; throw new Error(message); })() : pendingFiles);
+      if (pathname === "/quarantine") return quarantineItems;
       if (pathname.startsWith("/versions/")) return (versionCalls += 1, deferVersions ? new Promise((resolve) => { resolveVersions = resolve; }) : { fileName: "example.txt", versions: [] });
       return [];
     },
@@ -247,6 +252,12 @@ test("workspace version and upload flows preserve state and explain upload retri
           return new Promise((_resolve, reject) => { rejectPartialUploadFailure = reject; });
         }
         throw new Error("Não foi possível concluir a solicitação.");
+      }
+      if (uploadQuarantinePayload) {
+        uploadQuarantinePayload = null;
+        const error = new Error("Não foi possível concluir a solicitação.");
+        error.payload = { quarantine: { id: "q-blocked", reason: "suspicious_extension", size: 10, timestamp: "2026-12-31T12:00:00.000Z" } };
+        throw error;
       }
       if (uploadFailureMessage) {
         const message = uploadFailureMessage;
@@ -506,6 +517,21 @@ test("workspace version and upload flows preserve state and explain upload retri
   assert.equal(uploadFileInput.files.length, 0, "the file selection is cleared only after the retry succeeds");
   assert.equal(uploadFileInput.disabled, false, "the upload file input is re-enabled after success");
 
+  const blockedFile = { name: "blocked.exe", size: 10 };
+  quarantineItems = [{ id: "q-blocked", originalFilename: "blocked.exe", uploader: "tester", folderId: "root", size: 10, reason: "suspicious_extension", scanResult: { status: "suspicious" }, timestamp: "2026-12-31T12:00:00.000Z" }];
+  quarantineInsertedMarkup = "";
+  uploadQuarantinePayload = { id: "q-blocked", reason: "suspicious_extension", size: 10, timestamp: "2026-12-31T12:00:00.000Z" };
+  uploadFileInput.files = [blockedFile];
+  await rootListeners.get("submit")({ target: uploadForm, preventDefault() {} });
+  assert.match(uploadProgress.textContent, /O arquivo foi mantido em quarentena/);
+  assert.match(uploadProgress.textContent, /O arquivo retido não precisa ser reenviado/);
+  assert.doesNotMatch(uploadProgress.textContent, /tente novamente apenas|reenvie somente/,
+    "a quarantined upload must not invite resending the held file");
+  assert.match(quarantineInsertedMarkup, /id="quarantine-section"/);
+  assert.match(quarantineInsertedMarkup, /blocked\.exe/);
+  assert.match(quarantineInsertedMarkup, /suspicious_extension/);
+  quarantineItems = [];
+
   const responseLostFile = { name: "accepted-response-lost.txt", size: 10 };
   uploadFileInput.files = [responseLostFile];
   uploadFailureAfterAcceptance = true;
@@ -658,6 +684,29 @@ test("workspace version and upload flows preserve state and explain upload retri
   assert.equal(uploadFileInput.disabled, false, "the file input is re-enabled after a partial failure");
   assert.match(uploadProgress.textContent, /1 arquivo foi enviado para aprovação/);
   assert.match(uploadProgress.textContent, /Confira as pendências atualizadas e selecione somente os arquivos restantes que não aparecem na lista/);
+
+  quarantineItems = [{ id: "q-batch", originalFilename: "held-in-batch.exe", uploader: "tester", folderId: "root", size: 10, reason: "suspicious_extension", scanResult: { status: "suspicious" }, timestamp: "2026-12-31T12:00:00.000Z" }];
+  partialUploadSuccessesBeforeFailure = 1;
+  delayPartialUploadFailure = true;
+  uploadFileInput.files = [
+    { name: "accepted-before-quarantine.txt", size: 10 },
+    { name: "held-in-batch.exe", size: 10 },
+    { name: "unprocessed-after-quarantine.txt", size: 10 },
+  ];
+  const quarantineBatchPromise = rootListeners.get("submit")({ target: uploadForm, preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof rejectPartialUploadFailure, "function", "the held file in a batch is awaited before rejection");
+  rejectPartialUploadFailure(Object.assign(new Error("Não foi possível concluir a solicitação."), {
+    payload: { quarantine: { id: "q-batch", reason: "suspicious_extension", size: 10, timestamp: "2026-12-31T12:00:00.000Z" } },
+  }));
+  await quarantineBatchPromise;
+  assert.match(uploadProgress.textContent, /1 arquivo foi enviado para aprovação/);
+  assert.match(uploadProgress.textContent, /O arquivo retido não precisa ser reenviado/);
+  assert.match(uploadProgress.textContent, /selecione somente os arquivos ainda não processados que não aparecem na lista/,
+    "batch guidance covers only files not processed after the held item");
+  assert.doesNotMatch(uploadProgress.textContent, /tente novamente apenas|arquivos restantes/,
+    "batch guidance does not ask to resend the held file");
+  quarantineItems = [];
 
   const disappearingPendingAction = pendingActions.find((action) => action.dataset.name === "accepted-before-failure.txt");
   assert.ok(disappearingPendingAction, "the refreshed panel includes the accepted file action before its concurrent removal");

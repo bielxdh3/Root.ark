@@ -1,0 +1,70 @@
+"use strict";
+
+// Issue #472: an uploader without manageUsers sees their own held uploads in the workspace.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const test = require("node:test");
+
+const source = fs.readFileSync(path.join(__dirname, "..", "public", "client", "rootark-workspace.js"), "utf8");
+
+async function renderWorkspace(user, quarantineItems) {
+  let rendered = "";
+  const requested = [];
+  const context = {
+    document: { forms: [], addEventListener() {}, getElementById: (id) => id === "app-root" ? { addEventListener() {}, contains: () => true } : null },
+    Event: function Event() {},
+    window: {
+      addEventListener() {},
+      dispatchEvent() {},
+      location: { hash: "", protocol: "http:", host: "rootark.test", pathname: "/index.html", search: "" },
+      RootarkApi: {
+        query: (pathname) => pathname,
+        get: async (pathname) => {
+          requested.push(pathname);
+          if (pathname === "/folders") return [{ id: "root", name: "Arquivos", isRoot: true }];
+          if (pathname === "/list") return [];
+          if (pathname === "/quarantine") return quarantineItems;
+          return [];
+        },
+        post: async () => ({}),
+      },
+      RootarkUI: {
+        escape: (value) => String(value || ""),
+        formatBytes: (value) => `${value} B`,
+        formatDate: (value) => `data:${value}`,
+        getSession: async () => user,
+        mount: ({ content }) => { rendered = content; },
+        toast() {},
+        redirectToLogin() {},
+      },
+    },
+  };
+  vm.runInNewContext(source, context);
+  await new Promise((resolve) => setImmediate(resolve));
+  return { rendered, requested };
+}
+
+test("issue #472: a regular uploader without manageUsers sees their own held item with name, reason, date and size", async () => {
+  const item = { id: "q-own", originalFilename: "bloqueado.exe", uploader: "alice", folderId: "fa-secret", size: 2048, reason: "suspicious_extension", scanResult: { status: "suspicious" }, timestamp: "2026-12-31T12:00:00.000Z" };
+  const { rendered, requested } = await renderWorkspace({ username: "alice", role: "user", permissions: { listFiles: true, upload: true } }, [item]);
+  assert.ok(requested.includes("/quarantine"), "the workspace reads the own quarantine items route");
+  const section = rendered.match(/<section class="panel" id="quarantine-section">[\s\S]*?<\/section>/)?.[0] || "";
+  assert.match(section, /<th scope="col">Nome<\/th><th scope="col">Motivo<\/th><th scope="col">Data<\/th><th scope="col">Tamanho<\/th>/);
+  assert.match(section, /<td data-label="Nome">bloqueado\.exe<\/td>/);
+  assert.match(section, /<td data-label="Motivo">suspicious_extension<\/td>/);
+  assert.match(section, /<td data-label="Data">data:2026-12-31T12:00:00\.000Z<\/td>/);
+  assert.match(section, /<td data-label="Tamanho">2048 B<\/td>/);
+  assert.doesNotMatch(section, /fa-secret|scanResult|suspicious<\/td>/);
+});
+
+test("issue #472: the workspace quarantine section shows only the signed-in uploader's full items", async () => {
+  const own = { id: "q-own", originalFilename: "meu-arquivo.exe", uploader: "admin", folderId: "root", size: 10, reason: "own_reason", timestamp: "2026-12-31T00:00:00.000Z" };
+  const reduced = { id: "q-other", size: 99, reason: "other_account_reason", timestamp: "2026-12-30T00:00:00.000Z" };
+  const { rendered } = await renderWorkspace({ username: "admin", role: "admin", permissions: { listFiles: true, manageUsers: true } }, [own, reduced]);
+  const section = rendered.match(/<section class="panel" id="quarantine-section">[\s\S]*?<\/section>/)?.[0] || "";
+  assert.match(section, /meu-arquivo\.exe/);
+  assert.doesNotMatch(section, /other_account_reason/);
+  assert.equal((section.match(/<tr>/g) || []).length, 2, "one header row and one own item row");
+});

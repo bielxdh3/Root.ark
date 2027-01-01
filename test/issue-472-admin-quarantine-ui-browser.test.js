@@ -250,8 +250,10 @@ test("real Edge verifies issue #472 admin quarantine view hides identity at 1280
             .map((paragraph) => paragraph.textContent.trim()).filter(Boolean),
           fieldsetBorder: getComputedStyle(this.querySelector('.permission-fieldset')).borderTopWidth,
           tableWrapBorder: section ? getComputedStyle(section.querySelector('.table-wrap')).borderTopWidth : null,
+          membersLabel: this.querySelector('label[for="new-group-members"]')?.textContent.trim() || '',
         };
       }`);
+      assert.equal(state.membersLabel, "Membros (separados por vírgula)", "members field states the required format");
       assert.deepEqual(state.headers, ["Status", "Motivo", "Data", "Tamanho", "Ações"],
         "quarantine headers carry no uploader or filename column");
       assert.equal(state.rows.length, 1);

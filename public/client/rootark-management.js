@@ -104,7 +104,7 @@
           <div class="section-heading"><h2 id="groups-title">Grupos</h2></div>
           <form id="create-group-form"><div class="form-grid">
             <div class="field-row"><label for="new-group-name">Nome do grupo</label><input class="field" id="new-group-name" name="name" type="text" maxlength="80" required /></div>
-            <div class="field-row"><label for="new-group-members">Membros</label><input class="field" id="new-group-members" name="members" type="text" /></div>
+            <div class="field-row"><label for="new-group-members">Membros (separados por vírgula)</label><input class="field" id="new-group-members" name="members" type="text" /></div>
           </div><div class="toolbar"><button class="button button-primary" type="submit">Criar grupo</button><p id="group-feedback" class="feedback" aria-live="polite" hidden></p></div></form>
           <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Grupo</th><th scope="col">Membros atuais</th><th scope="col">Atualizar membros</th><th scope="col">Ações</th></tr></thead><tbody id="groups-body">${tableState(4, "Carregando grupos…", "loading")}</tbody></table></div>
         </section>

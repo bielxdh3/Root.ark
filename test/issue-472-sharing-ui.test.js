@@ -38,6 +38,14 @@ test("issue #472: a quarantined upload rejection tells the uploader the item is 
   const source = read("rootark-workspace.js");
   assert.match(source, /error\.payload\s*&&\s*error\.payload\.quarantine/);
   assert.match(source, /O arquivo foi mantido em quarentena\./);
+  assert.match(source, /O arquivo retido não precisa ser reenviado\./);
+  assert.match(source, /selecione somente os arquivos ainda não processados que não aparecem na lista/);
+});
+
+test("issue #472: the members field states the required comma-separated format", () => {
+  const source = read("rootark-management.js");
+  assert.match(source, /<label for="new-group-members">Membros \(separados por vírgula\)<\/label>/);
+  assert.doesNotMatch(source, /Separe os nomes/);
 });
 
 test("issue #472: bulk trash copy states that only accessible items are deleted", () => {
