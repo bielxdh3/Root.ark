@@ -77,6 +77,7 @@ const apiSource = `(() => {
       if (route === "/users") return [admin];
       if (route === "/groups") return [];
       if (route === "/folders") return workspace ? [{ id: "root", name: "Arquivos", isRoot: true, canEdit: true }] : [];
+      if (route === "/quarantine" && location.search === "?empty") return [];
       if (route === "/quarantine") return workspace ? uploaderQuarantine : adminQuarantine;
       if (route === "/admin/sync-recovery") {
         return { ...defaults, defaults: { ...defaults }, minimums: { ...minimums } };
@@ -330,6 +331,24 @@ test("real Edge verifies issue #472 quarantine views at 1280 and 375 px", {
       assert.equal(await callDocument("function() { const button = this.querySelector('#app-dialog button[type=submit]'); if (!button) return false; button.click(); return true; }"), true);
       await waitFor(() => evaluate('window.__issue472Calls.includes("/quarantine/q-browser")'), `${viewport.width}px delete quarantine request`);
       await waitFor(() => evaluate('document.querySelector("#app-dialog")?.open === false'), "delete dialog close");
+
+      await send("Page.navigate", { url: `${origin}/?empty` });
+      await waitFor(() => evaluate('Boolean(document.querySelector("link[rel=stylesheet]")?.sheet && document.querySelector("#quarantine-body td.empty-inline"))'),
+        `${viewport.width}px empty admin quarantine`);
+      await bindDocument();
+      const empty = await callDocument(`function() {
+        const cell = this.querySelector('#quarantine-body td');
+        return {
+          colSpan: cell.colSpan,
+          justify: getComputedStyle(cell).justifyContent,
+          labelDisplay: window.innerWidth <= 620 ? getComputedStyle(cell, '::before').display : null,
+        };
+      }`);
+      assert.equal(empty.colSpan, 4, "the state row spans the four quarantine columns");
+      if (viewport.mobile) {
+        assert.equal(empty.justify, "flex-start", "the empty message is not pushed to the right");
+        assert.equal(empty.labelDisplay, "none", "the empty message has no phantom label box");
+      }
     }
     for (const viewport of [{ width: 1280, mobile: false }, { width: 375, mobile: true }]) {
       await send("Emulation.setDeviceMetricsOverride", {

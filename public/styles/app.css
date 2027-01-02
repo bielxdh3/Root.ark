@@ -564,8 +564,8 @@ img { max-width: 100%; }
   .data-table td::before { max-width: 38%; color: var(--text-soft); content: attr(data-label); font-size: 9px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; }
   .data-table td:first-child { justify-content: flex-start; }
   .data-table td:first-child::before { display: none; }
-  .quarantine-table td:first-child { justify-content: space-between; }
-  .quarantine-table td:first-child::before { display: block; }
+  .quarantine-table td[data-label]:first-child { justify-content: space-between; }
+  .quarantine-table td[data-label]:first-child::before { display: block; }
   .data-table .row-actions { justify-content: flex-end; }
   .audit-table tbody { grid-template-columns: minmax(0, 1fr); min-width: 0; }
   .audit-table tbody tr, .audit-table td { min-width: 0; }

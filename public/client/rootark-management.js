@@ -267,9 +267,9 @@
       }
     }
     async function loadQuarantine() {
-      quarantineBody.innerHTML = tableState(5, "Carregando quarentena…", "loading");
+      quarantineBody.innerHTML = tableState(4, "Carregando quarentena…", "loading");
       try { quarantine = asArray(await api.get("/quarantine")); renderQuarantine(); }
-      catch (error) { quarantine = []; quarantineBody.innerHTML = tableState(5, publicError(error, "Não foi possível carregar a quarentena."), "error"); }
+      catch (error) { quarantine = []; quarantineBody.innerHTML = tableState(4, publicError(error, "Não foi possível carregar a quarentena."), "error"); }
     }
     async function loadFolders() {
       folderSelect.innerHTML = '<option value=""></option>';
