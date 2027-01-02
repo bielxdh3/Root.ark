@@ -29,6 +29,22 @@ const page = `<!doctype html>
   </body>
 </html>`;
 
+const workspacePage = `<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="/styles/app.css">
+  </head>
+  <body data-rootark-view="workspace">
+    <div id="app-root"></div>
+    <script>window.WebSocket = undefined;</script>
+    <script src="/client/rootark-ui.js"></script>
+    <script src="/__issue-472-api.js"></script>
+    <script src="/client/rootark-workspace.js"></script>
+  </body>
+</html>`;
+
 const apiSource = `(() => {
   const defaults = {
     recoveryRetentionMs: 24 * 60 * 60 * 1000,
@@ -43,24 +59,25 @@ const apiSource = `(() => {
     burstWindowMs: 60 * 1000,
   };
   const admin = { username: "root-admin", role: "admin", permissions: { manageUsers: true } };
+  const uploader = { username: "alice", role: "user", permissions: { listFiles: true, upload: true } };
+  const adminQuarantine = [
+    { id: "q-browser", reason: "suspicious_extension", size: 2048, timestamp: "2026-01-01T12:00:00.000Z", originalFilename: "secret-leak.exe", uploader: "alice", folderId: "fa-secret" },
+    { id: "q-unknown", reason: "unrecognized_internal_reason", size: 1, timestamp: "2026-01-01T12:01:00.000Z" },
+  ];
+  const uploaderQuarantine = [
+    { id: "q-own", reason: "suspicious_extension", size: 2048, timestamp: "2026-01-01T12:00:00.000Z", originalFilename: "held-file.exe", uploader: "alice", folderId: "folder-private" },
+    { id: "q-own-unknown", reason: "unrecognized_internal_reason", size: 1, timestamp: "2026-01-01T12:01:00.000Z", originalFilename: "unknown-reason.bin", uploader: "alice", folderId: "folder-private" },
+  ];
   window.__issue472Calls = [];
   window.RootarkApi = {
     query(route, params) { return route + "?" + new URLSearchParams(params).toString(); },
     async get(route) {
-      if (route === "/auth/me") return admin;
+      const workspace = document.body.dataset.rootarkView === "workspace";
+      if (route === "/auth/me") return workspace ? uploader : admin;
       if (route === "/users") return [admin];
-      if (route === "/groups" || route === "/folders" || route === "/list") return [];
-      if (route === "/quarantine") {
-        return [{
-          id: "q-browser",
-          reason: "suspicious_extension",
-          size: 2048,
-          timestamp: "2026-01-01T12:00:00.000Z",
-          originalFilename: "secret-leak.exe",
-          uploader: "alice",
-          folderId: "fa-secret",
-        }];
-      }
+      if (route === "/groups") return [];
+      if (route === "/folders") return workspace ? [{ id: "root", name: "Arquivos", isRoot: true, canEdit: true }] : [];
+      if (route === "/quarantine") return workspace ? uploaderQuarantine : adminQuarantine;
       if (route === "/admin/sync-recovery") {
         return { ...defaults, defaults: { ...defaults }, minimums: { ...minimums } };
       }
@@ -94,7 +111,7 @@ function readDebugPort(profile) {
   return Number.isInteger(port) && port > 0 ? port : null;
 }
 
-test("real Edge verifies issue #472 admin quarantine view hides identity at 1280 and 375 px", {
+test("real Edge verifies issue #472 quarantine views at 1280 and 375 px", {
   skip: process.platform !== "win32",
   timeout: 120_000,
 }, async (t) => {
@@ -106,6 +123,11 @@ test("real Edge verifies issue #472 admin quarantine view hides identity at 1280
     if (url.pathname === "/") {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       response.end(page);
+      return;
+    }
+    if (url.pathname === "/workspace") {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(workspacePage);
       return;
     }
     if (url.pathname === "/__issue-472-api.js") {
@@ -244,6 +266,7 @@ test("real Edge verifies issue #472 admin quarantine view hides identity at 1280
         return {
           headers: section ? Array.from(section.querySelectorAll('thead th')).map((th) => th.textContent.trim()) : [],
           rows: rows.map((row) => row.textContent.replace(/\\s+/g, ' ').trim()),
+          reasons: rows.map((row) => row.querySelector('td')?.textContent.trim() || ''),
           adminText: this.querySelector('#admin-view')?.textContent || '',
           headingParagraphs: this.querySelectorAll('#admin-view .section-heading p').length,
           visibleParagraphs: Array.from(this.querySelectorAll('#admin-view p')).filter(visible)
@@ -256,8 +279,10 @@ test("real Edge verifies issue #472 admin quarantine view hides identity at 1280
       assert.equal(state.membersLabel, "Membros (separados por vírgula)", "members field states the required format");
       assert.deepEqual(state.headers, ["Status", "Motivo", "Data", "Tamanho", "Ações"],
         "quarantine headers carry no uploader or filename column");
-      assert.equal(state.rows.length, 1);
-      assert.match(state.rows[0], /Em quarentena.*suspicious_extension.*Excluir$/);
+      assert.equal(state.rows.length, 2);
+      assert.deepEqual(state.reasons, ["Extensão bloqueada", ""], "known reason is translated and unknown code is blank");
+      assert.match(state.rows[0], /Em quarentena.*Extensão bloqueada.*Excluir$/);
+      assert.doesNotMatch(state.rows.join(" "), /suspicious_extension|unrecognized_internal_reason/);
       assert.doesNotMatch(state.rows[0], /secret-leak|alice|fa-secret/);
       assert.doesNotMatch(state.adminText, /secret-leak|alice|fa-secret/);
       assert.doesNotMatch(state.adminText,
@@ -290,9 +315,42 @@ test("real Edge verifies issue #472 admin quarantine view hides identity at 1280
       await waitFor(() => evaluate('window.__issue472Calls.includes("/quarantine/q-browser")'), `${viewport.width}px delete quarantine request`);
       await waitFor(() => evaluate('document.querySelector("#app-dialog")?.open === false'), "delete dialog close");
     }
-    assert.deepEqual(pageErrors, [], "the real admin page has no browser exceptions");
+    for (const viewport of [{ width: 1280, mobile: false }, { width: 375, mobile: true }]) {
+      await send("Emulation.setDeviceMetricsOverride", {
+        width: viewport.width, height: 1200, deviceScaleFactor: 1, mobile: viewport.mobile,
+        screenWidth: viewport.width, screenHeight: 1200,
+      });
+      await send("Page.navigate", { url: `${origin}/workspace` });
+      await waitFor(() => evaluate('Boolean(document.querySelector("#quarantine-section tbody tr td[data-label=Motivo]"))'),
+        `${viewport.width}px uploader quarantine section`);
+      await bindDocument();
+      await evaluate("document.fonts.ready.then(() => true)");
+      await callDocument("function() { this.querySelector('#quarantine-section')?.scrollIntoView({ block: 'start' }); }");
+      await waitFor(() => evaluate('(() => { const rect = document.querySelector("#quarantine-section")?.getBoundingClientRect(); return Boolean(rect && rect.top >= 0 && rect.bottom <= window.innerHeight); })()'),
+        `${viewport.width}px full uploader quarantine capture`);
+      const state = await callDocument(`function() {
+        const section = this.querySelector('#quarantine-section');
+        const rect = section?.getBoundingClientRect();
+        return {
+          headers: section ? Array.from(section.querySelectorAll('thead th')).map((th) => th.textContent.trim()) : [],
+          reasons: section ? Array.from(section.querySelectorAll('tbody td[data-label="Motivo"]')).map((cell) => cell.textContent.trim()) : [],
+          names: section ? Array.from(section.querySelectorAll('tbody td[data-label="Nome"]')).map((cell) => cell.textContent.trim()) : [],
+          fullyVisible: Boolean(rect && rect.top >= 0 && rect.bottom <= window.innerHeight),
+          dialogOpen: Boolean(this.querySelector('dialog[open]')),
+          fits: this.documentElement.scrollWidth <= window.innerWidth,
+        };
+      }`);
+      assert.deepEqual(state.headers, ["Nome", "Motivo", "Data", "Tamanho"]);
+      assert.deepEqual(state.reasons, ["Extensão bloqueada", ""], "unknown reason code is omitted from the uploader view");
+      assert.deepEqual(state.names, ["held-file.exe", "unknown-reason.bin"]);
+      assert.equal(state.fullyVisible, true, `uploader quarantine section is fully visible at ${viewport.width}px`);
+      assert.equal(state.dialogOpen, false, `uploader quarantine capture has no dialog at ${viewport.width}px`);
+      assert.equal(state.fits, true, `uploader quarantine section fits the ${viewport.width}px viewport`);
+      await capture(`workspace-quarantine-${viewport.width}.png`);
+    }
+    assert.deepEqual(pageErrors, [], "the real admin and uploader pages have no browser exceptions");
     const screenshots = fs.readdirSync(screenshotDirectory).filter((name) => name.endsWith(".png"));
-    assert.equal(screenshots.length, 4, "desktop and 375px quarantine and dialog states are captured");
+    assert.equal(screenshots.length, 6, "desktop and 375px admin, dialog, and uploader quarantine sections are captured");
   } catch (error) {
     t.diagnostic("ISSUE472_ADMIN_QUARANTINE_UI_STAGE_V1 failed");
     throw error;

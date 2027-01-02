@@ -8,6 +8,19 @@ const vm = require("node:vm");
 const test = require("node:test");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "public", "client", "rootark-workspace.js"), "utf8");
+const uiSource = fs.readFileSync(path.join(__dirname, "..", "public", "client", "rootark-ui.js"), "utf8");
+
+function loadQuarantineReasonFormatter() {
+  const context = {
+    document: { addEventListener() {}, documentElement: { dataset: {} } },
+    localStorage: { getItem: () => null },
+    window: {},
+  };
+  vm.runInNewContext(uiSource, context);
+  return context.window.RootarkUI.formatQuarantineReason;
+}
+
+const formatQuarantineReason = loadQuarantineReasonFormatter();
 
 async function renderWorkspace(user, quarantineItems) {
   let rendered = "";
@@ -34,6 +47,7 @@ async function renderWorkspace(user, quarantineItems) {
         escape: (value) => String(value || ""),
         formatBytes: (value) => `${value} B`,
         formatDate: (value) => `data:${value}`,
+        formatQuarantineReason,
         getSession: async () => user,
         mount: ({ content }) => { rendered = content; },
         toast() {},
@@ -53,10 +67,18 @@ test("issue #472: a regular uploader without manageUsers sees their own held ite
   const section = rendered.match(/<section class="panel" id="quarantine-section">[\s\S]*?<\/section>/)?.[0] || "";
   assert.match(section, /<th scope="col">Nome<\/th><th scope="col">Motivo<\/th><th scope="col">Data<\/th><th scope="col">Tamanho<\/th>/);
   assert.match(section, /<td data-label="Nome">bloqueado\.exe<\/td>/);
-  assert.match(section, /<td data-label="Motivo">suspicious_extension<\/td>/);
+  assert.match(section, /<td data-label="Motivo">Extensão bloqueada<\/td>/);
   assert.match(section, /<td data-label="Data">data:2026-12-31T12:00:00\.000Z<\/td>/);
   assert.match(section, /<td data-label="Tamanho">2048 B<\/td>/);
   assert.doesNotMatch(section, /fa-secret|scanResult|suspicious<\/td>/);
+});
+
+test("issue #472: known quarantine reasons are readable and unknown codes stay hidden", () => {
+  assert.equal(formatQuarantineReason("suspicious_extension"), "Extensão bloqueada");
+  assert.equal(formatQuarantineReason("clamav_infected"), "Arquivo infectado");
+  assert.equal(formatQuarantineReason("scan_failed_fail_closed"), "Falha na verificação");
+  assert.equal(formatQuarantineReason("blocked"), "Bloqueado");
+  assert.equal(formatQuarantineReason("unrecognized_internal_reason"), "");
 });
 
 test("issue #472: the workspace quarantine section shows only the signed-in uploader's full items", async () => {
@@ -66,5 +88,6 @@ test("issue #472: the workspace quarantine section shows only the signed-in uplo
   const section = rendered.match(/<section class="panel" id="quarantine-section">[\s\S]*?<\/section>/)?.[0] || "";
   assert.match(section, /meu-arquivo\.exe/);
   assert.doesNotMatch(section, /other_account_reason/);
+  assert.match(section, /<td data-label="Motivo"><\/td>/, "an unknown reason code is not displayed");
   assert.equal((section.match(/<tr>/g) || []).length, 2, "one header row and one own item row");
 });

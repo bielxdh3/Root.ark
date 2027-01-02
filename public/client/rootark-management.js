@@ -224,7 +224,7 @@
     }
     function renderQuarantine() {
       if (!quarantine.length) { quarantineBody.innerHTML = tableState(5, "Nenhum item em quarentena.", "empty"); return; }
-      quarantineBody.innerHTML = quarantine.map((item, index) => `<tr><th scope="row">Em quarentena</th><td>${esc(item.reason || "Bloqueado")}</td><td>${esc(ui.formatDate(item.timestamp))}</td><td>${esc(ui.formatBytes(item.size))}</td><td><button type="button" class="button button-danger button-small" data-action="delete-quarantine" data-quarantine-index="${index}">Excluir</button></td></tr>`).join("");
+      quarantineBody.innerHTML = quarantine.map((item, index) => `<tr><th scope="row">Em quarentena</th><td>${esc(ui.formatQuarantineReason(item.reason))}</td><td>${esc(ui.formatDate(item.timestamp))}</td><td>${esc(ui.formatBytes(item.size))}</td><td><button type="button" class="button button-danger button-small" data-action="delete-quarantine" data-quarantine-index="${index}">Excluir</button></td></tr>`).join("");
     }
     function renderAccessUsers(message, kind) {
       if (message) {
