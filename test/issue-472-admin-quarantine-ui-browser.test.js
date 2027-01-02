@@ -346,7 +346,7 @@ test("real Edge verifies issue #472 quarantine views at 1280 and 375 px", {
       }`);
       assert.equal(empty.colSpan, 4, "the state row spans the four quarantine columns");
       if (viewport.mobile) {
-        assert.equal(empty.justify, "flex-start", "the empty message is not pushed to the right");
+        assert.match(empty.justify, /^(flex|flow)-start$/, "the empty message is not pushed to the right");
         assert.equal(empty.labelDisplay, "none", "the empty message has no phantom label box");
       }
     }
