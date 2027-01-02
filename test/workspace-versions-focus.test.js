@@ -290,6 +290,7 @@ test("workspace version and upload flows preserve state and explain upload retri
     escape: (value) => String(value || ""),
     formatBytes: () => "0 B",
     formatDate: () => "",
+    formatQuarantineReason: (reason) => reason === "suspicious_extension" ? "Extensão bloqueada" : "",
     getSession: async () => ({ username: "tester", role: "user", permissions: { listFiles: true, upload: true } }),
     mount({ content, toolbar }) {
       const pendingIdIndex = content.indexOf('id="pending-section"');
@@ -529,7 +530,8 @@ test("workspace version and upload flows preserve state and explain upload retri
     "a quarantined upload must not invite resending the held file");
   assert.match(quarantineInsertedMarkup, /id="quarantine-section"/);
   assert.match(quarantineInsertedMarkup, /blocked\.exe/);
-  assert.match(quarantineInsertedMarkup, /suspicious_extension/);
+  assert.match(quarantineInsertedMarkup, /Extensão bloqueada/);
+  assert.doesNotMatch(quarantineInsertedMarkup, /suspicious_extension/);
   quarantineItems = [];
 
   const responseLostFile = { name: "accepted-response-lost.txt", size: 10 };

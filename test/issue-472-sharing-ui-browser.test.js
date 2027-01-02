@@ -333,7 +333,8 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
       assert.deepEqual(ownQuarantine.headers, ["Nome", "Motivo", "Data", "Tamanho"],
         "a regular uploader sees their own held item with name, reason, date and size");
       assert.match(ownQuarantine.text, /bloqueado\.exe/);
-      assert.match(ownQuarantine.text, /suspicious_extension/);
+      assert.match(ownQuarantine.text, /Extensão bloqueada/);
+      assert.doesNotMatch(ownQuarantine.text, /suspicious_extension/);
       assert.ok(ownQuarantine.text.includes(ownQuarantine.expectedSize), "the own quarantine item shows its size");
       assert.ok(ownQuarantine.text.includes(ownQuarantine.expectedDate), "the own quarantine item shows its date");
       assert.equal(ownQuarantine.fits, true, `the workspace quarantine view fits the ${viewport.width}px viewport`);
