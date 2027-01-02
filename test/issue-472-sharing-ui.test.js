@@ -34,6 +34,20 @@ test("issue #472: approver UI renders opaque pending items without filenames or 
   assert.match(source, /\/pending\/" \+ encodeURIComponent\(approvalId\)/);
 });
 
+test("issue #472: a quarantined upload rejection tells the uploader the item is held", () => {
+  const source = read("rootark-workspace.js");
+  assert.match(source, /error\.payload\s*&&\s*error\.payload\.quarantine/);
+  assert.match(source, /O arquivo foi mantido em quarentena\./);
+  assert.match(source, /O arquivo retido não precisa ser reenviado\./);
+  assert.match(source, /selecione somente os arquivos ainda não processados que não aparecem na lista/);
+});
+
+test("issue #472: the members field states the required comma-separated format", () => {
+  const source = read("rootark-management.js");
+  assert.match(source, /<label for="new-group-members">Membros \(separados por vírgula\)<\/label>/);
+  assert.doesNotMatch(source, /Separe os nomes/);
+});
+
 test("issue #472: bulk trash copy states that only accessible items are deleted", () => {
   const source = read("rootark-workspace.js");
   assert.match(source, /Todos os itens da lixeira que voc\\u00ea pode acessar ser\\u00e3o exclu\\u00eddos permanentemente/);

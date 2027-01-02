@@ -369,6 +369,18 @@ test("suspicious executable extensions remain quarantined when development scann
   const items = quarantine(harness.dir).items;
 
   for (const response of [simple, chunked, webDav]) assert.equal(response.status, 415, response.body);
+  for (const response of [simple, chunked]) {
+    const notice = JSON.parse(response.body).quarantine;
+    assert.deepEqual(Object.keys(notice).sort(), ["id", "reason", "size", "timestamp"],
+      "simple and chunked rejection responses notify the uploader with safe quarantine fields");
+    assert.equal(notice.reason, "suspicious_extension");
+    assert.ok(items.some((item) => item.id === notice.id), "the notified id names the stored quarantine item");
+    assert.doesNotMatch(response.body, /disabled-scan-(?:multipart|chunked)/,
+      "the rejection notice does not echo the quarantined filename");
+  }
+  assert.match(webDav.body, /Item mantido em quarentena/,
+    "WebDAV rejection notifies the uploader that the item is held");
+  assert.doesNotMatch(webDav.body, /disabled-scan-webdav/);
   assert.deepEqual(pending(harness.dir), {});
   assert.equal(items.length, bytesByRoute.size);
   assert.ok(items.every((item) => item.reason === "suspicious_extension"));

@@ -69,6 +69,11 @@ const apiSource = `(() => {
         return { eligibleUsers: ["bob"], users: copy(state.account.users),
           groupIds: copy(state.account.groupIds), groups: [] };
       }
+      if (url.pathname === "/quarantine") {
+        return [{ id: "q-own", originalFilename: "bloqueado.exe", uploader: "alice", folderId: "root",
+          size: 2048, reason: "suspicious_extension", scanResult: { status: "suspicious" },
+          timestamp: "2026-12-31T12:00:00.000Z" }];
+      }
       return [];
     },
     async put(route, body) {
@@ -315,6 +320,24 @@ test("real Edge verifies issue #472 file, folder, and account sharing and revoca
         `${viewport.width}px workspace styles`);
       await bindDocument();
       await evaluate("document.fonts.ready.then(() => true)");
+      const ownQuarantine = await callDocument(`function() {
+        const section = this.querySelector('#quarantine-section');
+        return {
+          headers: section ? Array.from(section.querySelectorAll('thead th')).map((th) => th.textContent.trim()) : [],
+          text: section ? section.textContent.replace(/\\s+/g, ' ').trim() : '',
+          expectedSize: window.RootarkUI.formatBytes(2048),
+          expectedDate: window.RootarkUI.formatDate('2026-12-31T12:00:00.000Z'),
+          fits: this.documentElement.scrollWidth <= window.innerWidth,
+        };
+      }`);
+      assert.deepEqual(ownQuarantine.headers, ["Nome", "Motivo", "Data", "Tamanho"],
+        "a regular uploader sees their own held item with name, reason, date and size");
+      assert.match(ownQuarantine.text, /bloqueado\.exe/);
+      assert.match(ownQuarantine.text, /Extensão bloqueada/);
+      assert.doesNotMatch(ownQuarantine.text, /suspicious_extension/);
+      assert.ok(ownQuarantine.text.includes(ownQuarantine.expectedSize), "the own quarantine item shows its size");
+      assert.ok(ownQuarantine.text.includes(ownQuarantine.expectedDate), "the own quarantine item shows its date");
+      assert.equal(ownQuarantine.fits, true, `the workspace quarantine view fits the ${viewport.width}px viewport`);
       await exerciseAccess("file", viewport.width, '[data-action="file-access"]', "/file-access");
       await exerciseAccess("folder", viewport.width, '[data-action="folder-access"][data-id="folder-1"]', "/folders/folder-1/access");
       await exerciseAccess("account", viewport.width, '[data-action="account-access"]', "/account-access");

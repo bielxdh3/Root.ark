@@ -11,6 +11,12 @@
     { key: "backups", label: "Backups", href: "/backups.html", permission: "manageBackups", section: "administration" },
     { key: "admin", label: "Administração", href: "/admin.html", permission: "manageUsers", section: "administration" },
   ];
+  const QUARANTINE_REASON_LABELS = Object.freeze({
+    blocked: "Bloqueado",
+    suspicious_extension: "Extensão bloqueada",
+    clamav_infected: "Arquivo infectado",
+    scan_failed_fail_closed: "Falha na verificação",
+  });
   const MOBILE_NAV_QUERY = "(max-width: 860px)";
   let navResizeListenerAttached = false;
 
@@ -90,6 +96,11 @@
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return "—";
     return new Intl.DateTimeFormat("pt-BR", options || { dateStyle: "medium", timeStyle: "short" }).format(date);
+  }
+
+  function formatQuarantineReason(reason) {
+    if (typeof reason !== "string") return "";
+    return Object.prototype.hasOwnProperty.call(QUARANTINE_REASON_LABELS, reason) ? QUARANTINE_REASON_LABELS[reason] : "";
   }
 
   function canSee(item, user) {
@@ -382,6 +393,7 @@
     escape,
     formatBytes,
     formatDate,
+    formatQuarantineReason,
     roleLabel,
     mount,
     toast,

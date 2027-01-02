@@ -10,6 +10,7 @@
     folderId: null,
     files: [],
     pending: [],
+    quarantine: [],
     history: [],
     trash: [],
     canManageTrash: false,
@@ -251,6 +252,17 @@
     return '<div class="table-wrap"><table class="data-table"><thead><tr><th>Nome</th><th>Tamanho</th><th>Responsável</th><th>Atualizado</th><th><span class="visually-hidden">Ações</span></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   }
 
+  function isOwnQuarantine(item) { return Boolean(item && state.user && item.uploader === state.user.username && item.originalFilename); }
+
+  function quarantineSection() {
+    if (!state.quarantine.length) return "";
+    const rows = state.quarantine.map((item) => {
+      const reason = ui.formatQuarantineReason(item.reason);
+      return '<tr><td data-label="Nome">' + esc(item.originalFilename) + '</td><td' + (reason ? ' data-label="Motivo"' : '') + '>' + esc(reason) + '</td><td data-label="Data">' + esc(date(item.timestamp)) + '</td><td data-label="Tamanho">' + esc(ui.formatBytes(item.size)) + '</td></tr>';
+    }).join("");
+    return '<section class="panel" id="quarantine-section"><div class="panel-heading"><div><h2 tabindex="-1">Em quarentena</h2></div><span class="count-pill">' + state.quarantine.length + '</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Nome</th><th scope="col">Motivo</th><th scope="col">Data</th><th scope="col">Tamanho</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
+  }
+
   function pendingSection() {
     if (!hasPermission("listPending") && !hasPermission("upload")) return "";
     const cards = state.pending.map((file) => {
@@ -288,7 +300,7 @@
 
   function filesPage() {
     const heading = state.search.scope === "all" ? "Resultados em todas as pastas" : (currentFolder() && currentFolder().name) || "Arquivos";
-    return folderControls() + searchForm() + protectedPanel() + renderUpload() + folderCards() + pendingSection() +
+    return folderControls() + searchForm() + protectedPanel() + renderUpload() + quarantineSection() + folderCards() + pendingSection() +
       '<section class="panel"><div class="panel-heading"><div><p class="eyebrow">ARQUIVOS APROVADOS</p><h2>' + esc(heading) + '</h2></div><span class="count-pill">' + state.files.length + '</span></div>' + filesTable() + '</section>' + versionsPanel();
   }
 
@@ -329,6 +341,24 @@
       state.folderId = defaultFolder ? defaultFolder.id : null;
     }
     return true;
+  }
+
+  async function refreshQuarantine() {
+    try {
+      const items = await api.get("/quarantine");
+      state.quarantine = Array.isArray(items) ? items.filter(isOwnQuarantine) : [];
+    } catch (error) {
+      if (permissionError(error)) throw error;
+      state.quarantine = [];
+    }
+    const panel = document.getElementById("quarantine-section");
+    if (state.quarantine.length) {
+      if (panel) panel.outerHTML = quarantineSection();
+      else {
+        const anchor = document.getElementById("pending-section") || document.getElementById("upload-panel");
+        if (anchor && typeof anchor.insertAdjacentHTML === "function") anchor.insertAdjacentHTML("afterend", quarantineSection());
+      }
+    } else if (panel) panel.remove();
   }
 
   async function refreshPendingFiles(folderId = state.folderId) {
@@ -382,12 +412,15 @@
           state.pending = [];
         }
       } else state.pending = [];
+      try { await refreshQuarantine(); }
+      catch (error) { if (permissionError(error)) throw error; state.quarantine = []; }
       state.versions = null;
     } catch (error) {
       if (permissionError(error)) return ui.redirectToLogin();
       state.error = error.message || "Não foi possível carregar os arquivos.";
       state.files = [];
       state.pending = [];
+      state.quarantine = [];
     } finally {
       state.loading = false;
       render();
@@ -1092,6 +1125,7 @@
     const independentPickerFiles = filesOverride ? Array.from(document.getElementById("upload-files")?.files || []) : [];
     const progress = document.getElementById("upload-progress");
     const acceptedFiles = [];
+    let currentFileIndex = 0;
     uploadInProgress = true;
     const toolbarUploadButton = root.querySelector('[data-action="focus-upload"]');
     if (toolbarUploadButton) toolbarUploadButton.disabled = true;
@@ -1102,6 +1136,7 @@
       progress.hidden = false;
       formElement.querySelector('button[type="submit"]').disabled = true;
       for (let i = 0; i < files.length; i += 1) {
+        currentFileIndex = i;
         const file = files[i];
         progress.textContent = "Enviando " + file.name + " (" + (i + 1) + "/" + files.length + ")…";
         if (file.size >= CHUNK_THRESHOLD) await uploadChunked(file, settings, versionComment, uploadFolderId, (percent) => { progress.textContent = "Enviando " + file.name + " — " + percent + "%"; });
@@ -1135,9 +1170,27 @@
         pendingRefreshFailed = true;
         if (permissionError(refreshError)) ui.redirectToLogin();
       }
-      const detail = !error.message || error.message === "Não foi possível concluir a solicitação."
+      let detail = !error.message || error.message === "Não foi possível concluir a solicitação."
         ? "Falha no envio."
         : error.message;
+      const quarantined = Boolean(error && error.payload && error.payload.quarantine);
+      if (quarantined) {
+        detail += " O arquivo foi mantido em quarentena.";
+        try { await refreshQuarantine(); }
+        catch (refreshError) { if (permissionError(refreshError)) ui.redirectToLogin(); }
+      }
+      const unprocessedFiles = Math.max(files.length - currentFileIndex - 1, 0);
+      const heldGuidance = " O arquivo retido não precisa ser reenviado.";
+      const remainingOnlyGuidance = pendingRefreshFailed
+        ? " A lista de pendências não pôde ser atualizada; atualize a tela e confira a lista antes de reenviar os arquivos ainda não processados."
+        : filesOverride
+          ? " Confira as pendências atualizadas e arraste somente os arquivos ainda não processados que não aparecem na lista."
+          : " Confira as pendências atualizadas e selecione somente os arquivos ainda não processados que não aparecem na lista.";
+      const genericGuidance = pendingRefreshFailed
+        ? " A lista de pendências não pôde ser atualizada; atualize a tela e confira a lista antes de reenviar."
+        : filesOverride
+          ? " Confira as pendências atualizadas e arraste somente os arquivos restantes que não aparecem na lista."
+          : " Confira as pendências atualizadas e selecione somente os arquivos restantes que não aparecem na lista.";
       let nextStep;
       if (acceptedFiles.length) {
         const fileSummary = acceptedFiles.length === 1
@@ -1148,12 +1201,12 @@
         const inputSelectionStatus = filesOverride
           ? input && input.files && input.files.length ? " A seleção independente do campo foi mantida." : ""
           : " A seleção do campo foi limpa para evitar duplicatas.";
-        const retryGuidance = pendingRefreshFailed
-          ? " A lista de pendências não pôde ser atualizada; atualize a tela e confira a lista antes de reenviar."
-          : filesOverride
-            ? " Confira as pendências atualizadas e arraste somente os arquivos restantes que não aparecem na lista."
-            : " Confira as pendências atualizadas e selecione somente os arquivos restantes que não aparecem na lista.";
+        const retryGuidance = quarantined
+          ? (unprocessedFiles > 0 ? heldGuidance + remainingOnlyGuidance : pendingRefreshFailed ? " A lista de pendências não pôde ser atualizada; atualize a tela e confira a lista." : "")
+          : genericGuidance;
         nextStep = fileSummary + inputSelectionStatus + retryGuidance;
+      } else if (quarantined) {
+        nextStep = (filesOverride ? "" : " A seleção foi mantida.") + heldGuidance + (unprocessedFiles > 0 ? remainingOnlyGuidance : pendingRefreshFailed ? " A lista de pendências não pôde ser atualizada; atualize a tela e confira a lista." : "");
       } else {
         nextStep = filesOverride
           ? " Confira as pendências atualizadas e reenvie somente os arquivos que não aparecem na lista."

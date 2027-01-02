@@ -5894,13 +5894,20 @@ function quarantineUploadedFile(req, options) {
   saveQuarantine(entries);
 
   auditLog("upload.quarantined", getAuditActor(req), { type: "quarantine", id: item.id }, "quarantined", "success", {
-    filename: originalFilename,
-    folderId,
     reason: item.reason,
     result: item.scanResult?.status || "blocked",
   });
 
   return item;
+}
+
+function quarantineNotice(item) {
+  return {
+    id: item.id,
+    reason: item.reason,
+    size: item.size,
+    timestamp: item.timestamp,
+  };
 }
 
 async function scanUploadBeforePending(req, options) {
@@ -5959,6 +5966,7 @@ async function scanUploadBeforePending(req, options) {
         folderId,
         provider: "clamav",
         virus: scanResult.virus,
+        reason: "clamav_infected",
       });
       const quarantine = quarantineUploadedFile(req, {
         ...options,
@@ -5988,6 +5996,7 @@ async function scanUploadBeforePending(req, options) {
       folderId,
       provider: "clamav",
       failClosed: UPLOAD_FAIL_CLOSED,
+      reason: UPLOAD_FAIL_CLOSED ? "scan_failed_fail_closed" : "scan_failed",
       error: error.message,
     });
 
@@ -6897,9 +6906,32 @@ function findSuspiciousIPs(logs) {
 
 const AUDIT_FILE_TARGETS = new Set(["file", "folder", "trash", "webdav", "quarantine"]);
 const AUDIT_NAME_DETAILS = ["fileName", "filename", "originalFileName", "originalName", "folderName", "name", "oldName", "newName", "from", "to", "path"];
+const PRIVATE_ACCOUNT = "conta privada";
+const AUDIT_QUARANTINE_SAFE_DETAILS = new Set(["reason", "result", "failClosed", "provider"]);
+
+function isQuarantineAuditLog(log) {
+  if (log.target?.type === "quarantine") return true;
+  if (log.eventType === "upload.scan.suspicious" || log.eventType === "upload.scan.infected") return true;
+  return log.eventType === "upload.scan.failed" && log.details?.failClosed === true;
+}
 
 function redactAuditLog(log, viewer) {
-  if (log.actor?.username === viewer || !AUDIT_FILE_TARGETS.has(log.target?.type)) return log;
+  const isSelf = Boolean(viewer) && log.actor?.username === viewer;
+  if (isQuarantineAuditLog(log)) {
+    const uploaderEvent = log.eventType !== "quarantine.deleted";
+    if (isSelf && uploaderEvent) return log;
+    const details = Object.fromEntries(Object.entries(log.details || {})
+      .filter(([key]) => AUDIT_QUARANTINE_SAFE_DETAILS.has(key)));
+    return {
+      ...log,
+      ...(uploaderEvent ? {
+        actor: log.actor ? { username: PRIVATE_ACCOUNT } : log.actor,
+      } : {}),
+      target: log.target ? { ...log.target, id: PRIVATE_NAME } : log.target,
+      details,
+    };
+  }
+  if (isSelf || !AUDIT_FILE_TARGETS.has(log.target?.type)) return log;
   const details = Object.fromEntries(Object.entries(log.details || {}).filter(([key]) => !AUDIT_NAME_DETAILS.includes(key)));
   return { ...log, target: { ...log.target, id: PRIVATE_NAME }, details };
 }
@@ -6915,7 +6947,9 @@ function getFilteredAuditLogs(query = {}, viewer = null) {
   if (startDate) logs = logs.filter((log) => new Date(log.timestamp) >= new Date(startDate));
   if (endDate) logs = logs.filter((log) => new Date(log.timestamp) <= new Date(`${endDate}T23:59:59.999Z`));
 
-  return logs.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).map((log) => redactAuditLog(log, viewer));
+  return logs.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+    .map((log) => redactAuditLog(log, viewer))
+    .filter((log) => !username || log.actor?.username === username);
 }
 
 function csvCell(value) {
@@ -8029,18 +8063,32 @@ function requireQuarantineAccess(req, res, next) {
   next();
 }
 
-app.get("/quarantine", quarantineListRateLimit, authenticate, requireQuarantineAccess, (req, res) => {
+app.get("/quarantine", quarantineListRateLimit, authenticate, (req, res) => {
   const entries = loadQuarantine();
-  res.json(entries.items.map((item) => ({
-    id: item.id,
-    originalFilename: item.uploader === req.user.username ? item.originalFilename : PRIVATE_NAME,
-    uploader: item.uploader,
-    folderId: item.folderId,
-    size: item.size,
-    reason: item.reason,
-    scanResult: item.scanResult,
-    timestamp: item.timestamp,
-  })));
+  const accountStart = loadAccountStarts()[String(req.user?.username || "").trim()];
+  const items = [];
+  for (const item of entries.items) {
+    if (item.uploader === req.user.username && !(item.timestamp < accountStart)) {
+      items.push({
+        id: item.id,
+        originalFilename: item.originalFilename,
+        uploader: item.uploader,
+        folderId: item.folderId,
+        size: item.size,
+        reason: item.reason,
+        scanResult: item.scanResult,
+        timestamp: item.timestamp,
+      });
+    } else if (canManageAccess(req)) {
+      items.push({
+        id: item.id,
+        reason: item.reason,
+        size: item.size,
+        timestamp: item.timestamp,
+      });
+    }
+  }
+  res.json(items);
 });
 
 app.delete("/quarantine/:id", quarantineDeleteRateLimit, authenticate, requireQuarantineAccess, (req, res) => {
@@ -8057,8 +8105,6 @@ app.delete("/quarantine/:id", quarantineDeleteRateLimit, authenticate, requireQu
   fs.rmSync(quarantinePath, { force: true });
   saveQuarantine({ items: entries.items.filter((entry) => entry.id !== id) });
   auditLog("quarantine.deleted", getAuditActor(req), { type: "quarantine", id }, "deleted", "success", {
-    filename: item.originalFilename,
-    folderId: item.folderId,
     reason: item.reason,
   });
   res.json({ message: "Arquivo removido da quarentena" });
@@ -11652,7 +11698,10 @@ app.post("/upload-chunk", authenticate, requirePermission("upload"), uploadChunk
     if (!scan.allowed) {
       fs.rmSync(stagedPath, { force: true });
       removeChunkSessionAndReleaseQuota(sessionDir, folderId, uploadId);
-      return res.status(scan.status || 400).json({ error: scan.error || "Upload bloqueado por seguranca" });
+      return res.status(scan.status || 400).json({
+        error: scan.error || "Upload bloqueado por seguranca",
+        ...(scan.quarantine ? { quarantine: quarantineNotice(scan.quarantine) } : {}),
+      });
     }
 
     let encryptionMetadata = null;
@@ -11863,7 +11912,12 @@ const finalizeSimpleUpload = async (req, res) => {
         size: req.file.size,
       });
       if (!scan.allowed) {
-        payload = { rejected: true, status: scan.status || 400, error: scan.error || "Upload bloqueado por seguranca" };
+        payload = {
+          rejected: true,
+          status: scan.status || 400,
+          error: scan.error || "Upload bloqueado por seguranca",
+          ...(scan.quarantine ? { quarantine: quarantineNotice(scan.quarantine) } : {}),
+        };
         return;
       }
 
@@ -11923,6 +11977,7 @@ const finalizeSimpleUpload = async (req, res) => {
     return res.status(payload.status).json({
       error: payload.error,
       ...(payload.code ? { code: payload.code } : {}),
+      ...(payload.quarantine ? { quarantine: payload.quarantine } : {}),
     });
   }
   processCloudTempMutationAfterLifecycle(folderId, fileName);
@@ -12440,7 +12495,11 @@ async function handleWebDavPut(req, res, segments) {
         size: written,
       });
       if (!scan.allowed) {
-        scanFailure = { status: scan.status || 400, error: scan.error || "Upload bloqueado por seguranca" };
+        scanFailure = {
+          status: scan.status || 400,
+          error: scan.error || "Upload bloqueado por seguranca",
+          quarantine: scan.quarantine,
+        };
         return;
       }
       if (!refreshAuthenticatedUser(req, res)) return;
@@ -12464,7 +12523,8 @@ async function handleWebDavPut(req, res, segments) {
     }
     if (scanFailure) {
       fs.rmSync(incomingPath, { force: true });
-      return res.status(scanFailure.status).send(scanFailure.error);
+      const notice = scanFailure.quarantine ? " Item mantido em quarentena." : "";
+      return res.status(scanFailure.status).send(scanFailure.error + notice);
     }
     processCloudTempMutationAfterLifecycle(target.folder.id, finalFileName);
 

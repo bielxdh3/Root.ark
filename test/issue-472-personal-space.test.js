@@ -402,6 +402,23 @@ test("issue #472: files are private until their owner shares them", { timeout: 1
     assert.ok([403, 404].includes((await second("POST", `/trash/${item.id}/restore`)).status));
   });
 
+  await t.test("a recreated name does not see quarantine from the account before it", async () => {
+    const create = () => admin("POST", "/users", { username: "eve", password, permissions: { listFiles: true, upload: true, delete: true } });
+    assert.equal((await create()).status, 201);
+    const first = await signIn("eve");
+    const quarantinePath = path.join(directory, "data", "quarantine.json");
+    const quarantine = JSON.parse(fs.readFileSync(quarantinePath, "utf8"));
+    quarantine.items.push({ id: "q-eve", originalFilename: "eve-private.txt", uploader: "eve", folderId: "root",
+      size: 12, reason: "scan", timestamp: new Date().toISOString() });
+    fs.writeFileSync(quarantinePath, JSON.stringify(quarantine));
+    assert.match((await first("GET", "/quarantine")).text, /eve-private\.txt/);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal((await admin("DELETE", "/users/eve")).status, 200);
+    assert.equal((await create()).status, 201);
+    const recreated = await signIn("eve");
+    assert.deepEqual(JSON.parse((await recreated("GET", "/quarantine")).text), []);
+  });
+
   await t.test("only who may change sharing is offered it", async () => {
     assert.equal((await alice("PUT", "/account-access", { users: { bob: { read: true, edit: true } } })).status, 200);
     const flag = async (who) => JSON.parse((await who("GET", "/list")).text).find((file) => file.name === "alice.txt").canManageAccess;

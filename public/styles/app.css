@@ -338,6 +338,10 @@ img { max-width: 100%; }
 .field-row { display: grid; gap: 6px; }
 .field-row label, .field-label { color: var(--text); font-size: 12px; font-weight: 630; }
 .field-help { margin: -1px 0 0; color: var(--text-muted); font-size: 11px; }
+.permission-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.permission-fieldset legend { margin-bottom: 8px; padding: 0; color: var(--text); font-size: 12px; font-weight: 630; }
+.permission-fieldset + .toolbar { margin-top: 14px; }
+#admin-view .table-wrap { border: 0; border-radius: 0; }
 .field-error { color: var(--danger); font-size: 11px; }
 .checkbox-row { display: flex; align-items: flex-start; gap: 9px; color: var(--text-muted); font-size: 12px; }
 .checkbox-row input { width: 17px; height: 17px; margin: 1px 0 0; accent-color: var(--primary); }
@@ -560,6 +564,8 @@ img { max-width: 100%; }
   .data-table td::before { max-width: 38%; color: var(--text-soft); content: attr(data-label); font-size: 9px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; }
   .data-table td:first-child { justify-content: flex-start; }
   .data-table td:first-child::before { display: none; }
+  .quarantine-table td[data-label]:first-child { justify-content: space-between; }
+  .quarantine-table td[data-label]:first-child::before { display: block; }
   .data-table .row-actions { justify-content: flex-end; }
   .audit-table tbody { grid-template-columns: minmax(0, 1fr); min-width: 0; }
   .audit-table tbody tr, .audit-table td { min-width: 0; }
