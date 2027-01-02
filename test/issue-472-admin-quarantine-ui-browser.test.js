@@ -252,7 +252,7 @@ test("real Edge verifies issue #472 quarantine views at 1280 and 375 px", {
         screenWidth: viewport.width, screenHeight: 900,
       });
       await send("Page.navigate", { url: origin });
-      await waitFor(() => evaluate('Boolean(document.querySelector("link[rel=stylesheet]")?.sheet && document.querySelector("#quarantine-body tr th"))'),
+      await waitFor(() => evaluate('Boolean(document.querySelector("link[rel=stylesheet]")?.sheet && document.querySelector("#quarantine-body tr td[data-label=Motivo]"))'),
         `${viewport.width}px admin quarantine row`);
       await bindDocument();
       await evaluate("window.__issue472Calls = []; document.fonts.ready.then(() => true)");
@@ -263,10 +263,17 @@ test("real Edge verifies issue #472 quarantine views at 1280 and 375 px", {
         const section = this.querySelector('#quarantine-title')?.closest('section');
         const rows = Array.from(this.querySelectorAll('#quarantine-body tr'));
         const visible = (element) => element.getClientRects().length > 0 && !element.hidden;
+        const labels = (row) => Array.from(row.querySelectorAll('td[data-label]')).map((cell) => cell.dataset.label);
+        const visibleLabels = (row) => Array.from(row.querySelectorAll('td[data-label]')).filter((cell) => {
+          const pseudo = getComputedStyle(cell, '::before');
+          return pseudo.display !== 'none' && pseudo.content !== 'none' && pseudo.content !== 'normal';
+        }).map((cell) => cell.dataset.label);
         return {
           headers: section ? Array.from(section.querySelectorAll('thead th')).map((th) => th.textContent.trim()) : [],
           rows: rows.map((row) => row.textContent.replace(/\\s+/g, ' ').trim()),
           reasons: rows.map((row) => row.querySelector('td')?.textContent.trim() || ''),
+          rowLabels: rows.map(labels),
+          mobileLabels: window.innerWidth <= 620 ? rows.map(visibleLabels) : null,
           adminText: this.querySelector('#admin-view')?.textContent || '',
           headingParagraphs: this.querySelectorAll('#admin-view .section-heading p').length,
           visibleParagraphs: Array.from(this.querySelectorAll('#admin-view p')).filter(visible)
@@ -277,11 +284,20 @@ test("real Edge verifies issue #472 quarantine views at 1280 and 375 px", {
         };
       }`);
       assert.equal(state.membersLabel, "Membros (separados por vírgula)", "members field states the required format");
-      assert.deepEqual(state.headers, ["Status", "Motivo", "Data", "Tamanho", "Ações"],
+      assert.deepEqual(state.headers, ["Motivo", "Data", "Tamanho", "Ações"],
         "quarantine headers carry no uploader or filename column");
       assert.equal(state.rows.length, 2);
       assert.deepEqual(state.reasons, ["Extensão bloqueada", ""], "known reason is translated and unknown code is blank");
-      assert.match(state.rows[0], /Em quarentena.*Extensão bloqueada.*Excluir$/);
+      assert.deepEqual(state.rowLabels, [["Motivo", "Data", "Tamanho"], ["Data", "Tamanho"]],
+        "only populated quarantine values carry mobile labels");
+      if (viewport.mobile) {
+        assert.deepEqual(state.mobileLabels, [["Motivo", "Data", "Tamanho"], ["Data", "Tamanho"]],
+          "reason, date, and size labels are visible at 375px without an orphaned empty-reason label");
+      } else {
+        assert.equal(state.mobileLabels, null);
+      }
+      assert.match(state.rows[0], /Extensão bloqueada.*Excluir$/);
+      assert.doesNotMatch(state.rows.join(" "), /Em quarentena/, "rows do not repeat the section title as a status");
       assert.doesNotMatch(state.rows.join(" "), /suspicious_extension|unrecognized_internal_reason/);
       assert.doesNotMatch(state.rows[0], /secret-leak|alice|fa-secret/);
       assert.doesNotMatch(state.adminText, /secret-leak|alice|fa-secret/);
@@ -331,18 +347,37 @@ test("real Edge verifies issue #472 quarantine views at 1280 and 375 px", {
       const state = await callDocument(`function() {
         const section = this.querySelector('#quarantine-section');
         const rect = section?.getBoundingClientRect();
+        const rows = section ? Array.from(section.querySelectorAll('tbody tr')) : [];
+        const visibleLabels = (row) => Array.from(row.querySelectorAll('td[data-label]')).filter((cell) => {
+          const pseudo = getComputedStyle(cell, '::before');
+          return pseudo.display !== 'none' && pseudo.content !== 'none' && pseudo.content !== 'normal';
+        }).map((cell) => cell.dataset.label);
         return {
           headers: section ? Array.from(section.querySelectorAll('thead th')).map((th) => th.textContent.trim()) : [],
           reasons: section ? Array.from(section.querySelectorAll('tbody td[data-label="Motivo"]')).map((cell) => cell.textContent.trim()) : [],
           names: section ? Array.from(section.querySelectorAll('tbody td[data-label="Nome"]')).map((cell) => cell.textContent.trim()) : [],
+          rowLabels: rows.map((row) => Array.from(row.querySelectorAll('td[data-label]')).map((cell) => cell.dataset.label)),
+          mobileLabels: window.innerWidth <= 620 ? rows.map(visibleLabels) : null,
+          eyebrow: section?.querySelector('.eyebrow')?.textContent.trim() || '',
+          emptyReasonLabel: rows[1]?.cells[1]?.getAttribute('data-label') ?? null,
           fullyVisible: Boolean(rect && rect.top >= 0 && rect.bottom <= window.innerHeight),
           dialogOpen: Boolean(this.querySelector('dialog[open]')),
           fits: this.documentElement.scrollWidth <= window.innerWidth,
         };
       }`);
       assert.deepEqual(state.headers, ["Nome", "Motivo", "Data", "Tamanho"]);
-      assert.deepEqual(state.reasons, ["Extensão bloqueada", ""], "unknown reason code is omitted from the uploader view");
+      assert.deepEqual(state.reasons, ["Extensão bloqueada"], "unknown reason code is omitted from the uploader view");
       assert.deepEqual(state.names, ["held-file.exe", "unknown-reason.bin"]);
+      assert.deepEqual(state.rowLabels, [["Nome", "Motivo", "Data", "Tamanho"], ["Nome", "Data", "Tamanho"]],
+        "the workspace only labels populated values");
+      assert.equal(state.eyebrow, "", "the section title appears without a redundant overline");
+      assert.equal(state.emptyReasonLabel, null, "an unknown reason does not leave a mobile label without a value");
+      if (viewport.mobile) {
+        assert.deepEqual(state.mobileLabels, [["Motivo", "Data", "Tamanho"], ["Data", "Tamanho"]],
+          "reason, date, and size labels are visible at 375px without an orphaned empty-reason label");
+      } else {
+        assert.equal(state.mobileLabels, null);
+      }
       assert.equal(state.fullyVisible, true, `uploader quarantine section is fully visible at ${viewport.width}px`);
       assert.equal(state.dialogOpen, false, `uploader quarantine capture has no dialog at ${viewport.width}px`);
       assert.equal(state.fits, true, `uploader quarantine section fits the ${viewport.width}px viewport`);

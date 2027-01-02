@@ -88,6 +88,20 @@ test("issue #472: the workspace quarantine section shows only the signed-in uplo
   const section = rendered.match(/<section class="panel" id="quarantine-section">[\s\S]*?<\/section>/)?.[0] || "";
   assert.match(section, /meu-arquivo\.exe/);
   assert.doesNotMatch(section, /other_account_reason/);
-  assert.match(section, /<td data-label="Motivo"><\/td>/, "an unknown reason code is not displayed");
+  assert.match(section, /<td><\/td>/, "an unknown reason code does not leave an empty mobile label");
+  assert.doesNotMatch(section, /data-label="Motivo"[^>]*><\/td>/);
+  assert.doesNotMatch(section, /ENVIOS RETIDOS/);
   assert.equal((section.match(/<tr>/g) || []).length, 2, "one header row and one own item row");
+});
+
+test("issue #472: the workspace quarantine section omits its redundant overline", async () => {
+  const item = { id: "q-empty-reason", originalFilename: "unknown-reason.bin", uploader: "alice", folderId: "fa-secret", size: 1, reason: "unrecognized_internal_reason", timestamp: "2026-12-31T12:00:00.000Z" };
+  const { rendered } = await renderWorkspace({ username: "alice", role: "user", permissions: { listFiles: true, upload: true } }, [item]);
+  const section = rendered.match(/<section class="panel" id="quarantine-section">[\s\S]*?<\/section>/)?.[0] || "";
+  assert.match(section, /<h2 tabindex="-1">Em quarentena<\/h2>/);
+  assert.doesNotMatch(section, /ENVIOS RETIDOS/);
+  assert.match(section, /<td><\/td>/, "an empty reason cell has no data-label pseudo text");
+  assert.doesNotMatch(section, /data-label="Motivo"/);
+  assert.match(section, /<td data-label="Data">data:2026-12-31T12:00:00\.000Z<\/td>/);
+  assert.match(section, /<td data-label="Tamanho">1 B<\/td>/);
 });

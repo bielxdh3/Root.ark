@@ -110,7 +110,7 @@
         </section>
         <section class="panel section-card" aria-labelledby="quarantine-title">
           <div class="section-heading"><h2 id="quarantine-title">Quarentena de envios</h2><button type="button" class="button button-quiet" data-action="refresh-quarantine">Atualizar</button></div>
-          <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Status</th><th scope="col">Motivo</th><th scope="col">Data</th><th scope="col">Tamanho</th><th scope="col">Ações</th></tr></thead><tbody id="quarantine-body">${tableState(5, "Carregando quarentena…", "loading")}</tbody></table></div>
+          <div class="table-wrap"><table class="data-table quarantine-table"><thead><tr><th scope="col">Motivo</th><th scope="col">Data</th><th scope="col">Tamanho</th><th scope="col">Ações</th></tr></thead><tbody id="quarantine-body">${tableState(4, "Carregando quarentena…", "loading")}</tbody></table></div>
         </section>
         <section class="panel section-card" aria-labelledby="file-access-title">
           <div class="section-heading"><h2 id="file-access-title">Acesso individual a arquivos</h2></div>
@@ -223,8 +223,11 @@
       }).join("");
     }
     function renderQuarantine() {
-      if (!quarantine.length) { quarantineBody.innerHTML = tableState(5, "Nenhum item em quarentena.", "empty"); return; }
-      quarantineBody.innerHTML = quarantine.map((item, index) => `<tr><th scope="row">Em quarentena</th><td>${esc(ui.formatQuarantineReason(item.reason))}</td><td>${esc(ui.formatDate(item.timestamp))}</td><td>${esc(ui.formatBytes(item.size))}</td><td><button type="button" class="button button-danger button-small" data-action="delete-quarantine" data-quarantine-index="${index}">Excluir</button></td></tr>`).join("");
+      if (!quarantine.length) { quarantineBody.innerHTML = tableState(4, "Nenhum item em quarentena.", "empty"); return; }
+      quarantineBody.innerHTML = quarantine.map((item, index) => {
+        const reason = ui.formatQuarantineReason(item.reason);
+        return `<tr><td${reason ? ' data-label="Motivo"' : ""}>${esc(reason)}</td><td data-label="Data">${esc(ui.formatDate(item.timestamp))}</td><td data-label="Tamanho">${esc(ui.formatBytes(item.size))}</td><td><button type="button" class="button button-danger button-small" data-action="delete-quarantine" data-quarantine-index="${index}">Excluir</button></td></tr>`;
+      }).join("");
     }
     function renderAccessUsers(message, kind) {
       if (message) {

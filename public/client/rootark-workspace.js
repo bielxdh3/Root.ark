@@ -256,8 +256,11 @@
 
   function quarantineSection() {
     if (!state.quarantine.length) return "";
-    const rows = state.quarantine.map((item) => '<tr><td data-label="Nome">' + esc(item.originalFilename) + '</td><td data-label="Motivo">' + esc(ui.formatQuarantineReason(item.reason)) + '</td><td data-label="Data">' + esc(date(item.timestamp)) + '</td><td data-label="Tamanho">' + esc(ui.formatBytes(item.size)) + '</td></tr>').join("");
-    return '<section class="panel" id="quarantine-section"><div class="panel-heading"><div><p class="eyebrow">ENVIOS RETIDOS</p><h2 tabindex="-1">Em quarentena</h2></div><span class="count-pill">' + state.quarantine.length + '</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Nome</th><th scope="col">Motivo</th><th scope="col">Data</th><th scope="col">Tamanho</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
+    const rows = state.quarantine.map((item) => {
+      const reason = ui.formatQuarantineReason(item.reason);
+      return '<tr><td data-label="Nome">' + esc(item.originalFilename) + '</td><td' + (reason ? ' data-label="Motivo"' : '') + '>' + esc(reason) + '</td><td data-label="Data">' + esc(date(item.timestamp)) + '</td><td data-label="Tamanho">' + esc(ui.formatBytes(item.size)) + '</td></tr>';
+    }).join("");
+    return '<section class="panel" id="quarantine-section"><div class="panel-heading"><div><h2 tabindex="-1">Em quarentena</h2></div><span class="count-pill">' + state.quarantine.length + '</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Nome</th><th scope="col">Motivo</th><th scope="col">Data</th><th scope="col">Tamanho</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
   }
 
   function pendingSection() {
